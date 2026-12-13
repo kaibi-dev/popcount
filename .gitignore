@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+runs/
+.zig-cache/
+zig-out/
+.env
+.env.*
+.codex/
+.dev/
+*.jsonl
+*.dll
+*.pdb
+*.so
+*.dylib

@@ -4,8 +4,8 @@ from pathlib import Path
 from subprocess import CalledProcessError
 
 from .episodes import demo_policy, replay, rollout, search_openings
-from .local import Garden, read, ruleset
-from .native import ZigGarden, available, build, search_native
+from .local import Popcount, read, ruleset
+from .native import ZigPopcount, available, build, search_native
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -18,7 +18,7 @@ def save(path, data):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="python -m simlab")
+    parser = argparse.ArgumentParser(prog="python -m popcount")
     cmds = parser.add_subparsers(dest="command", required=True)
     cmds.add_parser("build", help="compile the local Zig library")
     bench = cmds.add_parser("bench", help="time native batched opening search")
@@ -34,7 +34,7 @@ def main():
     capture.add_argument("--out", type=Path, required=True)
     demo = cmds.add_parser("demo", help="run and replay four synthetic episodes")
     demo.add_argument("--out", type=Path, help="directory for new traces")
-    run = cmds.add_parser("run", help="run or replay a Garden scenario")
+    run = cmds.add_parser("run", help="run or replay a Popcount scenario")
     for sub in (bench, run):
         sub.add_argument("--rules", type=Path, default=EXAMPLES / "rules.json")
         sub.add_argument("--layout", type=Path, default=EXAMPLES / "courtyard.json")
@@ -48,7 +48,7 @@ def main():
     args = parser.parse_args()
     if args.command in ("run", "demo"):
         native = args.engine == "zig" or (args.engine == "auto" and available())
-        engine = ZigGarden if native else Garden
+        engine = ZigPopcount if native else Popcount
         print("Offline engine", "Zig" if native else "Python")
     if args.command == "build":
         build()
@@ -72,7 +72,7 @@ def main():
         for layout in ("courtyard", "terrace"):
             for patch in (None, EXAMPLES / "rebalance.json"):
                 env = engine(ruleset(EXAMPLES / "rules.json", patch), read(EXAMPLES / f"{layout}.json"))
-                fresh = Garden(env.rules, env.layout)
+                fresh = Popcount(env.rules, env.layout)
                 trace = rollout(env, demo_policy)
                 replay(fresh, trace)
                 version = env.meta["patch"]

@@ -7,10 +7,10 @@ import sys
 ROOT = Path(__file__).resolve().parent
 CHECKS = (
     ("zig", "fmt", "--check", "native"),
-    ("zig", "test", "native/garden.zig"),
-    (sys.executable, "-m", "simlab", "build"),
+    ("zig", "test", "native/popcount.zig"),
+    (sys.executable, "-m", "popcount", "build"),
     (sys.executable, "-m", "unittest", "discover", "-s", "tests"),
-    (sys.executable, "-m", "simlab", "demo", "--engine", "zig"),
+    (sys.executable, "-m", "popcount", "demo", "--engine", "zig"),
 )
 
 

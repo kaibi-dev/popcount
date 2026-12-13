@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from simlab.live import Interrupted, Live, effect
+from popcount.live import Interrupted, Live, effect
 
 
 def state(**changes):
@@ -68,7 +68,7 @@ class LiveTests(unittest.TestCase):
             with self.assertRaises(Interrupted):
                 attach(Pipe(state(), state(), state(**changed))).observe()
 
-    @patch("simlab.live.time.sleep")
+    @patch("popcount.live.time.sleep")
     def test_round_submitted_once_even_on_delayed_start(self, sleep):
         pipe = Pipe(state(), state(), state(), state(active=True), state(round=3))
         self.assertEqual(attach(pipe).step(dict(op="start"))["round"], 3)

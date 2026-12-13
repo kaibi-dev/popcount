@@ -1,8 +1,8 @@
-# Contributing to bloons-sim
+# Contributing to Popcount
 
 Use Python 3.11 or newer and Zig 0.17.1. Run `python check.py` at the repository root. This builds the shared library, checks Zig formatting, runs native and Python tests, and replays both scenarios under both patches. No game, network or second checkout is needed.
 
-If a change affects speed, include `python -m simlab bench --layout examples/terrace.json --compare` results with CPU and compiler version. Keep setup cost separate from warm batch timing. For behavior changes, include the smallest synthetic layout, rules and action sequence that expose the difference. Please keep personal traces, game files, third-party assets and compiled libraries out of commits.
+If a change affects speed, include `python -m popcount bench --layout examples/terrace.json --compare` results with CPU and compiler version. Keep setup cost separate from warm batch timing. For behavior changes, include the smallest synthetic layout, rules and action sequence that expose the difference. Please keep personal traces, game files, third-party assets and compiled libraries out of commits.
 
 ## Architecture decisions
 
@@ -26,7 +26,7 @@ This change leaves hosting, tenancy, accounts, regulated data, physical safety, 
 | State, resources and performance | Keep immutable scenario data across calls and give each call its own scratch space for deterministic batches. | Recompiling per episode wastes time. A global buffer pool adds synchronization. |
 | Errors and security | Fail on ambiguous sources and keep audit free of imports from other checkouts. | Choosing the first folder risks running unintended code. A separate sandbox is unnecessary for static parsing. |
 | Compatibility and dependencies | Support both checkout names with standard-library path handling. | Renaming existing checkouts breaks local workflows. A package dependency couples releases. |
-| Tests and enforcement | Use a temporary synthetic interface in unit tests. Check real siblings explicitly with `python -m simlab audit`. | Skipped tests hide regressions. Cloning another repository during tests breaks offline use. |
+| Tests and enforcement | Use a temporary synthetic interface in unit tests. Check real siblings explicitly with `python -m popcount audit`. | Skipped tests hide regressions. Cloning another repository during tests breaks offline use. |
 | Readability and diagnostics | Print the failed check and return a nonzero exit code for scripts. | A single success flag hides failures. A logging framework adds no value here. |
 
 The setup leaves numeric representations, policy abstractions, concurrency, cancellation and runtime telemetry unchanged. No additional code gates apply.

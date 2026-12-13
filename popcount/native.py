@@ -1,4 +1,4 @@
-"""Compile an original Garden scenario once. Execute waves and opening batches in Zig."""
+"""Compile an original Popcount scenario once. Execute waves and opening batches in Zig."""
 
 import ctypes as c
 import math
@@ -8,13 +8,13 @@ import sys
 
 from .contract import validate
 from .episodes import coverage_score, demo_policy, grid_points, rollout
-from .local import Garden, position
+from .local import Popcount, position
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "native" / "garden.zig"
-LIB = ROOT / "zig-out" / ("garden.dll" if sys.platform == "win32" else
-                          "libgarden.dylib" if sys.platform == "darwin" else "libgarden.so")
+SOURCE = ROOT / "native" / "popcount.zig"
+LIB = ROOT / "zig-out" / ("popcount.dll" if sys.platform == "win32" else
+                          "libpopcount.dylib" if sys.platform == "darwin" else "libpopcount.so")
 
 
 def build():
@@ -28,7 +28,7 @@ def available():
     return LIB.is_file() and LIB.stat().st_mtime_ns >= SOURCE.stat().st_mtime_ns
 
 
-# C ABI mirrors native/garden.zig. Keep the immutable buffers alive in Compiled.
+# C ABI mirrors native/popcount.zig. Keep the immutable buffers alive in Compiled.
 i32, u32, u64, f64, ptr = c.c_int32, c.c_uint32, c.c_uint64, c.c_double, c.POINTER
 
 
@@ -76,14 +76,14 @@ class Scenario(c.Structure):
 
 def library():
     if not available():
-        raise RuntimeError("Missing or stale native library. Run python -m simlab build")
+        raise RuntimeError("Missing or stale native library. Run python -m popcount build")
     lib = c.CDLL(str(LIB))
-    if lib.garden_abi() != 2:
-        raise RuntimeError("Unsupported Garden ABI")
-    lib.garden_wave.argtypes = [ptr(Wave), ptr(Tower), u32, ptr(Enemy), ptr(Result)]
-    lib.garden_wave.restype = None
-    lib.garden_batch.argtypes = [ptr(Scenario), ptr(i32), u32, ptr(Enemy), ptr(Result)]
-    lib.garden_batch.restype = u32
+    if lib.popcount_abi() != 2:
+        raise RuntimeError("Unsupported Popcount ABI")
+    lib.popcount_wave.argtypes = [ptr(Wave), ptr(Tower), u32, ptr(Enemy), ptr(Result)]
+    lib.popcount_wave.restype = None
+    lib.popcount_batch.argtypes = [ptr(Scenario), ptr(i32), u32, ptr(Enemy), ptr(Result)]
+    lib.popcount_batch.restype = u32
     return lib
 
 
@@ -187,14 +187,14 @@ class Compiled:
                               t["damage"], t["period"], target)
         result = Result(env.tick, env.cash, env.lives, env.round)
         wave = self.waves[env.round-1]
-        self.lib.garden_wave(wave, packed, len(towers), (Enemy * self.capacity)(), result)
+        self.lib.popcount_wave(wave, packed, len(towers), (Enemy * self.capacity)(), result)
         for t, native in zip(towers, packed):
             t["ready"], t["damageDealt"] = native.ready, native.dealt
         env.tick, env.cash, env.lives = result.tick, result.cash, result.lives
         env._finish_wave()
 
 
-class ZigGarden(Garden):
+class ZigPopcount(Popcount):
     """Same decision API. Whole waves run natively, single tick debugging stays in Python."""
 
     def __init__(self, rules, layout):
@@ -244,7 +244,7 @@ class OpeningBatch:
 
     def evaluate(self):
         results = (Result * len(self.actions))()
-        failed = self.data.lib.garden_batch(self.scenario, self.indices, len(results),
+        failed = self.data.lib.popcount_batch(self.scenario, self.indices, len(results),
                                             (Enemy * self.data.capacity)(), results)
         if failed:
             raise RuntimeError(f"Native rollout failed at opening {failed} (256 decision limit)")

@@ -1,17 +1,30 @@
 import unittest
 from pathlib import Path
 
-from simlab.episodes import candidates, demo_policy, replay, rollout, search_openings
-from simlab.local import Garden, read, ruleset
+from popcount.episodes import candidates, demo_policy, replay, rollout, search_openings
+from popcount.local import Popcount, read, ruleset
 
 DATA = Path(__file__).resolve().parents[1] / "examples"
 
 
 def game(layout="courtyard", patch=None):
-    return Garden(ruleset(DATA / "rules.json", patch), read(DATA / f"{layout}.json"))
+    return Popcount(ruleset(DATA / "rules.json", patch), read(DATA / f"{layout}.json"))
 
 
 class LocalTests(unittest.TestCase):
+    def test_pre_rename_trace_still_requires_original_rules_and_map(self):
+        old = game()
+        old.rules["version"] = "garden-1"
+        original = Popcount(old.rules, old.layout)
+        original.meta["backend"] = "garden-v1"
+        trace = rollout(original, demo_policy)
+        self.assertEqual(replay(game(), trace), original.state())
+        with self.assertRaisesRegex(ValueError, "Different"):
+            replay(game("terrace"), trace)
+        trace["meta"]["rulesHash"] = "changed"
+        with self.assertRaisesRegex(ValueError, "Different"):
+            replay(game(), trace)
+
     def test_search_finds_winning_opening_from_same_state(self):
         env = game("terrace")
         before = env.state()
@@ -40,7 +53,7 @@ class LocalTests(unittest.TestCase):
         changed = read(DATA / "rules.json")
         changed["cash"] += 1
         with self.assertRaisesRegex(ValueError, "Different"):
-            replay(Garden(changed, read(DATA / "courtyard.json")), trace)
+            replay(Popcount(changed, read(DATA / "courtyard.json")), trace)
         trace["steps"][1]["after"]["lives"] += 1
         with self.assertRaisesRegex(ValueError, "decision 2"):
             replay(game(), trace)

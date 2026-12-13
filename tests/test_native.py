@@ -2,22 +2,22 @@ import gc
 from pathlib import Path
 import unittest
 
-from simlab.episodes import demo_policy, grid_actions, rollout
-from simlab.local import Garden, read, ruleset
-from simlab.native import OpeningBatch, ZigGarden, available
+from popcount.episodes import demo_policy, grid_actions, rollout
+from popcount.local import Popcount, read, ruleset
+from popcount.native import OpeningBatch, ZigPopcount, available
 
 DATA = Path(__file__).resolve().parents[1] / "examples"
 
 
-@unittest.skipUnless(available(), "build the native library with python -m simlab build")
+@unittest.skipUnless(available(), "build the native library with python -m popcount build")
 class NativeTests(unittest.TestCase):
     def test_all_openings_on_both_maps_and_patches(self):
         for name in ("courtyard", "terrace"):
             for patch in (None, DATA / "rebalance.json"):
                 rules = ruleset(DATA / "rules.json", patch)
                 layout = read(DATA / f"{name}.json")
-                reference = Garden(rules, layout)
-                batch = OpeningBatch(ZigGarden(rules, layout))
+                reference = Popcount(rules, layout)
+                batch = OpeningBatch(ZigPopcount(rules, layout))
                 gc.collect()  # the original environment is gone, the batch owns the data
                 self.assertEqual(batch.actions, grid_actions(reference, reference.state()))
                 results = batch.evaluate()
@@ -36,7 +36,7 @@ class NativeTests(unittest.TestCase):
         groups = [dict(at=7, lane=i, gap=0, count=5, hp=6+i, speed=1.1) for i in range(2)]
         rules["waves"] = [[], groups, groups, groups]
         layout = read(DATA / "courtyard.json")
-        reference, native = Garden(rules, layout), ZigGarden(rules, layout)
+        reference, native = Popcount(rules, layout), ZigPopcount(rules, layout)
         for action in [dict(op="start"), dict(op="place", tower="Prism", x=0, y=0),
                        dict(op="place", tower="Chime", x=14, y=0),
                        dict(op="upgrade", id=2, path=2), dict(op="target", id=1, previous=True),
@@ -50,14 +50,14 @@ class NativeTests(unittest.TestCase):
         rules = ruleset(DATA / "rules.json")
         rules["waves"][0][0]["count"] = 65537
         with self.assertRaisesRegex(ValueError, "arrivals"):
-            ZigGarden(rules, layout)
+            ZigPopcount(rules, layout)
         rules["waves"][0][0]["count"] = 1
         rules["towers"]["Chime"]["upgrades"][2][0]["period"] = -10
         with self.assertRaisesRegex(ValueError, "integer"):
-            ZigGarden(rules, layout)
+            ZigPopcount(rules, layout)
 
     def test_forks_and_illegal_actions(self):
-        env = ZigGarden(ruleset(DATA / "rules.json"), read(DATA / "terrace.json"))
+        env = ZigPopcount(ruleset(DATA / "rules.json"), read(DATA / "terrace.json"))
         fork = env.fork()
         self.assertIs(fork.compiled, env.compiled)
         with self.assertRaises(ValueError):

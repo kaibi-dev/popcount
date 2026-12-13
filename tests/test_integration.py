@@ -3,8 +3,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from simlab.contract import MICRO
-from simlab.integration import audit, tool_root
+from popcount.contract import MICRO
+from popcount.integration import audit, tool_root
 
 
 class IntegrationTests(unittest.TestCase):
@@ -26,8 +26,8 @@ class IntegrationTests(unittest.TestCase):
     def test_discovery_requires_unique_sibling_or_explicit_path(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            source = root / "bloons-sim" / "simlab" / "integration.py"
-            with patch("simlab.integration.__file__", str(source)):
+            source = root / "popcount" / "popcount" / "integration.py"
+            with patch("popcount.integration.__file__", str(source)):
                 with self.assertRaisesRegex(ValueError, "--tool"):
                     tool_root()
                 for name in ("btd6-mcp", "btd6-tool"):

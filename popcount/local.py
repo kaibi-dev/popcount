@@ -53,12 +53,12 @@ def clearance(point, segment):
     return dist(point, (x + t*dx, y + t*dy))
 
 
-class Garden:
+class Popcount:
     """Integer tick clock. New arrivals, instantaneous hits, movement, exits."""
 
     def __init__(self, rules, layout):
         self.rules, self.layout = deepcopy((rules, layout))
-        self.meta = dict(backend="garden-v1", patch=rules["version"], rulesHash=digest(rules),
+        self.meta = dict(backend="popcount-v1", patch=rules["version"], rulesHash=digest(rules),
                          source="synthetic", map=layout["map"], revision=layout["revision"],
                          mapHash=digest(layout))
         self.tracks = [list(segments(p["points"])) for p in layout["paths"]]

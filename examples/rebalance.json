@@ -1,5 +1,5 @@
 {
-  "from": "garden-1",
-  "version": "garden-2",
+  "from": "popcount-1",
+  "version": "popcount-2",
   "towers": {"Chime": {"period": 15}, "Prism": {"price": 41}}
 }

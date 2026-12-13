@@ -1,4 +1,4 @@
-//! Garden's offline simulation kernel. All pointer ranges are owned and validated
+//! Popcount's offline simulation kernel. All pointer ranges are owned and validated
 //! by the scenario compiler. No heap, clocks, OS calls or callbacks in a rollout.
 const std = @import("std");
 
@@ -122,7 +122,7 @@ fn play(wave: Wave, towers: []Tower, work: [*]Enemy, state: *Result) void {
     state.tick += 1;
 }
 
-export fn garden_wave(wave: *const Wave, towers: [*]Tower, count: u32, work: [*]Enemy, state: *Result) void {
+export fn popcount_wave(wave: *const Wave, towers: [*]Tower, count: u32, work: [*]Enemy, state: *Result) void {
     play(wave.*, towers[0..count], work, state);
 }
 
@@ -157,7 +157,7 @@ fn bestPlacement(s: *const Scenario, towers: []const Tower, cash: i64) ?Site {
 
 // Opening -1 forces waiting. Subsequent decisions use the greedy policy.
 // Return the one-based index of a failed branch, zero on success.
-export fn garden_batch(s: *const Scenario, openings: [*]const i32, count: u32, work: [*]Enemy, out: [*]Result) u32 {
+export fn popcount_batch(s: *const Scenario, openings: [*]const i32, count: u32, work: [*]Enemy, out: [*]Result) u32 {
     var towers: [256]Tower = undefined;
     for (openings[0..count], 0..) |opening, i| {
         var state = Result{ .tick = 0, .cash = s.cash, .lives = s.lives, .round = 1 };
@@ -187,7 +187,7 @@ export fn garden_batch(s: *const Scenario, openings: [*]const i32, count: u32, w
     return 0;
 }
 
-export fn garden_abi() u32 {
+export fn popcount_abi() u32 {
     return 2;
 }
 

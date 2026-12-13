@@ -3,7 +3,7 @@
 from math import dist
 
 from .contract import digest
-from .local import Garden
+from .local import Popcount
 
 
 def candidates(env, state, points):
@@ -87,7 +87,7 @@ def demo_policy(env, state):
 
 def search_openings(env):
     """Evaluate each initial candidate with the same continuation policy."""
-    if not isinstance(env, Garden):
+    if not isinstance(env, Popcount):
         raise TypeError("Branching only runs offline")
     actions = grid_actions(env, env.state())
     best = None
@@ -105,11 +105,23 @@ def search_openings(env):
     return winner, dict(tested=len(actions), victories=wins, opening=winner["steps"][0]["action"])
 
 
+def _matches_metadata(env, recorded):
+    if recorded == env.meta:
+        return True
+    # Reconstruct the old identifiers and hash without modifying saved episodes.
+    if env.meta["backend"] != "popcount-v1" or recorded.get("backend") != "garden-v1":
+        return False
+    previous = {"popcount-1": "garden-1", "popcount-2": "garden-2"}
+    version = previous.get(env.meta["patch"], env.meta["patch"])
+    old_hash = digest(dict(env.rules, version=version))
+    return recorded == dict(env.meta, backend="garden-v1", patch=version, rulesHash=old_hash)
+
+
 def replay(env, trace):
-    """Check every recorded boundary against a fresh Garden instance."""
-    if not isinstance(env, Garden):
+    """Check every recorded boundary against a fresh Popcount instance."""
+    if not isinstance(env, Popcount):
         raise TypeError("Replay only runs offline")
-    if trace["schema"] != 1 or trace["meta"] != env.meta:
+    if trace["schema"] != 1 or not _matches_metadata(env, trace["meta"]):
         raise ValueError("Different schema, rules, engine or map")
     if digest(summary(env.state())) != digest(trace["initial"]):
         raise ValueError("Initial state mismatch")

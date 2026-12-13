@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from subprocess import CalledProcessError
 
-from .episodes import demo_policy, replay, rollout, search_openings
+from .episodes import demo_policy, explain_demo, replay, rollout, search_openings
 from .local import Popcount, read, ruleset
 from .native import ZigPopcount, available, build, search_native
 
@@ -35,6 +35,13 @@ def main():
     demo = cmds.add_parser("demo", help="run and replay four synthetic episodes")
     demo.add_argument("--out", type=Path, help="directory for new traces")
     run = cmds.add_parser("run", help="run or replay a Popcount scenario")
+    view = cmds.add_parser("view", help="inspect replays and play branches in a local browser")
+    view.add_argument("trace", nargs="?", type=Path, help="optional JSON replay")
+    view.add_argument("--layout", type=Path)
+    view.add_argument("--rules", type=Path)
+    view.add_argument("--patch", type=Path)
+    view.add_argument("--port", type=int, default=0)
+    view.add_argument("--no-open", action="store_true", help="print the local URL without opening a tab")
     for sub in (bench, run):
         sub.add_argument("--rules", type=Path, default=EXAMPLES / "rules.json")
         sub.add_argument("--layout", type=Path, default=EXAMPLES / "courtyard.json")
@@ -52,6 +59,9 @@ def main():
         print("Offline engine", "Zig" if native else "Python")
     if args.command == "build":
         build()
+    elif args.command == "view":
+        from .viewer import serve
+        serve(args, EXAMPLES)
     elif args.command == "bench":
         from .benchmark import benchmark
         print(json.dumps(benchmark(ruleset(args.rules, args.patch), read(args.layout),
@@ -73,7 +83,7 @@ def main():
             for patch in (None, EXAMPLES / "rebalance.json"):
                 env = engine(ruleset(EXAMPLES / "rules.json", patch), read(EXAMPLES / f"{layout}.json"))
                 fresh = Popcount(env.rules, env.layout)
-                trace = rollout(env, demo_policy)
+                trace = rollout(env, demo_policy, inspect=explain_demo if args.out else None)
                 replay(fresh, trace)
                 version = env.meta["patch"]
                 if args.out:
@@ -92,7 +102,7 @@ def main():
                 replay(env, trace)
                 print(json.dumps(stats))
             else:
-                trace = rollout(env, demo_policy)
+                trace = rollout(env, demo_policy, inspect=explain_demo if args.out else None)
             if args.out:
                 save(args.out, trace)
         print(env.meta["map"], env.meta["patch"], env.phase, f"lives={env.lives} ticks={env.tick}")

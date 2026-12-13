@@ -6,6 +6,21 @@ Popcount is an original tower-defense simulator with a Zig hot loop and a Python
 
 Upgrading an existing checkout? Rebuild with `python -m popcount build` and switch Python imports to `popcount`. Earlier replay files still work with the corresponding layout and rules.
 
+## Watch a run or play it yourself
+
+Run `python -m popcount view` from this checkout with Python 3.11+. This opens the viewer in a browser. It works offline with the Python reference engine and does not require Zig. Stop the loopback server with Ctrl+C.
+
+- Choose a demo from the map menu, use **Open run** for a saved JSON trace, or launch with `python -m popcount view runs/best.json`.
+- Drag the timeline. Space plays or pauses. Left and right move between decisions. Comma and period step through frames, including purchases that share a simulation tick.
+- Click a tower for its range and stats. **Prism** is an original long-range tower with a single instant hit of 5 damage every 17 ticks within 52 units. **Chime** deals 2 damage every 10 ticks within 28 units. These are base stats for the included rules. The beam is a visual indicator of a hit.
+- **Play from here** restores the selected decision. During a wave or at the result screen, it restores the setup before that wave. **New game** starts at the initial state. Choose a tower in the shop and click the map to build, or select an existing tower to upgrade, cycle targets or sell.
+- **Export** downloads the active run, including incomplete branches. Export before returning to the original replay, changing maps or closing the tab. Reopen a partial trace in the viewer to continue. Command-line replay checks complete episodes.
+- For a scored example, select **Place Prism** and open **Policy**. Hover an alternative to preview it or click to play that choice from the preceding state. The demo uses the greedy baseline. The viewer displays recorded scores, probabilities, value estimates and other [optional policy metadata](DESIGN.md#viewer-and-policy-traces) when present.
+
+The viewer recognizes the four bundled map and patch combinations automatically. For your own scenarios supply matching `--layout`, `--rules` and optional `--patch` files. Use `--no-open` to print the address without launching a tab and `--port` to choose a local port.
+
+## Build and verify
+
 **Start here** with Python 3.11+ and Zig 0.17.1. The build uses the installed compiler and has no package downloads. Once built, the shared library only needs Python's standard library to run the CLI.
 
 ```powershell

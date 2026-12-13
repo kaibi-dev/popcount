@@ -182,6 +182,7 @@ class Popcount:
             best["hp"] -= hit
             if best["hp"] == 0:
                 self.cash += 1
+            return best
 
     def advance(self):
         if not self.active:

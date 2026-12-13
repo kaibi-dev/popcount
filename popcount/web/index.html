@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Popcount · Run viewer</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/viewer.css" />
+    <script type="module" src="/viewer.js"></script>
+  </head>
+  <body>
+    <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h9v3M3 19l3-8h16l-3 8Z" /></symbol>
+      <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></symbol>
+      <symbol id="branch" viewBox="0 0 24 24">
+        <circle cx="6" cy="5" r="2.5" />
+        <circle cx="6" cy="19" r="2.5" />
+        <circle cx="18" cy="6" r="2.5" />
+        <path d="M6 8v8c0-6 12 0 12-7" />
+      </symbol>
+      <symbol id="map" viewBox="0 0 24 24">
+        <path d="M2 5l7-2 6 2 7-2v16l-7 2-6-2-7 2Zm7-2v16m6-14v16" />
+      </symbol>
+      <symbol id="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="flag" viewBox="0 0 24 24"><path d="M5 21V4m0 1c6-6 9 4 15-1v10c-6 5-9-5-15 0" /></symbol>
+      <symbol id="heart" viewBox="0 0 24 24">
+        <path fill="currentColor" d="M12 21 3 12C-3 4 7-1 12 6 17-1 27 4 21 12Z" />
+      </symbol>
+      <symbol id="coin" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" />
+        <circle cx="12" cy="12" r="6" stroke-width="4" />
+      </symbol>
+      <symbol id="prev" viewBox="0 0 24 24"><path d="M5 5v14m13-13L8 12l10 6Z" fill="currentColor" /></symbol>
+      <symbol id="next" viewBox="0 0 24 24"><path d="M19 5v14M6 6l10 6-10 6Z" fill="currentColor" /></symbol>
+      <symbol id="go" viewBox="0 0 24 24"><path d="m7 4 12 8L7 20Z" fill="currentColor" /></symbol>
+      <symbol id="stop" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="5" /></symbol>
+      <symbol id="rewind" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6" /></symbol>
+      <symbol id="list" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12M3 5h1m-1 7h1m-1 7h1" /></symbol>
+      <symbol id="model" viewBox="0 0 24 24">
+        <path d="M4 20v-6m6 6V4m6 16V9m5 11v-9" stroke-width="3" />
+      </symbol>
+      <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7m-14 7 7-7 7 7" /></symbol>
+      <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+      <symbol id="target" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8" />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="prism" viewBox="0 0 24 24">
+        <path d="m12 2 9 12-9 8-9-8Zm0 0-3 12 3 8 3-8Zm-9 12h18" />
+      </symbol>
+      <symbol id="chime" viewBox="0 0 24 24">
+        <path d="M4 17h16c-5-4 0-12-8-12s-3 8-8 12Zm6 3h4m-2-17V2" />
+      </symbol>
+    </svg>
+    <header>
+      <div class="bar">
+        <div class="brand">
+          <svg viewBox="0 0 40 40" width="32" height="32" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M20 0l4 10 10-6-4 11 10 4-10 5 4 11-10-6-4 11-4-11-11 6 5-11-10-5 10-4L5 4l11 6Z"
+            />
+            <circle cx="20" cy="19" r="5" fill="#131722" /></svg
+          >Popcount
+        </div>
+        <span class="subtitle">Run viewer</span>
+        <div class="actions">
+          <button id="open">
+            <svg><use href="#folder" /></svg>Open run</button
+          ><input id="file" type="file" accept=".json,application/json" hidden />
+          <button id="export">
+            <svg><use href="#save" /></svg>Export
+          </button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section class="stage">
+        <div class="hud">
+          <label class="scenario"
+            ><svg><use href="#map" /></svg><strong id="mapName">Loading</strong><span id="patch"></span
+            ><svg><use href="#chev" /></svg
+            ><select id="mapChoice" aria-label="Choose example run"></select
+          ></label>
+          <div class="stats">
+            <span title="Wave"
+              ><svg><use href="#flag" /></svg><span class="waveLabel">Wave </span><b id="wave"></b
+            ></span>
+            <span title="Lives"
+              ><svg class="red"><use href="#heart" /></svg><b id="lives"></b
+            ></span>
+            <span title="Coins"
+              ><svg class="gold"><use href="#coin" /></svg><b id="cash"></b
+            ></span>
+          </div>
+        </div>
+        <div id="field">
+          <canvas
+            id="board"
+            aria-label="Simulation map. Select a tower or choose a placement during play."
+          ></canvas>
+          <div id="badge"></div>
+          <div id="notice" role="status" hidden></div>
+        </div>
+        <div class="transport">
+          <div id="rail">
+            <div class="track"></div>
+            <div id="marks"></div>
+            <input type="range" id="seek" min="0" value="0" aria-label="Replay timeline" />
+          </div>
+          <div class="controls">
+            <button id="restart" aria-label="Jump to beginning" title="Jump to beginning">
+              <svg><use href="#rewind" /></svg>
+            </button>
+            <button id="back" aria-label="Previous decision" title="Previous decision (left arrow)">
+              <svg><use href="#prev" /></svg>
+            </button>
+            <button class="primary" id="play" aria-label="Play">
+              <svg><use href="#go" /></svg>
+            </button>
+            <button id="forward" aria-label="Next decision" title="Next decision (right arrow)">
+              <svg><use href="#next" /></svg>
+            </button>
+            <label class="speed"
+              ><span id="rate">1×</span><svg><use href="#chev" /></svg>
+              <select id="speed" aria-label="Playback speed">
+                <option value=".25">0.25×</option>
+                <option value=".5">0.5×</option>
+                <option selected value="1">1×</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+                <option value="8">8×</option>
+              </select>
+            </label>
+            <div class="tick">
+              <button id="minus" aria-label="Previous tick" title="Previous tick (comma)">−</button
+              ><span>Tick <b id="tick"></b><span id="total"></span></span
+              ><button id="plusTick" aria-label="Next tick" title="Next tick (period)">+</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <aside>
+        <nav id="tabs">
+          <button class="active" id="stepsTab">
+            <svg><use href="#list" /></svg>Steps</button
+          ><button id="policyTab">
+            <svg><use href="#model" /></svg>Policy
+          </button>
+        </nav>
+        <div id="manualHead" hidden>
+          <strong>Play mode</strong><button id="exit">Return to replay</button>
+        </div>
+        <div id="panel"></div>
+        <div class="foot">
+          <div id="hint"></div>
+          <button id="take" class="primary">
+            <svg><use href="#branch" /></svg>Play from here
+          </button>
+          <button id="fresh">
+            <svg><use href="#plus" /></svg>New game
+          </button>
+        </div>
+      </aside>
+    </main>
+    <div class="bottom">
+      <span id="source"></span>
+      <div><kbd>Space</kbd> Play / pause <kbd>←</kbd><kbd>→</kbd> Step <kbd>,</kbd><kbd>.</kbd> Tick</div>
+    </div>
+    <div id="error" role="alert" hidden></div>
+  </body>
+</html>

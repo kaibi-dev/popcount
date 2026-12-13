@@ -11,7 +11,38 @@ The primary runtime is offline. Use a sequence of idle decisions with each round
 
 **Current constraints.** The native batch starts from a fresh scenario and allows 256 decisions. Wave schedules allow 65,536 arrivals per wave and a million ticks per unique trajectory. Each cached sample uses 24 bytes before compiler overhead. The original rules use integer damage, HP, cooldowns and currency. Geometry uses double precision. Squared-distance comparisons can differ from the Python distance function at floating-point boundaries. Persist a failing layout, patch and action prefix as a regression case before changing the reference. No arbitrary game mechanics, real map catalog or game-specific rules are included.
 
+## Viewer and policy traces
+
+[The viewer](popcount/viewer.py) reconstructs the run with the same Python engine used for parity tests. Each recorded decision has a separate boundary, including instant actions at the same tick. Frames store visible positions, hits, lives and cash for playback. The board draws them without running a second simulation. Shot effects persist briefly on the canvas.
+
+To fork, the browser submits the original trace, a count of completed decisions and optionally a new action. `replay_prefix` checks the scenario, initial summary and each retained boundary. The engine applies new actions only between waves. An invalid action leaves the previous branch available. Rechecking from zero costs time proportional to the prefix, but avoids shared server sessions and keeps complete playback state out of training traces.
+
+For model instrumentation use `rollout(env, policy, inspect=observer)`. The observer receives the environment, pre-action state and chosen action. Return a JSON-safe object with evidence from the policy call. Avoid sampling the model a second time. For example, a placement step could have this optional field.
+
+```json
+{
+  "policy": {
+    "name": "Example ranker",
+    "value": 0.68,
+    "entropy": 0.59,
+    "metric": "Action probability",
+    "candidates": [
+      {"action": {"op": "place", "tower": "Prism", "x": -12, "y": 0}, "probability": 0.72},
+      {"action": {"op": "place", "tower": "Prism", "x": 0, "y": 0}, "probability": 0.28}
+    ]
+  }
+}
+```
+
+These numbers illustrate the format. Supply either a numeric `score` or a `probability` for each ranked candidate. The viewer shows the first 20 choices and retains the full object under Recorded data. The optional `reward`, `legalCount` and `summary` fields have dedicated displays. Scores describe the decision and never override the recorded action. An alternative must pass the same game checks as a manual action.
+
+The server binds only to IPv4 loopback. It serves a fixed list of assets, the initially selected run and a JSON endpoint. Browser requests cannot supply filesystem paths. Load trusted scenario files from the CLI. Imported JSON requests are limited to 4 MiB. The viewer supports 256 decisions, 30,000 frames and 250,000 combined unit and hit samples. These limits do not apply to the simulation kernel.
+
 ## Optional interface comparison
+
+The [Unity IL2CPP manual](https://docs.unity.com/en-us/engine/6000.0/manual/programming-environment/scripting-backends/il2cpp/il2cpp-introduction) describes the conversion of managed intermediate language to C++ and then platform-native code. [Il2CppInterop](https://github.com/BepInEx/Il2CppInterop) generates .NET bindings for runtime interaction. A C# signature in those bindings describes a callable interface. It does not establish the internal rules, event order or hidden state of the native implementation.
+
+For a useful comparison, separate direct observations (tower ID, offered cost, displayed range, tick, cash and outcome) from inferred behavior (why a target was selected or when a hit was processed). Keep the game build, mod build and measurement method with each observation. No observation is required to run Popcount.
 
 The existing bridge has separate capabilities. It is isolated from offline play. Any claim about actual BTD6 performance would need independent evidence.
 

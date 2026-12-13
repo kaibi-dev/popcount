@@ -60,14 +60,17 @@ def summary(s):
     return {k: s[k] for k in fields}
 
 
-def rollout(env, policy, limit=256, *, opening=None):
+def rollout(env, policy, limit=256, *, opening=None, inspect=None):
     """policy(env, current_state) -> one action. Caller chooses the backend explicitly."""
     state = env.state()
     trace = dict(schema=1, meta=env.meta, initial=summary(state), steps=[])
     for i in range(limit):
         action = opening if i == 0 and opening is not None else policy(env, state)
+        row = dict(action=action)
+        if inspect is not None:
+            row["policy"] = inspect(env, state, action)
         state = env.step(action)
-        trace["steps"].append(dict(action=action, after=summary(state)))
+        trace["steps"].append(dict(row, after=summary(state)))
         if state["terminal"]:
             return trace
     raise RuntimeError("Decision limit reached")
@@ -83,6 +86,22 @@ def grid_actions(env, state):
 
 def demo_policy(env, state):
     return baseline(env.layout, env.shop(), grid_actions(env, state))
+
+
+def explain_demo(env, state, action):
+    """Record actual greedy policy evidence, without inferring scores for imported runs."""
+    choices = grid_actions(env, state)
+    info = dict(name="Greedy baseline", legalCount=len(choices))
+    if action["op"] == "place":
+        score = coverage_score(env.layout, env.shop())
+        top = sorted(choices[:-1], key=score, reverse=True)[:6]
+        info.update(summary="Most nearby track samples per coin.", metric="Coverage per coin",
+                    candidates=[dict(action=a, score=round(score(a), 4)) for a in top])
+    elif action["op"] == "upgrade":
+        info.update(summary="First affordable upgrade in tower and path order.")
+    else:
+        info.update(summary="No affordable build or upgrade on the search grid.")
+    return info
 
 
 def search_openings(env):
@@ -105,7 +124,7 @@ def search_openings(env):
     return winner, dict(tested=len(actions), victories=wins, opening=winner["steps"][0]["action"])
 
 
-def _matches_metadata(env, recorded):
+def matches_metadata(env, recorded):
     if recorded == env.meta:
         return True
     # Reconstruct the old identifiers and hash without modifying saved episodes.
@@ -117,18 +136,26 @@ def _matches_metadata(env, recorded):
     return recorded == dict(env.meta, backend="garden-v1", patch=version, rulesHash=old_hash)
 
 
-def replay(env, trace):
-    """Check every recorded boundary against a fresh Popcount instance."""
+def replay_prefix(env, trace, count):
+    """Verify and restore the first count decisions. Zero denotes the initial state."""
     if not isinstance(env, Popcount):
         raise TypeError("Replay only runs offline")
-    if trace["schema"] != 1 or not _matches_metadata(env, trace["meta"]):
+    if trace["schema"] != 1 or not matches_metadata(env, trace["meta"]):
         raise ValueError("Different schema, rules, engine or map")
     if digest(summary(env.state())) != digest(trace["initial"]):
         raise ValueError("Initial state mismatch")
-    for i, row in enumerate(trace["steps"], start=1):
+    if type(count) is not int or not 0 <= count <= len(trace["steps"]):
+        raise ValueError("Invalid decision index")
+    for i, row in enumerate(trace["steps"][:count], start=1):
         actual = summary(env.step(row["action"]))
         if digest(actual) != digest(row["after"]):
             raise ValueError(f"State diverged at decision {i}")
+    return env.state()
+
+
+def replay(env, trace):
+    """Check every recorded boundary against a fresh Popcount instance."""
+    replay_prefix(env, trace, len(trace["steps"]))
     if not env.state()["terminal"]:
         raise ValueError("Incomplete episode")
     return env.state()

@@ -225,7 +225,7 @@ pub fn strike(w: *World, shot: *Shot, b: *Bloon, rules: []const Rule, points: u3
                     // Initialise (fe5a00) builds the duration table from
                     // the bolt's tag overrides. Stun takes the first match.
                     var frames = (q.stun / 60) * 60;
-                    for (w.attack(q.bolt).sky) |mod| {
+                    for (w.attack(q.bolt).value(.sky)) |mod| {
                         if (mod == .override and mod.override.tags & layer.tags != 0) {
                             frames = @intFromFloat(@max(0, mod.override.extra * 60));
                             break;
@@ -250,7 +250,7 @@ pub fn strike(w: *World, shot: *Shot, b: *Bloon, rules: []const Rule, points: u3
 }
 
 pub fn exhausted(w: *World, shot: *Shot, a: *const model.Attack) !void {
-    for (a.sky) |r| if (r == .explode) {
+    for (a.value(.sky)) |r| if (r == .explode) {
         const q = r.explode;
         if (shot.ttl != 0 and shot.pierce > a.pierce * (1 - q.fraction)) continue;
         const batch = projectile.Emission{ .weapon = shot.weapon, .attack = q.explosion, .pos = shot.pos, .height = shot.height };
@@ -274,7 +274,7 @@ pub fn discharge(w: *World, shot: *Shot, b: *Bloon, immune: u32) !void {
     if (b.sky.len != 0) {
         const s = &b.sky[0];
         if (s.charge.until > w.clock and s.cooldown <= w.clock) {
-            for (w.attack(s.charged_by).sky) |rule| {
+            for (w.attack(s.charged_by).value(.sky)) |rule| {
                 if (rule != .charge) continue;
                 const q = rule.charge;
                 for (q.types) |name| if (typeIs(immune, name)) {
@@ -315,13 +315,13 @@ pub fn advance(w: *World) !void {
         if (b.hp == 0 or b.sky.len == 0) continue;
         const s = &b.sky[0];
         if (s.wind.until > w.clock and s.gust != none and b.wind_step == 0 and s.repeat <= w.clock) {
-            for (w.attack(s.gust).sky) |r| if (r == .wind) {
+            for (w.attack(s.gust).value(.sky)) |r| if (r == .wind) {
                 gust(w, b, r);
                 s.repeat = w.clock +| r.wind.interval;
             };
         }
         if (s.charge.until <= w.clock) continue;
-        for (w.attack(s.charged_by).sky) |r| if (r == .charge) {
+        for (w.attack(s.charged_by).value(.sky)) |r| if (r == .charge) {
             const q = r.charge;
             var mask: u32 = 0;
             for (q.magnet) |name| {

@@ -52,7 +52,7 @@ pub const Blades = struct {
             if (s.weapon >= d.setup.attacks.len or s.area != none and s.area >= d.setup.attacks.len or s.delay > 3600 or s.finish > 3600 or s.passes > 32) return error.InvalidSword;
             if (s.passes == 0) {
                 if (s.area == none or s.delay > s.finish) return error.InvalidLanding;
-            } else if (!d.setup.attacks[s.weapon].rail_bound or d.setup.attacks[s.weapon].step <= 0) return error.InvalidSwordCharge;
+            } else if (!d.setup.attacks[s.weapon].value(.rail_bound) or d.setup.attacks[s.weapon].step <= 0) return error.InvalidSwordCharge;
         }
     };
 };

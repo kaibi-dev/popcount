@@ -12,7 +12,7 @@ pub const Rules = @import("../catalog/types/companions.zig").Shark.Rules;
 pub const Drag = @import("../catalog/types/companions.zig").Shark.Drag;
 
 fn update(self: *Drag, world: *World, slot: u32) !bool {
-    const rules = world.attack(self.bite).shark.?;
+    const rules = world.attack(self.bite).get(.shark).?;
     var pos: Vec = undefined;
     if (self.victim != 0) {
         const index = world.indexOf(self.victim);
@@ -55,14 +55,14 @@ pub fn blocksRound(world: *const World) bool {
 
 pub fn speed(world: *const World, b: *const Bloon) f32 {
     for (world.cycles[0..world.data.firing]) |*c| {
-        if (c.drag) |d| if (d.matches(b.*)) return world.attack(d.bite).shark.?.speed;
+        if (c.drag) |d| if (d.matches(b.*)) return world.attack(d.bite).get(.shark).?.speed;
     }
     return 1;
 }
 
 pub fn traveling(world: *const World, owner: i64) bool {
     for (world.shots.items) |*s| {
-        if (world.data.weapons[s.weapon].owner == owner and world.attack(s.attack).shark_launcher) return true;
+        if (world.data.weapons[s.weapon].owner == owner and world.attack(s.attack).value(.shark_launcher)) return true;
     }
     return false;
 }
@@ -72,7 +72,7 @@ pub fn traveling(world: *const World, owner: i64) bool {
 pub fn collide(world: *World, shot: *Shot, target: usize, rules: Rules) bool {
     const owner = world.data.weapons[shot.weapon].owner;
     for (world.data.weapons[0..world.data.firing], 0..) |w, i| {
-        if (w.owner != owner or !world.attack(w.attack).shark_launcher or w.muted_until == model.none) continue;
+        if (w.owner != owner or !world.attack(w.attack).value(.shark_launcher) or w.muted_until == model.none) continue;
         const c = &world.cycles[i];
         if (c.drag != null or c.limited_until > world.tick) return false;
         const b = world.bloons.items[target];

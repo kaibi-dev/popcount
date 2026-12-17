@@ -266,7 +266,7 @@ pub fn emit(w: *World, weapon: u32, attack: u32, point: Vec, height: f32) !void 
     const first = w.created.items.len;
     const shot = projectiles.Emission{ .weapon = weapon, .attack = attack, .pos = point, .height = height };
     try shot.release(w);
-    if (w.attack(attack).arrival) |arrival| {
+    if (w.attack(attack).get(.arrival)) |arrival| {
         for (w.created.items[first..]) |*p| @import("../combat/flight.zig").initialize(arrival, p, point, height);
     }
 }

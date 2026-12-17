@@ -9,7 +9,7 @@ const model = @import("../catalog/model.zig");
 pub fn canHit(d: *const graph.Definition, profile: u32, layer: u32, submerged: ?bool) bool {
     for (d.profiles[profile].weapons) |w| {
         const attack = &d.setup.attacks[w.attack];
-        if (submerged != null and attack.submerged != null and attack.submerged != submerged) continue;
+        if (submerged != null and attack.has(.submerged) and attack.get(.submerged) != submerged) continue;
         if (hits(d, w.attack, layer, 0)) return true;
     }
     return false;
@@ -18,7 +18,7 @@ pub fn canHit(d: *const graph.Definition, profile: u32, layer: u32, submerged: ?
 fn hits(d: *const graph.Definition, id: u32, index: u32, depth: u32) bool {
     if (id == model.none or depth > 32) return false;
     const a = &d.setup.attacks[id];
-    if (hits(d, a.alternate, index, depth + 1) or hits(d, a.paired, index, depth + 1)) return true;
+    if (hits(d, a.value(.alternate), index, depth + 1) or hits(d, a.value(.paired), index, depth + 1)) return true;
     const layer = &d.setup.layers[index];
     if ((layer.camo and !(a.camo and a.sees_camo)) or layer.properties & a.immune != 0) return false;
     if (!a.filter.matches(layer, index, layer.tags, layer.properties) or

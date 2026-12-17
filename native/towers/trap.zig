@@ -11,7 +11,7 @@ pub const Rules = specs.Trap.Rules;
 pub fn limited(self: Rules, world: *World, owner: i64, until: *u32) bool {
     if (self.scatter != null) return false;
     for (world.shots.items) |p| {
-        const active = world.attack(p.attack).trap orelse continue;
+        const active = world.attack(p.attack).get(.trap) orelse continue;
         if (active.scatter != null or active.shared != self.shared) continue;
         if (!self.shared and world.data.weapons[p.weapon].owner != owner) continue;
         until.* = world.tick +| self.cooldown;
@@ -31,7 +31,7 @@ pub fn limited(self: Rules, world: *World, owner: i64, until: *u32) bool {
 pub fn replace(world: *World, owner: i64) !void {
     for (world.shots.items) |*p| {
         if (p.pierce == 0 or world.data.weapons[p.weapon].owner != owner) continue;
-        const prior = world.attack(p.attack).trap orelse continue;
+        const prior = world.attack(p.attack).get(.trap) orelse continue;
         if (prior.scatter != null) try emit(prior, world, p);
     }
 }
@@ -110,7 +110,7 @@ pub fn upgrade(m: *@import("../sim/match.zig").Match, t: *@import("../sim/match.
     w.economy.pickups.items.len = n;
     n = 0;
     for (w.shots.items) |*shot| {
-        if (w.data.weapons[shot.weapon].owner == t.id) if (w.attack(shot.attack).trap) |rules| {
+        if (w.data.weapons[shot.weapon].owner == t.id) if (w.attack(shot.attack).get(.trap)) |rules| {
             try emit(rules, w, shot);
             continue;
         };

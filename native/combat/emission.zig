@@ -8,19 +8,21 @@ const Stream = @import("../core/random.zig").Stream;
 pub const Roll = struct {
     pos: Vec = .{},
     angle: f32 = 0,
+    // A burst overrides the spread for this emission only.
+    burst_angle: ?f32 = null,
     jitter: f32 = 0,
     speed: f32 = 1,
     turn: i8 = 0,
 };
 
-pub fn variations(rng: *Stream, a: *const model.Attack, out: []Roll) void {
-    const s = a.spread orelse return;
+pub fn variations(rng: *Stream, a: *const model.Attack, burst_angle: ?f32, out: []Roll) void {
+    const s = a.get(.spread) orelse return;
     if (s.arc) {
         _ = rng.next();
         _ = rng.next();
     }
     for (out) |*roll| {
-        roll.* = .{};
+        roll.* = .{ .burst_angle = burst_angle };
         if (s.plain) continue;
         if (!s.arc) {
             const dir = Vec.forward(rng.single() * 360);
@@ -31,8 +33,8 @@ pub fn variations(rng: *Stream, a: *const model.Attack, out: []Roll) void {
                 roll.pos = roll.pos.add(offset.scaled(radius));
             }
         }
-        if (a.curvy != null) roll.turn = if (rng.next() & 1 == 0) 1 else -1;
-        roll.angle = rng.single() * s.angle;
+        if (a.has(.curvy)) roll.turn = if (rng.next() & 1 == 0) 1 else -1;
+        roll.angle = rng.single() * (burst_angle orelse s.angle);
         if (s.speed) |range| {
             roll.speed = range[0] + @as(f32, @floatCast(rng.double() * (range[1] - range[0])));
         }
@@ -65,13 +67,13 @@ pub fn arcAngle(a: *const model.Attack, angle: f32, index: u32) f32 {
     const i: f32 = @floatFromInt(index);
     // The first addss in f2c1d0 adds the start to the parent bearing.
     // Grouping the index with the bearing first loses a bit on some fans.
-    const base = if (a.projectile_fan) |fan| i * fan[1] + (angle + fan[0]) else angle;
+    const base = if (a.get(.projectile_fan)) |fan| i * fan[1] + (angle + fan[0]) else angle;
     return base - a.offset + a.rotation_offset + i * a.arc_step;
 }
 
 pub fn direction(a: *const model.Attack, roll: Roll, angle: f32, index: u32) Vec {
     var facing = arcAngle(a, angle, index);
-    if (a.spread) |s| facing = facing + roll.angle - s.angle * 0.5;
+    if (a.get(.spread)) |s| facing = facing + roll.angle - (roll.burst_angle orelse s.angle) * 0.5;
     var v = Vec.forward(facing);
     if (roll.jitter != 0) v = v.rotated(roll.jitter);
     return v;

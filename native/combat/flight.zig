@@ -121,7 +121,7 @@ pub fn process(self: Seek, world: *World, shot: *Shot, brackets: []const Bracket
     // TrackTarget.CalculateDirection (1019aa0) consumes the current
     // limit before Accelerate.Process (fa5900) writes next tick's rate.
     // Acceleration also runs on ticks with no eligible target.
-    if (world.attack(shot.attack).acceleration) |v| {
+    if (world.attack(shot.attack).get(.acceleration)) |v| {
         shot.motion.turn_speed = accelerated(shot.motion.turn_speed orelse self.turn, v[2], v[3]);
     }
     world.record(.steer, shot, null, world.indexOf(shot.target), null, null);
@@ -186,7 +186,7 @@ pub fn initialize(self: Arrival, shot: *Shot, end: Vec, z: f32) void {
 // position even when keepUpdatingTargetPos is off. SetTarget (fad7e0)
 // recomputes travel time from the original launch point and keeps age.
 pub fn updateTarget(self: Arrival, world: *const World, shot: *Shot, moving: bool) void {
-    if (shot.target == 0 or world.attack(shot.attack).dispersion != null) return;
+    if (shot.target == 0 or world.attack(shot.attack).has(.dispersion)) return;
     const m = &shot.motion;
     for (world.bloons.items) |*b| {
         if (b.id != shot.target) continue;
@@ -323,7 +323,7 @@ pub const Motion = specs.Motion;
 pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void {
     // RandomRangeTravelStrait.Process (ffa610) expires the projectile
     // instead of advancing it on the sampled lifespan's final tick.
-    if (a.random_range != null and shot.ttl == 1) return;
+    if (a.has(.random_range) and shot.ttl == 1) return;
     if (self.rail) |*r| {
         r.distance += if (r.reverse) -shot.step else shot.step;
         const routed = @import("../core/track.zig").Cursor.route(world.junctions, world.data.paths, &r.path, &r.distance, null);
@@ -343,10 +343,10 @@ pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void
         }
         return;
     }
-    if (a.arrival) |arrival| {
+    if (a.get(.arrival)) |arrival| {
         if (!self.landed) return advanceArrival(arrival, world, shot);
     }
-    if (a.fall) |fall| {
+    if (a.get(.fall)) |fall| {
         if (self.ground == null) {
             self.ground = world.data.terrain.elevation(shot.pos) + fall.offset;
             self.descent = (shot.height - fall.offset) / fall.duration * step_seconds;
@@ -359,7 +359,7 @@ pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void
         } else shot.height = @max(self.ground.?, next);
         return;
     }
-    if (a.deceleration) |v| {
+    if (a.get(.deceleration)) |v| {
         const previous = if (self.velocity == 0) shot.step else self.velocity;
         // RandomEmission.Emit (f3c150) scales both starting speed
         // and minimum speed. A constant-speed pellet can roll below
@@ -380,7 +380,7 @@ pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void
         }
         return;
     }
-    if (a.curve) |curve| {
+    if (a.get(.curve)) |curve| {
         self.traveled += if (curve.exit_step != 0) curve.exit_step else shot.step;
         const point = curve.at(self.traveled) orelse {
             if (curve.exit_step != 0) {
@@ -396,7 +396,7 @@ pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void
     // TravelStrait.Process (101c890) expires before translation.
     // An expiry callback therefore sees the last completed step.
     if (shot.ttl == 1 and shot.step != 0) return;
-    if (a.curvy) |curvy| {
+    if (a.get(.curvy)) |curvy| {
         const turn = @as(f32, @floatFromInt(self.turn_sign)) * curvy[1];
         if (@abs(self.bend + turn) > curvy[0]) {
             self.turn_sign = -self.turn_sign;
@@ -406,16 +406,16 @@ pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void
         }
     }
     var step = shot.step;
-    if (a.seeking_mine) if (world.blast) |b| {
+    if (a.value(.seeking_mine)) if (world.blast) |b| {
         if (b.active(world, shot.weapon)) step *= b.rules.speed;
     };
-    if (a.acceleration) |v| {
+    if (a.get(.acceleration)) |v| {
         if (shot.elapsed > 1) step = self.velocity;
         self.velocity = accelerated(step, v[0], v[1]);
     }
     const before = shot.pos;
     shot.pos = shot.pos.add(shot.dir.scaled(step));
-    if (a.rebound) |clear| {
+    if (a.get(.rebound)) |clear| {
         if (world.data.terrain.intersect(before, shot.pos, shot.height)) |hit| {
             const edge = hit.edge;
             const delta = shot.pos.sub(before);
@@ -431,19 +431,19 @@ pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void
     if (@abs(shot.pos.x) > 150 or @abs(shot.pos.y) > 116) {
         // ExpireProjectileAtScreenEdge (fe22d0) is registered before
         // MapBorderRebound on the combined models in this build.
-        if (a.screen_edge) {
+        if (a.value(.screen_edge)) {
             shot.ttl = 1;
-        } else if (a.border != null and @abs(before.x) <= 150 and @abs(before.y) <= 116) {
+        } else if (a.has(.border) and @abs(before.x) <= 150 and @abs(before.y) <= 116) {
             // MapBorderRebound.Process (ff2060) reflects the measured
             // displacement and leaves the crossing position intact.
             var reflected = shot.pos.sub(before);
             if (@abs(shot.pos.x) > 150) reflected.x = -reflected.x else reflected.y = -reflected.y;
             const length = @sqrt(reflected.len2());
             if (length > 0) shot.dir = .{ .x = reflected.x / length, .y = reflected.y / length };
-            if (a.border.?) shot.hits.clearRetainingCapacity();
+            if (a.get(.border).?) shot.hits.clearRetainingCapacity();
         }
     }
-    if (a.seek) |seek| {
+    if (a.get(.seek)) |seek| {
         if (shot.pierce <= 0) return;
         if (!deferred(seek)) steer(seek, world, shot);
     }

@@ -360,7 +360,7 @@ pub const State = struct {
             // first cast. Its crit roll belongs to the ability slot.
             for (spec.effects) |effect| if (effect == .attack) {
                 for (effect.attack.group) |part| {
-                    const rules = m.data().setup.attacks[part.attack].rules orelse continue;
+                    const rules = m.data().setup.attacks[part.attack].get(.rules) orelse continue;
                     const crit = rules.critical orelse continue;
                     new.next_critical = m.rng.between(crit.lower, crit.upper + 1);
                 }

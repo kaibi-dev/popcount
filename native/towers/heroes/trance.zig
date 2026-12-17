@@ -12,7 +12,7 @@ pub const Rule = specs.Trance.Rule;
 
 fn source(world: *const World, owner: i64) ?*const model.Weapon {
     for (world.data.weapons[0..world.data.firing]) |*w| {
-        if (w.owner == owner and world.attack(w.attack).trance != null) return w;
+        if (w.owner == owner and world.attack(w.attack).has(.trance)) return w;
     }
     return null;
 }

@@ -15,7 +15,7 @@ pub fn follow(self: *Pointer, world: *const World, w: model.Weapon, a: *const mo
     // the input manager has no active cursor. A lock overrides it.
     if (w.mode == .Normal and !world.cursor_active) return .{ .pos = p, .rotation = self.angle };
     self.point = p;
-    const dir = Vec{ .x = p.x - w.pos.x, .y = p.y + a.aim_height / track.camera - w.pos.y };
+    const dir = Vec{ .x = p.x - w.pos.x, .y = p.y + a.value(.aim_height) / track.camera - w.pos.y };
     // SmoothDampAngle (125fa80) repeats into [0,360] before
     // choosing the short arc. RoundAngle uses a signed remainder
     // instead when measuring the time constant (110b270).
@@ -23,7 +23,7 @@ pub fn follow(self: *Pointer, world: *const World, w: model.Weapon, a: *const mo
     const delta = Pointer.wrap(raw);
     const arc = std.math.clamp(raw - @floor(raw / 360) * 360, 0, 360);
     const to = self.angle + if (arc > 180) arc - 360 else arc;
-    const omega = 2 / @max(@as(f32, 0.0001), @abs(delta) / a.turn);
+    const omega = 2 / @max(@as(f32, 0.0001), @abs(delta) / a.value(.turn));
     const dt: f32 = 1.0 / 60.0;
     const x = omega * dt;
     const decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
@@ -196,7 +196,7 @@ fn priority(self: *State, world: *const World, spots: []const Spot, smart: bool)
 }
 
 pub fn prepare(self: *State, world: *World, w: model.Weapon, a: *const model.Attack, slot: u32) !void {
-    const rule = a.supply orelse return;
+    const rule = a.get(.supply) orelse return;
     if (!rule.enabled(w.mode)) return;
     const spots = &world.spots[slot];
     if (self.reach != a.reach) self.* = .{ .reach = a.reach, .next = self.next };
@@ -204,7 +204,7 @@ pub fn prepare(self: *State, world: *World, w: model.Weapon, a: *const model.Att
 }
 
 pub fn target(self: *State, world: *World, w: model.Weapon, a: *const model.Attack, slot: u32, point: ?Vec) !?Point {
-    const rule = a.supply.?;
+    const rule = a.get(.supply).?;
     const mode = rule.targeting(w.mode);
     const spots = &world.spots[slot];
     if (mode == .TargetSelectedPoint and point != null) return .{ .pos = point.?, .rotation = 0 };

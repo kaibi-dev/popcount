@@ -251,7 +251,7 @@ const Slots = struct {
             try s.prior.append(s.alloc, prior);
             const attack = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{}, effects.slice());
             const base = s.m.data().setup.attacks[part.attack];
-            const sites: []const @import("../bloons/bloon.zig").Point = if (base.deployment != null) blk: {
+            const sites: []const @import("../bloons/bloon.zig").Point = if (base.has(.deployment)) blk: {
                 for (s.m.abilities.children.items) |c| {
                     if (c.key != key) continue;
                     for (c.patterns) |pattern| if (pattern.slot == i) break :blk try pattern.targets(s.m, s.alloc);
@@ -260,7 +260,7 @@ const Slots = struct {
             } else &.{};
             try s.list.append(s.alloc, .{
                 .sites = sites,
-                .control = if (base.turn > 0 or base.supply != null) try s.pointer(t, slot) else none,
+                .control = if (base.value(.turn) > 0 or base.has(.supply)) try s.pointer(t, slot) else none,
                 .slot = slot,
                 .generation = t.generation,
                 .guidance = t.guidance,
@@ -409,14 +409,14 @@ const Slots = struct {
                     .attack = try s.m.bank.derive(s.m.storage.allocator(), data.attacks, part.attack, .{ .scrap = r.scrap }, effects.slice()),
                     .pos = t.pos,
                     .height = t.terrain.height,
-                    .mode = if (q.replace or data.attacks[part.attack].scrap != null) t.mode orelse part.mode else part.mode,
+                    .mode = if (q.replace or data.attacks[part.attack].has(.scrap)) t.mode orelse part.mode else part.mode,
                     .income = s.income * t.pop,
                     .ready = r.created +| part.starting,
                     .muted_until = resume_at,
                     .marks = s.m.profile(t).marks,
                     .activation = trigger,
                     .timing = .{ .next_critical = slot.next_critical },
-                    .control = if (data.attacks[part.attack].supply) |q_supply| if (q_supply.select) try s.pointer(t, key) else none else none,
+                    .control = if (data.attacks[part.attack].get(.supply)) |q_supply| if (q_supply.select) try s.pointer(t, key) else none else none,
                 });
             }
         }
@@ -442,13 +442,13 @@ const Slots = struct {
     // lastEmission. Preserve only clocks of identifiable
     // secondary attacks. New slots and unrelated replacements start fresh.
     fn continuation(s: *const Slots, t: *const Tower, key: u32, attack: *const model.Attack) ?*const @import("../towers/weapon.zig").Cycle {
-        if (key == 0 or (attack.mixture == null and attack.supply == null)) return null;
+        if (key == 0 or (!attack.has(.mixture) and !attack.has(.supply))) return null;
         const previous_slot = s.previous(t, key, false) orelse return null;
         const old = s.source.?;
         const before = old.attack(old.data.weapons[previous_slot].attack);
-        if (attack.mixture) |recipe| {
-            if (before.mixture == null or recipe.acid != before.mixture.?.acid) return null;
-        } else if (before.supply == null or !std.meta.eql(attack.supply.?, before.supply.?)) return null;
+        if (attack.get(.mixture)) |recipe| {
+            if (!before.has(.mixture) or recipe.acid != before.get(.mixture).?.acid) return null;
+        } else if (!before.has(.supply) or !std.meta.eql(attack.get(.supply).?, before.get(.supply).?)) return null;
         return &old.cycles[previous_slot];
     }
 
@@ -541,7 +541,7 @@ const Slots = struct {
         var grave: u32 = none;
         var levels: u32 = 0;
         if (p.support.grave) for (p.weapons) |part| {
-            const wave = input.attacks[part.attack].undead orelse continue;
+            const wave = input.attacks[part.attack].get(.undead) orelse continue;
             if (wave.prince) continue;
             grave = s.graves;
             s.graves += 1;
@@ -556,9 +556,9 @@ const Slots = struct {
                 part.attack = cfg.long orelse part.attack;
             };
             const attack = &input.attacks[part.attack];
-            if ((attack.airborne and aircraft == none) or attack.undead != null and grave == none or
-                (attack.capture != null or attack.scrap != null) and machine == none or
-                (attack.falcon != null and t.handler == null)) return error.MissingController;
+            if ((attack.airborne and aircraft == none) or attack.has(.undead) and grave == none or
+                (attack.has(.capture) or attack.has(.scrap)) and machine == none or
+                (attack.has(.falcon) and t.handler == null)) return error.MissingController;
             const key: u32 = @intCast(i);
             const original = effects.count;
             defer effects.count = original;
@@ -576,7 +576,7 @@ const Slots = struct {
                 } else {
                     pos = pet.pos;
                     height = pet.height;
-                    if (attack.falcon) |rule| nest = try @import("../towers/handler.zig").nest(s.m, t, a, rule, s.source);
+                    if (attack.get(.falcon)) |rule| nest = try @import("../towers/handler.zig").nest(s.m, t, a, rule, s.source);
                     try @import("../towers/handler.zig").scale(cfg, spec, pet, &effects);
                     try s.m.team.petRate(s.m, t, spec.path, &effects);
                 }
@@ -599,7 +599,7 @@ const Slots = struct {
             // (f41f80) compares lastEmission + rateFrames against elapsed.
             // Keep explicit starting cooldowns and other deadline overrides.
             var ready = if (i == 0) t.ready else if (continued) |cycle| cycle.readyAtRate(period) else if (part.starting != 0) t.changed +| part.starting else 0;
-            if (i != 0 and i < t.track_start.len and part.starting != 0 and attack.supply != null and
+            if (i != 0 and i < t.track_start.len and part.starting != 0 and attack.has(.supply) and
                 (continued == null or continued.?.last_emission == 0))
                 ready = @intCast(std.math.clamp(t.track_start[i] + period, 0, std.math.maxInt(u32)));
             if (i == 0 and prior == none and part.starting == 0) {
@@ -615,7 +615,7 @@ const Slots = struct {
                 .air = aircraft,
                 .guidance = t.guidance,
                 .scrapper = machine,
-                .stream = input.streams != null and i == 0 and attack.line != null and attack.turn > 0 and
+                .stream = input.streams != null and i == 0 and attack.has(.line) and attack.value(.turn) > 0 and
                     t.tiers[0] >= 4 and std.mem.eql(u8, s.m.data().shop[t.shop].name, "DartlingGunner"),
                 .generation = t.generation,
                 .slot = key,
@@ -634,7 +634,7 @@ const Slots = struct {
                 .pos = pos,
                 .height = height,
                 .income = s.income * t.pop,
-                .control = if (attack.turn > 0 or attack.supply != null) try s.pointer(t, key) else none,
+                .control = if (attack.value(.turn) > 0 or attack.has(.supply)) try s.pointer(t, key) else none,
                 .momentum = mom,
                 .marks = p.marks,
                 .supplier = t.supplier,
@@ -652,7 +652,7 @@ const Slots = struct {
                 .fragment_start = t.fragment_start orelse 0,
                 .detects = t.camo,
                 .zap = if (i == 0) if (@import("../towers/grants.zig").find(s.m, t.id, .zap)) |g| g.effect.zap else null else null,
-                .checked = if (attack.view > 0) t.changed else null,
+                .checked = if (attack.value(.view) > 0) t.changed else null,
                 .ready = ready,
                 .dispenser = if (continued) |cycle| .{ .next = cycle.dispenser.next } else .{},
                 .clip = if (i < t.first_bursts.len and t.first_bursts[i] != 0) attack.burst -| t.first_bursts[i] else 0,

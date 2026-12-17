@@ -9,10 +9,223 @@ const track = @import("../core/track.zig");
 const Allocator = std.mem.Allocator;
 const model = @import("model.zig");
 const Active = status.Active;
-const magic = "PCAT\x74\x00\x00\x00";
+const magic = "PCAT\x75\x00\x00\x00";
 const limit = 512 * 1024 * 1024;
 const heap = std.heap.page_allocator;
 const header = magic.len + 8;
+
+// Frozen PCAT 96..116 wire order. Reader.read applies the original
+// version gates before the sparse fields are lifted into the new slice.
+const LegacyAttack = struct {
+    attack_name: []const u8 = "",
+    weapon_name: []const u8 = "",
+    projectile_name: []const u8 = "",
+    orbit_display: ?@import("types/projectiles.zig").Orbit.Config = null,
+    chip_map: bool = false,
+    arc_emission: bool = false,
+    aim_at_bloon: bool = false,
+    use_air_rotation: bool = false,
+    remainder: f32 = 0,
+    mana: ?u32 = null,
+    sky: []const @import("types/sky.zig").Rule = &.{},
+    burst_angles: []const f32 = &.{},
+    fixed_range: bool = false,
+    lifespan: f32 = 0,
+    carry: ?model.Carry = null,
+    rail_bound: bool = false,
+    affliction: ?@import("types/abilities.zig").Blades.Affliction = null,
+    clear_on_exit: bool = false,
+    knockback_bonus: u32 = 0,
+    angle: f32 = 0,
+    undead: ?@import("types/necro.zig").Wave = null,
+    levels: []const u32 = &.{},
+    trance: ?@import("types/heroes.zig").Trance.Rule = null,
+    keep_empty: bool = false,
+    pause_others: u32 = 0,
+    falcon: ?@import("types/companions.zig").Falcon.Rules = null,
+    shark: ?@import("types/companions.zig").Shark.Rules = null,
+    shark_launcher: bool = false,
+    ward: ?@import("types/abilities.zig").Ward.Spec = null,
+    trap: ?@import("types/weapons.zig").Trap.Rules = null,
+    sentries: []const deployments.Sentry.Design = &.{},
+    deployment: ?deployments.Deployment.Layout = null,
+    mixture: ?@import("types/mixture.zig").Recipe = null,
+    capture: ?@import("types/scrapper.zig").Capture = null,
+    scrap: ?@import("types/scrapper.zig").Scrap = null,
+    airborne: bool = false,
+    continuous: bool = false,
+    over_track: bool = false,
+    delayed: ?[3]u32 = null,
+    line: ?@import("types/projectiles.zig").Beam.Line = null,
+    moab_damage: ?u32 = null,
+    supply: ?@import("types/supply.zig").Rules = null,
+    turn: f32 = 0,
+    aim_height: f32 = 0,
+    rate: f32 = 0,
+    rules: ?@import("types/timing.zig").Rules = null,
+    shared: bool = false,
+    emitters: ?u64 = null,
+    cold: bool = false,
+    freeze_scale: f32 = 1,
+    detonate: f32 = 0,
+    rime: ?@import("types/weapons.zig").Frost.Rime = null,
+    frost_tracking: ?@import("types/weapons.zig").Frost.Tracking = null,
+    share_sight: bool = false,
+    submerged: ?bool = null,
+    enables: u32 = 0,
+    requires: u32 = 0,
+    view: f32 = 0,
+    view_offset: f32 = 0,
+    view_refresh: u32 = 0,
+    step: f32,
+    lifetime: u32,
+    damage: u32,
+    pierce: f32,
+    max_pierce: f32 = 0,
+    radius: f32,
+    period: u32,
+    animation: i32 = 0,
+    eject: [3]f32 = .{ 0, 0, 0 },
+    check_eject: bool = false,
+    minimum: f32 = 0,
+    reach: f32,
+    global: bool = false,
+    camo: bool,
+    sees_camo: bool,
+    immune: u32 = 0,
+    pass_immune: bool = false,
+    distribute: bool = true,
+    through: bool = false,
+    ignore_blockers: bool = false,
+    collision_sight: bool = false,
+    blocker: f32 = 0,
+    pierce_point: bool = false,
+    instant: bool = false,
+    rotates: bool = true,
+    count: u32 = 1,
+    offset: f32 = 0,
+    rotation_offset: f32 = 0,
+    arc_step: f32 = 0,
+    projectile_fan: ?[2]f32 = null,
+    missed_rate: f32 = 0,
+    cap: f32 = 0,
+    ignore_multipliers: bool = false,
+    modifiers: []const model.Modifier = &.{},
+    filter: model.Filter = .{},
+    collision: model.Filter = .{},
+    force_carry: u64 = 0,
+    override_distribution: bool = false,
+    burst: u32 = 1,
+    interval: u32 = 0,
+    mount: f32 = 0,
+    bearing: f32 = 0,
+    post_bearing: ?f32 = null,
+    markers: []const [3]f32 = &.{},
+    spread_markers: bool = false,
+    inherit_camo: bool = false,
+    parallel: ?[3]f32 = null,
+    at_target: bool = false,
+    instant_position: ?model.InstantPosition = null,
+    follow_target: bool = false,
+    only_target: bool = false,
+    collidable: bool = true,
+    clear: u32 = 0,
+    refresh: u32 = 0,
+    persist: u32 = 0,
+    absolute_age: bool = false,
+    hold: u32 = 0,
+    trojan: f32 = 0,
+    random_rate: u32 = 0,
+    triggers: []const model.Trigger = &.{},
+    effects: []const u32 = &.{},
+    remove: []const []const u8 = &.{},
+    other: u32 = model.none,
+    duplicates: ?@import("types/aircraft.zig").Jet.Duplicate = null,
+    alternates: []const @import("types/timing.zig").Alternate = &.{},
+    alternate: u32 = model.none,
+    bonus_projectile: ?@import("types/abilities.zig").Heat.Bonus = null,
+    heat_buff: ?@import("types/abilities.zig").Heat.Buff = null,
+    swap_every: u32 = 0,
+    paired: u32 = model.none,
+    spread: ?model.Spread = null,
+    random_age: ?[2]u32 = null,
+    random_range: ?[3]f32 = null,
+    random_angle: f32 = 0,
+    rotation_cone: f32 = 0,
+    random_rotation: bool = false,
+    dispersion: ?f32 = null,
+    seek: ?flight.Seek = null,
+    arrival: ?flight.Arrival = null,
+    bounce: ?flight.Bounce = null,
+    first_strike: bool = false,
+    focus_rate: f32 = 1,
+    magus: @import("types/weapons.zig").Magus.Gate = .any,
+    mana_change: i32 = 0,
+    zombie: ?@import("types/weapons.zig").Magus.Zombie = null,
+    curve: ?flight.Curve = null,
+    acceleration: ?[4]f32 = null,
+    deceleration: ?[4]f32 = null,
+    curvy: ?[2]f32 = null,
+    screen_edge: bool = false,
+    border: ?bool = null,
+    missile: ?@import("types/projectiles.zig").Missile.Spec = null,
+    contact_delay: u32 = 0,
+    collision_interval: u32 = 0,
+    cleanses: []const @import("types/impact.zig").Cleanse = &.{},
+    costs: []const @import("types/impact.zig").Cost = &.{},
+    refund: ?@import("types/impact.zig").Refund = null,
+    winds: []const @import("types/impact.zig").Wind = &.{},
+    push: ?@import("types/impact.zig").Push = null,
+    health: ?@import("types/impact.zig").Health = null,
+    cash_scale: []const @import("types/impact.zig").Cash = &.{},
+    inner_ring: f32 = 0,
+    size_growth: ?[3]f32 = null,
+    damage_growth: ?[3]f32 = null,
+    tornado: bool = false,
+    per_shield: f32 = 0,
+    below_life: ?[2]f32 = null,
+    shield_on_pop: ?[2]u32 = null,
+    wrath: ?[3]f32 = null,
+    primordial: ?[4]f32 = null,
+    primordial_active: bool = false,
+    spin: f32 = 0,
+    knock_speed: f32 = 0,
+    knock_exclude: u64 = 0,
+    lightning: ?@import("types/projectiles.zig").Lightning.Rule = null,
+    morph: u32 = model.none,
+    bound: ?bool = null,
+    vine: ?u32 = null,
+    multi_instant: u32 = 0,
+    elite: ?f32 = null,
+    zero_rotation: bool = false,
+    closest_marker: bool = false,
+    psi: ?@import("types/heroes.zig").Psi.Spec = null,
+    preference: []const u64 = &.{},
+    mine_delay: u32 = 0,
+    seeking_mine: bool = false,
+    rebound: ?bool = null,
+    fall: ?flight.Fall = null,
+    pool_every: u32 = 0,
+    pool: ?flight.Pool = null,
+    owner_required: bool = false,
+
+    fn lift(old: *const LegacyAttack, r: *Reader) !model.Attack {
+        const Behavior = model.AttackBehavior;
+        var slots = Behavior.Builder{};
+        var attack: model.Attack = undefined;
+        inline for (@typeInfo(LegacyAttack).@"struct".field_names) |name| {
+            if (@hasField(model.Attack, name)) {
+                @field(attack, name) = @field(old, name);
+            } else {
+                @field(slots, name) = @field(old, name);
+            }
+        }
+        const items = try r.array(Behavior, Behavior.count(&slots));
+        Behavior.fill(&slots, items);
+        attack.behaviors = items;
+        return attack;
+    }
+};
 
 const Writer = struct {
     bytes: std.ArrayList(u8) = .empty,
@@ -69,7 +282,11 @@ const Reader = struct {
         return r.allocator.alloc(T, n);
     }
     fn read(r: *Reader, comptime T: type) anyerror!T {
-        @setEvalBranchQuota(3000);
+        @setEvalBranchQuota(10000);
+        if (T == model.Attack and r.version <= 116) {
+            const old = try r.read(LegacyAttack);
+            return old.lift(r);
+        }
         var result: T = undefined;
         switch (@typeInfo(T)) {
             .void => return {},
@@ -94,12 +311,12 @@ const Reader = struct {
             .@"struct" => |s| inline for (s.field_names, s.field_types, s.field_attrs) |name, Field, attrs| {
                 // PCAT 96 stored only the already capped starting pierce.
                 // Other absent fields take their original default semantics.
-                if (comptime (T == model.Attack and (std.mem.eql(u8, name, "max_pierce") or std.mem.eql(u8, name, "use_air_rotation"))) or
+                if (comptime (T == LegacyAttack and (std.mem.eql(u8, name, "max_pierce") or std.mem.eql(u8, name, "use_air_rotation"))) or
                     (T == model.Inputs and std.mem.eql(u8, name, "moab_tag")) or
                     (T == Active and std.mem.eql(u8, name, "registration")))
                 {
                     @field(result, name) = if (r.version < 97) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime (T == model.Attack and std.mem.eql(u8, name, "check_eject")) or
+                } else if (comptime (T == LegacyAttack and std.mem.eql(u8, name, "check_eject")) or
                     (T == model.ExistingShot and std.mem.eql(u8, name, "last_collision_check")) or
                     (T == model.Layer and std.mem.eql(u8, name, "override_child")) or
                     (T == status.Spec and std.mem.eql(u8, name, "unique")))
@@ -125,11 +342,11 @@ const Reader = struct {
                     (T == @import("types/economy.zig").Pickup and std.mem.eql(u8, name, "projectile")))
                 {
                     @field(result, name) = if (r.version < 111) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime T == model.Attack and std.mem.eql(u8, name, "aim_at_bloon")) {
+                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "aim_at_bloon")) {
                     @field(result, name) = if (r.version < 112) false else try r.read(Field);
-                } else if (comptime T == model.Attack and std.mem.eql(u8, name, "instant_position")) {
+                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "instant_position")) {
                     @field(result, name) = if (r.version < 116) null else try r.read(Field);
-                } else if (comptime T == model.Attack and std.mem.eql(u8, name, "projectile_fan")) {
+                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "projectile_fan")) {
                     @field(result, name) = if (r.version < 113) null else try r.read(Field);
                 } else if (comptime T == flight.Motion and std.mem.eql(u8, name, "pierce_grant")) {
                     @field(result, name) = if (r.version < 114) false else try r.read(Field);
@@ -143,15 +360,15 @@ const Reader = struct {
                     @field(result, name) = if (r.version < 109) 0 else try r.read(Field);
                 } else if (comptime T == @FieldType(@import("types/sky.zig").Rule, "rod") and std.mem.eql(u8, name, "projectile")) {
                     @field(result, name) = if (r.version < 109) model.none else try r.read(Field);
-                } else if (comptime T == model.Attack and std.mem.eql(u8, name, "attack_name")) {
+                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "attack_name")) {
                     @field(result, name) = if (r.version < 108) "" else try r.read(Field);
-                } else if (comptime T == model.Attack and std.mem.eql(u8, name, "post_bearing")) {
+                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "post_bearing")) {
                     @field(result, name) = if (r.version < 106) null else try r.read(Field);
-                } else if (comptime (T == model.Attack and (std.mem.eql(u8, name, "weapon_name") or std.mem.eql(u8, name, "projectile_name"))) or
+                } else if (comptime (T == LegacyAttack and (std.mem.eql(u8, name, "weapon_name") or std.mem.eql(u8, name, "projectile_name"))) or
                     (T == @import("types/projectiles.zig").Orbit.Config and std.mem.eql(u8, name, "projectile")))
                 {
                     @field(result, name) = if (r.version < 105) "" else try r.read(Field);
-                } else if (comptime T == model.Attack and std.mem.eql(u8, name, "orbit_display")) {
+                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "orbit_display")) {
                     @field(result, name) = if (r.version < 104) null else try r.read(Field);
                 } else if (comptime T == graph.Profile and std.mem.eql(u8, name, "secondary_camo")) {
                     @field(result, name) = if (r.version < 102) false else try r.read(Field);
@@ -166,6 +383,8 @@ const Reader = struct {
                 if (p.size != .slice) @compileError("Expected a slice");
                 const n = try r.read(u32);
                 if (n > r.bytes.len or n > 16000000) return error.ArchiveLimit;
+                if (p.child == model.AttackBehavior and n > @typeInfo(model.AttackBehavior).@"union".field_names.len)
+                    return error.DuplicateAttackBehavior;
                 const slice = try r.array(p.child, n);
                 if (p.child == u8) {
                     @memcpy(slice, try r.take(n));
@@ -233,7 +452,7 @@ pub fn openWithMetadata(bytes: []const u8, metadata: ?*[]const u8) !*graph.Catal
     comptime checkPlatform();
     if (bytes.len < header or bytes.len > limit or !std.mem.startsWith(u8, bytes, "PCAT")) return error.ArchiveVersion;
     const version = std.mem.readInt(u32, bytes[4..8], .little);
-    if (version < 96 or version > 116) return error.ArchiveVersion;
+    if (version < 96 or version > 117) return error.ArchiveVersion;
     const sum = std.mem.readInt(u64, bytes[magic.len..][0..8], .little);
     if (sum != std.hash.Wyhash.hash(0, bytes[header..])) return error.CatalogChecksum;
     const c = try heap.create(graph.Catalog);
@@ -254,4 +473,51 @@ pub fn openWithMetadata(bytes: []const u8, metadata: ?*[]const u8) !*graph.Catal
     if (r.bytes.len != 0) return error.TrailingCatalogBytes;
     try c.prepare();
     return c;
+}
+
+test "legacy attacks lift sparse payloads and round trip through PCAT 117" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var writer = Writer{};
+    defer writer.bytes.deinit(heap);
+    const old = LegacyAttack{
+        .step = 1,
+        .lifetime = 30,
+        .damage = 3,
+        .pierce = 1,
+        .radius = 2,
+        .period = 5,
+        .reach = 10,
+        .camo = false,
+        .sees_camo = true,
+        .border = false,
+        .mana = 0,
+        .turn = -0.0,
+        .levels = &.{ 2, 4 },
+        .instant_position = .{ .fixed = true, .expire = false, .ignore_z = true },
+    };
+    try writer.put(old);
+    var reader = Reader{ .allocator = arena.allocator(), .bytes = writer.bytes.items, .version = 116 };
+    const lifted = try reader.read(model.Attack);
+    try std.testing.expectEqual(0, reader.bytes.len);
+    writer.bytes.clearRetainingCapacity();
+    try writer.put(lifted);
+    reader.bytes = writer.bytes.items;
+    reader.version = 117;
+    const attack = try reader.read(model.Attack);
+    try std.testing.expectEqual(0, reader.bytes.len);
+    try std.testing.expectEqual(old.damage, attack.damage);
+    try std.testing.expectEqual(5, attack.behaviors.len);
+    try std.testing.expectEqual(false, attack.get(.border).?);
+    try std.testing.expectEqual(0, attack.get(.mana).?);
+    try std.testing.expect(std.math.signbit(attack.value(.turn)));
+    try std.testing.expectEqualSlices(u32, old.levels, attack.value(.levels));
+    try std.testing.expectEqual(old.instant_position, attack.get(.instant_position));
+    try std.testing.expectEqual(model.none, attack.value(.alternate));
+    try std.testing.expectEqual(1, attack.value(.freeze_scale));
+    try std.testing.expect(!attack.has(.spread));
+    try attack.validateBehaviors();
+    var duplicate = attack;
+    duplicate.behaviors = &.{ .{ .turn = 1 }, .{ .turn = 2 } };
+    try std.testing.expectError(error.DuplicateAttackBehavior, duplicate.validateBehaviors());
 }

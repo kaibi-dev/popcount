@@ -218,8 +218,8 @@ pub fn attach(world: *World, b: *Bloon, id: u32, slot: u32, age: u32) !void {
 
 pub fn attachFromShot(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, a: *const model.Attack) !void {
     const spec = &world.data.effects[id];
-    if (spec.kind == .FreezeModel and a.freeze_scale != 1) return attachFor(world, b, id, slot, scaled(spec.frames, a.freeze_scale));
-    return attachWithBonus(world, b, id, slot, age, a.knockback_bonus);
+    if (spec.kind == .FreezeModel and a.value(.freeze_scale) != 1) return attachFor(world, b, id, slot, scaled(spec.frames, a.value(.freeze_scale)));
+    return attachWithBonus(world, b, id, slot, age, a.value(.knockback_bonus));
 }
 
 pub fn attachWithBonus(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, knockback: u32) !void {

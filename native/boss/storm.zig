@@ -77,7 +77,7 @@ fn reflect(w: *World, shot: *Shot, delta: Vec, scale: f32) void {
     const sin: f32 = @floatCast(@sin(angle));
     const cos: f32 = @floatCast(@cos(angle));
     shot.dir = .{ .x = shot.dir.x * cos - shot.dir.y * sin, .y = shot.dir.y * cos + shot.dir.x * sin };
-    if (w.attack(shot.attack).seek == null) {
+    if (!w.attack(shot.attack).has(.seek)) {
         if (shot.dir.x > 0.25) shot.dir.x *= scale;
         if (shot.dir.y > 0.25) shot.dir.y *= scale;
     }

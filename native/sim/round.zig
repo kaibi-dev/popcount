@@ -62,7 +62,7 @@ fn finishTravel(self: *World) !void {
         // attached and stripped by the very same damage event. A new
         // projectile has no travel turn on which to notice this.
         if (shot.carrier) |host| if (Shot.carrierBloon(self, host) == null) continue;
-        if (shot.ttl > 0 and (shot.shred_hit or shot.pierce > 0 or self.attack(shot.attack).keep_empty)) {
+        if (shot.ttl > 0 and (shot.shred_hit or shot.pierce > 0 or self.attack(shot.attack).value(.keep_empty))) {
             if (i != count) self.shots.items[count] = shot.*;
             count += 1;
         }
@@ -304,7 +304,7 @@ fn compactBloons(world: *World) !factory_order.Remap {
     for (world.shots.items) |*shot| {
         flight.beforeCompact(&shot.motion.emission_target, world);
         if (shot.target == 0 or shot.motion.landed) continue;
-        if (world.attack(shot.attack).arrival) |arc| flight.updateTarget(arc, world, shot, false);
+        if (world.attack(shot.attack).get(.arrival)) |arc| flight.updateTarget(arc, world, shot, false);
     }
     for (world.cycles) |*cycle| flight.beforeCompact(&cycle.pending_target, world);
     const remap = try world.factory.compact(world.alloc, &world.bloons, first);
@@ -368,7 +368,7 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                 try projectile.travel(shot, self);
                 self.record(.travel, shot, i, null, null, null);
                 if (between_rounds or shot.pierce <= 0 or shot.ttl == 0) continue;
-                const seek = self.attack(shot.attack).seek orelse continue;
+                const seek = self.attack(shot.attack).get(.seek) orelse continue;
                 if (flight.deferred(seek)) flight.process(seek, self, shot, self.brackets.items);
             },
             .sentry => |id| {
@@ -400,10 +400,10 @@ fn move(self: *World, pending: Scheduled) !void {
         const a = self.attack(shot.attack);
         // A collision can query this segment list before the
         // following tick's Path.Process rebuilds it.
-        if (a.sky.len != 0) break true;
+        if (a.value(.sky).len != 0) break true;
         if (!shot.travel_due) continue;
-        if (a.lightning == null and shot.motion.bounce_due == null) {
-            const seek = a.seek orelse continue;
+        if (!a.has(.lightning) and shot.motion.bounce_due == null) {
+            const seek = a.get(.seek) orelse continue;
             if (shot.elapsed + 1 < shot.motion.search_at or seek.delay != 0) continue;
         }
         break true;
@@ -474,7 +474,7 @@ pub fn onSpawn(self: *World, index: usize) !void {
     }
     for (self.shots.items) |*shot| {
         const a = self.attack(shot.attack);
-        const health = a.health orelse continue;
+        const health = a.get(.health) orelse continue;
         if (!health.spawn_only or shot.pierce == 0) continue;
         const enemy = &self.bloons.items[index];
         const layer = self.data.layers[enemy.layer];

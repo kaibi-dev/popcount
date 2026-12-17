@@ -69,7 +69,7 @@ pub const Spec = struct {
             .cascade => |q| if (q.attack >= d.setup.attacks.len or q.speed <= 0 or q.limit == 0 or q.limit > graph.max_towers) return error.InvalidFrost,
             .burial => |q| if (q.attack >= d.setup.attacks.len or q.delay > 36000 or q.period > 36000) return error.InvalidFrost,
             .frostbite => |q| if (q.duration == 0 or q.damage < 0 or q.damage > 1000000) return error.InvalidFrost,
-            .missile => |q| if (q >= d.setup.attacks.len or d.setup.attacks[q].missile == null) return error.InvalidMissile,
+            .missile => |q| if (q >= d.setup.attacks.len or !d.setup.attacks[q].has(.missile)) return error.InvalidMissile,
             .flight => |q| if (q.speed <= 0 or q.duration == 0) return error.InvalidAbility,
             .swarm => |*q| try q.validate(d, true),
             .mine => |q| if (q.radius < 0 or q.attack >= d.setup.attacks.len or q.surfaces.len != d.setup.terrain.areas.len) return error.InvalidMine,

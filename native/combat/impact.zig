@@ -60,7 +60,7 @@ pub fn move(world: *const World, b: *Bloon, radius: f32, distance: f32) void {
 
 pub fn displace(world: *World, b: *Bloon, a: *const model.Attack, damaging: bool) !void {
     const layer = world.data.layers[b.layer];
-    if (a.push) |push| {
+    if (a.get(.push)) |push| {
         if ((!push.damage or damaging) and (push.tag == 0 or push.tag & layer.tags != 0) and !layer.bad) {
             var scale: f32 = 1;
             for (push.scales) |item| {
@@ -71,7 +71,7 @@ pub fn displace(world: *World, b: *Bloon, a: *const model.Attack, damaging: bool
             move(world, b, layer.radius, push.distance * scale);
         }
     }
-    for (a.winds) |wind| try blow(world, b, wind);
+    for (a.value(.winds)) |wind| try blow(world, b, wind);
 }
 
 pub fn blow(world: *World, b: *Bloon, wind: Wind) !void {

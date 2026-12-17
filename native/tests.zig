@@ -4,6 +4,7 @@ const trig = @import("core/trig.zig");
 
 test {
     _ = trig;
+    _ = @import("catalog/archive.zig");
     _ = @import("core/track.zig");
     _ = @import("core/random.zig");
     _ = @import("core/probe.zig");

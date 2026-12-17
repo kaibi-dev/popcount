@@ -289,7 +289,7 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         if (models) {
             const payload = world.attack(actor.attack);
             name = if (actor.orbit_index != @import("../catalog/model.zig").none)
-                (payload.orbit_display orelse return error.MissingOrbitModel).projectile
+                (payload.get(.orbit_display) orelse return error.MissingOrbitModel).projectile
             else
                 payload.projectile_name;
             if (name.len == 0) return error.MissingProjectileName;
@@ -474,7 +474,7 @@ pub const Stream = struct {
             for (units, 0..) |unit, i| {
                 if (bound) |id| if (id != sentry.key(unit.id)) continue;
                 if (world.data.weapons[unit.slot].owner != parent) continue;
-                const name = world.attack(unit.spawner).sentries[unit.choice].name;
+                const name = world.attack(unit.spawner).value(.sentries)[unit.choice].name;
                 if (name.len == 0) return error.MissingSentryModel;
                 if (!std.mem.eql(u8, name, child.model) or child.x != unit.pos.x or child.y != unit.pos.y) continue;
                 if (found != null) return error.AmbiguousSentry;
@@ -488,7 +488,7 @@ pub const Stream = struct {
             matched[i] = true;
             const unit = units[i];
             if (bound == null) {
-                if (unit.expires -| world.attack(unit.spawner).sentries[unit.choice].lifespan != world.tick) return error.SentryBirthMismatch;
+                if (unit.expires -| world.attack(unit.spawner).value(.sentries)[unit.choice].lifespan != world.tick) return error.SentryBirthMismatch;
                 try ids.put(a, child.id, sentry.key(unit.id));
                 report.sentrySpawns += 1;
             }
@@ -499,7 +499,7 @@ pub const Stream = struct {
             report.sentryStates += 1;
         }
         for (units, matched) |unit, ok| {
-            const name = world.attack(unit.spawner).sentries[unit.choice].name;
+            const name = world.attack(unit.spawner).value(.sentries)[unit.choice].name;
             if (!ok and std.mem.startsWith(u8, name, "Sentry")) return error.SentryCountMismatch;
         }
         var it = ids.iterator();

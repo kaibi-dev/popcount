@@ -38,19 +38,33 @@ pub fn clearInterval(r: Node) !u32 {
     return if (frames.exists()) @max(1, try frames.number(u32)) else 0;
 }
 
-pub fn apply(a: Allocator, r: Node, x: *Attack) !void {
+pub fn apply(a: Allocator, r: Node, x: *Attack, slots: *@import("../catalog/model.zig").AttackBehavior.Builder) !void {
     x.clear = try clearInterval(r);
     x.check_eject = try r.flag("checkEject");
     // Projectile.HasValidBloonCollision (fb2770) gates only positive delays.
     x.collision_interval = @intCast(@max(0, try r.value(i32, "interval", 0)));
     try r.assign(a, x, .{
-        .orbit_display = "orbitDisplay",
-        .markers = "markers",
         .burst = "burst",
         .interval = "burstInterval",
         .inherit_camo = "inheritCamo",
         .mount = "mount",
         .bearing = "bearing",
+        .airborne = "fromAir",
+        .continuous = "fireWithoutTarget",
+        .collidable = "collidable",
+        .contact_delay = "contactDelay",
+        .persist = "persistRounds",
+        .absolute_age = "absoluteAge",
+        .remove = "removeMutators",
+        .refresh = "refresh",
+        .owner_required = "ownerRequired",
+        .pierce_point = "pointCollision",
+        .at_target = "atTarget",
+        .override_distribution = "overrideDistribution",
+    });
+    try r.assign(a, slots, .{
+        .orbit_display = "orbitDisplay",
+        .markers = "markers",
         .post_bearing = "postBearing",
         .enables = "enables",
         .requires = "requires",
@@ -58,37 +72,25 @@ pub fn apply(a: Allocator, r: Node, x: *Attack) !void {
         .view_offset = "viewOffset",
         .view_refresh = "viewRefresh",
         .spread_markers = "spreadMarkers",
-        .airborne = "fromAir",
-        .continuous = "fireWithoutTarget",
         .spin = "spin",
         .over_track = "overTrack",
         .delayed = "delayed",
         .random_range = "randomRange",
-        .collidable = "collidable",
-        .contact_delay = "contactDelay",
         .dispersion = "dispersion",
         .turn = "turnRate",
         .aim_height = "aimHeight",
-        .persist = "persistRounds",
-        .absolute_age = "absoluteAge",
         .hold = "holdFrames",
         .random_rotation = "randomRotation",
-        .remove = "removeMutators",
         .parallel = "parallel",
         .bounce = "bounce",
         .rebound = "rebound",
-        .refresh = "refresh",
-        .owner_required = "ownerRequired",
         .border = "borderRebound",
         .screen_edge = "screenEdge",
-        .pierce_point = "pointCollision",
         .rotation_cone = "rotationCone",
         .submerged = "submerged",
-        .at_target = "atTarget",
         .instant_position = "instantPosition",
         .inner_ring = "innerRing",
         .pool_every = "poolEvery",
-        .override_distribution = "overrideDistribution",
         .random_age = "randomAge",
         .curvy = "curvy",
         .size_growth = "sizeGrowth",
@@ -97,20 +99,20 @@ pub fn apply(a: Allocator, r: Node, x: *Attack) !void {
     // Legacy exports flattened the angle filter and projectile timers
     // into one field. The filter's interval never grants RefreshPierce.
     if (r.has("view") and !r.has("viewRefresh")) {
-        x.view_refresh = x.refresh;
+        slots.view_refresh = x.refresh;
         if (!try r.get("behaviors").hasString("RefreshPierceModel")) x.refresh = 0;
     }
-    if (x.orbit_display) |*o| o.projectile = try a.dupe(u8, o.projectile);
+    if (slots.orbit_display) |*o| o.projectile = try a.dupe(u8, o.projectile);
     // CollisionChecker.Process (1271b20) skips these projectiles even
     // when canCollideWithBloons is set. Direct hits still call strike.
     if (try r.flag("dontUseCollisionChecker")) x.collidable = false;
     x.only_target = try r.get("filters").hasString("FilterAllExceptTargetModel");
-    if (x.delayed) |q| if (q[0] == 0 or q[0] > 1000) return error.InvalidBurst;
-    if (x.continuous and !(x.submerged orelse false) and !x.airborne and x.spin == 0 and !try r.flag("orbit") and !r.get("attackName").is("AttackModel_SabotageAttack_") and !r.get("attackName").is("AttackModel_OrbitAttack_") and !r.get("attackName").is("AttackModel_CamoRemovalAttack_")) return error.UnsupportedEmission;
+    if (slots.delayed) |q| if (q[0] == 0 or q[0] > 1000) return error.InvalidBurst;
+    if (x.continuous and !(slots.submerged orelse false) and !x.airborne and slots.spin == 0 and !try r.flag("orbit") and !r.get("attackName").is("AttackModel_SabotageAttack_") and !r.get("attackName").is("AttackModel_OrbitAttack_") and !r.get("attackName").is("AttackModel_CamoRemovalAttack_")) return error.UnsupportedEmission;
     if (x.burst > 1 and x.interval == 0) return error.InvalidBurst;
     const spread = r.get("spread");
     if (spread.exists()) {
-        x.spread = try spread.record(a, @import("../catalog/model.zig").Spread, .{
+        slots.spread = try spread.record(a, @import("../catalog/model.zig").Spread, .{
             .plain = try spread.flag("plain"),
             .jitter = try spread.read(?f32, "jitter"),
             .offset = try spread.value(f32, "offset", 0),
@@ -119,9 +121,9 @@ pub fn apply(a: Allocator, r: Node, x: *Attack) !void {
         });
     }
     if (r.get("trackOffset").exists()) {
-        x.supply = .{ .offset = try r.read(f32, "trackOffset"), .active = try r.flag("onlyActivePaths"), .closest = try r.flag("closest"), .select = try r.flag("selectPoint"), .point_only = try r.flag("pointOnly"), .fallback = try r.flag("trackFallback") };
+        slots.supply = .{ .offset = try r.read(f32, "trackOffset"), .active = try r.flag("onlyActivePaths"), .closest = try r.flag("closest"), .select = try r.flag("selectPoint"), .point_only = try r.flag("pointOnly"), .fallback = try r.flag("trackFallback") };
     }
-    x.arrival = try arrival(a, r.get("arrival"));
+    slots.arrival = try arrival(a, r.get("arrival"));
     const seek = r.get("seek");
     if (seek.exists()) {
         const q = seek.get("pursuit");
@@ -140,7 +142,7 @@ pub fn apply(a: Allocator, r: Node, x: *Attack) !void {
             x.lifetime = @min(x.lifetime, p.duration);
         }
         if (follow == null and try seek.value(u32, "delay", 0) > 0) return error.InvalidPursuit;
-        x.seek = try seek.record(a, flight.Seek, .{
+        slots.seek = try seek.record(a, flight.Seek, .{
             .lifetime_range = try seek.flag("lifetimeRange"),
             .max_angle = try seek.read(f32, "angle"),
             .turn = try seek.read(f32, "turnRate") * @as(f32, if (follow != null) 1 else step),
@@ -149,29 +151,29 @@ pub fn apply(a: Allocator, r: Node, x: *Attack) !void {
         });
     }
     const curve = r.get("curve");
-    if (curve.exists()) x.curve = .{
+    if (curve.exists()) slots.curve = .{
         .path = try path(a, if (curve.has("path")) curve.get("path") else curve),
         .ease = if (curve.get("ease").exists()) try path(a, curve.get("ease")) else null,
         .exit_step = try r.value(f32, "curveStep", 0),
     };
     const pool = r.get("pool");
-    if (pool.exists()) x.pool = .{
+    if (pool.exists()) slots.pool = .{
         .age = try (try pool.at(0)).number(u32),
         .extra = try (try pool.at(1)).number(u32),
         .radius = try (try pool.at(2)).number(f32),
         .pierce = try (try pool.at(3)).number(f32),
     };
     const fall = r.get("fall");
-    if (fall.exists()) x.fall = .{
+    if (fall.exists()) slots.fall = .{
         .duration = try (try fall.at(0)).number(f32),
         .offset = @floatCast(try (try fall.at(1)).number(f64) + 2),
         .expire = try (try fall.at(2)).scalar(bool),
     };
     const slowdown = r.get("slowdown");
-    if (slowdown.exists()) x.deceleration = .{ try speed(slowdown.get("minimum")), try speed(slowdown.get("decrease")), try slowdown.read(f32, "distance"), try slowdown.read(f32, "reduction") };
+    if (slowdown.exists()) slots.deceleration = .{ try speed(slowdown.get("minimum")), try speed(slowdown.get("decrease")), try slowdown.read(f32, "distance"), try slowdown.read(f32, "reduction") };
     const accel = r.get("accelerate");
     if (accel.exists()) {
         const sign: f32 = if (try (try accel.at(4)).scalar(bool)) -1 else 1;
-        x.acceleration = .{ sign * try speed(try accel.at(0)) * step, try speed(try accel.at(1)), sign * try speed(try accel.at(2)) * step, try speed(try accel.at(3)) };
+        slots.acceleration = .{ sign * try speed(try accel.at(0)) * step, try speed(try accel.at(1)), sign * try speed(try accel.at(2)) * step, try speed(try accel.at(3)) };
     }
 }

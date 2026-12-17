@@ -372,15 +372,15 @@ pub const Match = struct {
                         first_bursts[i] = t.first_bursts[i];
                 }
             }
-            if (a.deployment) |layout| {
+            if (a.get(.deployment)) |layout| {
                 // Entity.AddBehaviorsOrUpdateModels (12735f0) only invokes
                 // RandomPosition.UpdatedModel (1108b90) for changed models.
                 // Reinitializing an unchanged pattern also reshuffles the RNG.
                 const pattern = keep: {
                     if (!initial and i < old.weapons.len) {
                         const prior = &d.setup.attacks[old.weapons[i].attack];
-                        if (prior.deployment) |previous| {
-                            if ((prior.sentries.len != 0) == (a.sentries.len != 0) and layout.same(previous)) {
+                        if (prior.get(.deployment)) |previous| {
+                            if ((prior.value(.sentries).len != 0) == (a.value(.sentries).len != 0) and layout.same(previous)) {
                                 for (t.patterns) |existing| if (existing.slot == i) break :keep existing;
                             }
                         }
@@ -389,8 +389,8 @@ pub const Match = struct {
                 };
                 try patterns.append(m.storage.allocator(), pattern);
             }
-            if (a.mixture) |*r| m.recipes.remember(r);
-            if (i != 0 and w.starting != 0 and a.supply != null) {
+            if (a.getPtr(.mixture)) |r| m.recipes.remember(r);
+            if (i != 0 and w.starting != 0 and a.has(.supply)) {
                 // Weapon.Initialise (f41500) stores a signed last emission.
                 // A subsequent upgrade may change the period before the
                 // first combat frame, without restarting the cooldown.
@@ -400,12 +400,12 @@ pub const Match = struct {
                 }
                 starts[i] = @as(i64, m.tick) + w.starting - a.period;
                 if (!initial and i < old.weapons.len and i < t.track_start.len and old.weapons[i].starting != 0 and
-                    d.setup.attacks[old.weapons[i].attack].supply != null and
+                    d.setup.attacks[old.weapons[i].attack].has(.supply) and
                     std.mem.eql(u8, a.weapon_name, d.setup.attacks[old.weapons[i].attack].weapon_name))
                     starts[i] = t.track_start[i];
             }
             if (i == 0 and w.starting != 0) t.ready = m.tick +| w.starting;
-            if (a.rules) |r| if (r.critical) |critical| {
+            if (a.get(.rules)) |r| if (r.critical) |critical| {
                 if (crits.len == 0) {
                     crits = try m.storage.allocator().alloc(u32, p.weapons.len);
                     @memset(crits, 0);
@@ -418,7 +418,7 @@ pub const Match = struct {
                 else
                     m.rng.between(critical.lower, critical.upper + 1);
             };
-            if (a.turn != 0 and t.pointer.point == null) {
+            if (a.value(.turn) != 0 and t.pointer.point == null) {
                 t.pointer.point = m.cursor orelse .{};
                 if (t.mode == .TargetSelectedPoint) {
                     const path = d.setup.paths[d.split.lanes[0]];
@@ -809,7 +809,7 @@ pub const Match = struct {
     pub fn canFocus(m: *const Match, t: *const Tower) bool {
         const p = m.profile(t);
         if (p.sky) |cfg| return cfg.focus != null;
-        return p.weapons.len != 0 and m.data().setup.attacks[p.weapons[0].attack].other != model.none;
+        return p.weapons.len != 0 and m.data().setup.attacks[p.weapons[0].attack].value(.other) != model.none;
     }
 
     pub const Aim = enum { pointer, totem, grave, waypoints };
@@ -1148,7 +1148,7 @@ pub const Match = struct {
             cycle.clip = 0;
             cycle.signal = null;
             const a = w.attack(slot.attack);
-            if (a.shark_launcher) {
+            if (a.value(.shark_launcher)) {
                 cycle.drag = null;
                 cycle.limited_until = 0;
             }

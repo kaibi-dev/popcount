@@ -152,7 +152,7 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
             const w = if (m.world) |*w| w else return error.MissingWorld;
             for (w.sentries.items) |unit| {
                 if (sentry.key(unit.id) != key) continue;
-                const design = w.attack(unit.spawner).sentries[unit.choice];
+                const design = w.attack(unit.spawner).value(.sentries)[unit.choice];
                 const attack = w.attack(design.attack);
                 if (!row.get("model").is(design.name) or !row.get("tower").is(design.name)) return error.TowerModelMismatch;
                 try check("owner", m.data().player, try row.read(i64, "owner"));

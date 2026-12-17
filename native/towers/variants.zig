@@ -4,6 +4,7 @@
 const std = @import("std");
 const model = @import("../catalog/model.zig");
 const Attack = model.Attack;
+const Behavior = model.AttackBehavior;
 const Spec = @import("../bloons/status.zig").Spec;
 const Allocator = std.mem.Allocator;
 const none = model.none;
@@ -84,7 +85,11 @@ pub const Bank = struct {
             v.triggers = try alloc.dupe(model.Trigger, v.triggers);
             v.effects = try alloc.dupe(u32, v.effects);
             v.modifiers = try alloc.dupe(model.Modifier, v.modifiers);
-            v.levels = try alloc.dupe(u32, v.levels);
+            var slots = Behavior.edit(v.behaviors);
+            slots.levels = try alloc.dupe(u32, slots.levels);
+            slots.winds = try alloc.dupe(@import("../combat/impact.zig").Wind, slots.winds);
+            slots.alternates = try alloc.dupe(@import("timing.zig").Alternate, slots.alternates);
+            v.behaviors = try Behavior.build(&slots, alloc);
         }
         return copy;
     }
@@ -101,12 +106,13 @@ pub const Bank = struct {
         // Copy before recursing. Child variants can reallocate the bank.
         const original = bank.get(base, id).*;
         var v = original;
+        var slots = Behavior.edit(original.behaviors);
         if (change.local) |reach| v.reach = reach;
         if (change.inherit) |eject| v.eject = eject;
         // ScrapProjectile.OnEmit (10014e0) snapshots storage. The mutator
         // forwards this same amount to the projectile's descendants.
         var stored: ?f32 = null;
-        if (change.scrap) |quantity| if (v.scrap) |q| {
+        if (change.scrap) |quantity| if (slots.scrap) |q| {
             if (q.threshold <= 0) return error.InvalidScrap;
             const amount = if (q.preload >= 0) q.preload else quantity;
             stored = amount;
@@ -116,7 +122,7 @@ pub const Bank = struct {
         };
         var boost: u32 = 0;
         var extra: std.ArrayList(model.Modifier) = .empty;
-        if (change.weapon) applyWeapon(&v, effects);
+        if (change.weapon) applyWeapon(&v, &slots, effects);
         if (change.reach) |reach| v.reach = reach;
         if (change.radius) |r| v.radius = r;
         v.damage +|= change.bonus;
@@ -124,27 +130,27 @@ pub const Bank = struct {
             const n = effect.value;
             switch (effect.kind) {
                 .paragon => try effect.degrees.?.bonus(@intFromFloat(n)).apply(alloc, &v),
-                .primordial => if (v.primordial != null) {
-                    v.primordial_active = true;
+                .primordial => if (slots.primordial != null) {
+                    slots.primordial_active = true;
                     v.reach *= n;
-                    if (v.spread) |*s| if (s.jitter) |*radius| {
+                    if (slots.spread) |*s| if (s.jitter) |*radius| {
                         radius.* *= effect.additive;
                     };
                 },
                 .eruption => if (v.step > 0 and v.lifetime > 1) {
                     v.lifetime = frames(@as(f32, @floatFromInt(v.lifetime)) * n + 0.5);
                 },
-                .freezeScale => v.freeze_scale *= n,
-                .detonate => if (v.rime != null) {
-                    v.detonate = n;
+                .freezeScale => slots.freeze_scale *= n,
+                .detonate => if (slots.rime != null) {
+                    slots.detonate = n;
                 },
-                .petSpeed => if (v.falcon) |*bird| {
+                .petSpeed => if (slots.falcon) |*bird| {
                     bird.speed += n;
                 },
-                .petKnockback => v.knockback_bonus = @intFromFloat(@max(n * 60, 0)),
+                .petKnockback => slots.knockback_bonus = @intFromFloat(@max(n * 60, 0)),
                 .petPromote => {
-                    if (v.shark) |*shark| shark.layer = shark.promoted;
-                    if (v.falcon != null and effect.handler != null) {
+                    if (slots.shark) |*shark| shark.layer = shark.promoted;
+                    if (slots.falcon != null and effect.handler != null) {
                         const cfg = effect.handler.?;
                         if (n == 3) v.filter.exclude = cfg.large;
                         if (n == 4) v.filter.exclude_layers = cfg.excluded;
@@ -184,14 +190,14 @@ pub const Bank = struct {
                     v.pierce += n;
                 },
                 .nautical => {
-                    if (!v.first_strike) v.damage = addDamage(v.damage, @as(f32, @floatFromInt(original.damage)) * n);
+                    if (!slots.first_strike) v.damage = addDamage(v.damage, @as(f32, @floatFromInt(original.damage)) * n);
                     v.pierce += original.pierce * effect.additive;
                 },
                 .obyn => {
                     const q = effect.obyn.?;
-                    if (v.ward) |*ward| {
+                    if (slots.ward) |*ward| {
                         ward.radius *= q.radius;
-                    } else if (v.trap) |*trap| {
+                    } else if (slots.trap) |*trap| {
                         trap.capacity *= q.trees;
                     } else if (v.damage > 0) {
                         v.damage = @intFromFloat(@min(2e9, @as(f32, @floatFromInt(v.damage)) * n));
@@ -200,14 +206,14 @@ pub const Bank = struct {
                 .pierceScale => v.pierce *= n,
                 // NecromancerPierceMutator.Mutate (157a270) leaves
                 // ordinary bolts and flame attacks untouched.
-                .necroPierce => if (v.rail_bound) {
+                .necroPierce => if (slots.rail_bound) {
                     v.pierce += original.pierce * (n - 1);
                 },
                 .pierceFromBase => v.pierce += original.pierce * n,
                 .damage => if (v.damage != 0) {
                     v.damage = addDamage(v.damage, n);
                 },
-                .bombDamage => if (v.fall != null) {
+                .bombDamage => if (slots.fall != null) {
                     boost = addDamage(boost, n);
                 },
                 .radius => v.radius *= 1 + n,
@@ -216,12 +222,12 @@ pub const Bank = struct {
                     const count: usize = @intFromFloat(effect.additive);
                     for (0..count) |_| v.radius += original.radius * n;
                 },
-                .wind => if (v.winds.len > 0) {
-                    const winds = try alloc.dupe(@import("../combat/impact.zig").Wind, v.winds);
+                .wind => if (slots.winds.len > 0) {
+                    const winds = try alloc.dupe(@import("../combat/impact.zig").Wind, slots.winds);
                     for (winds) |*wind| wind.chance += n;
-                    v.winds = winds;
+                    slots.winds = winds;
                 },
-                .zombies => if (v.rail_bound) {
+                .zombies => if (slots.rail_bound) {
                     v.damage = addDamage(v.damage, n);
                     v.lifetime = frames(@as(f32, @floatFromInt(v.lifetime)) * effect.additive);
                 },
@@ -234,7 +240,7 @@ pub const Bank = struct {
                         mod.add *= n;
                     };
                 },
-                .light => if (v.seek) |*seek| {
+                .light => if (slots.seek) |*seek| {
                     // LongArmOfLightMutator (15e17d0) affects the main
                     // bolts, with speed and lifetime expressed per frame.
                     if (seek.pursuit) |*p| {
@@ -262,7 +268,7 @@ pub const Bank = struct {
                     try extra.appendSlice(alloc, shells.modifiers);
                 },
                 .heat => v.immune &= ~@as(u32, 17),
-                .cursorAccuracy => if (v.dispersion) |*d| {
+                .cursorAccuracy => if (slots.dispersion) |*d| {
                     d.* *= 1 - n;
                 },
                 .hitBlack => {
@@ -285,8 +291,8 @@ pub const Bank = struct {
                 .velocity => if (v.step > 0) {
                     v.step += n * (1.0 / 60.0);
                 },
-                .ricochet => if (v.bounce == null and (v.step > 0 or v.instant)) {
-                    v.bounce = effect.bounce.?.*;
+                .ricochet => if (slots.bounce == null and (v.step > 0 or v.instant)) {
+                    slots.bounce = effect.bounce.?.*;
                 },
                 .speed => v.step += v.step * n,
                 .attackCollision => {
@@ -305,9 +311,9 @@ pub const Bank = struct {
                         v.offset *= n;
                         v.arc_step *= n;
                     }
-                    v.rotation_cone *= n;
-                    if (v.dispersion) |*d| d.* *= n;
-                    if (v.spread) |*s| {
+                    slots.rotation_cone *= n;
+                    if (slots.dispersion) |*d| d.* *= n;
+                    if (slots.spread) |*s| {
                         s.angle *= n;
                         if (s.jitter) |*j| j.* *= n;
                     }
@@ -354,7 +360,7 @@ pub const Bank = struct {
             }
             if (ids) |derived| v.effects = derived;
         }
-        if (v.zombie) |*zombie| zombie.shot = try bank.derive(alloc, base, zombie.shot, child, effects);
+        if (slots.zombie) |*zombie| zombie.shot = try bank.derive(alloc, base, zombie.shot, child, effects);
         if (v.triggers.len != 0) {
             const triggers = try alloc.dupe(model.Trigger, v.triggers);
             // Contributions change the base bite cooldown. Only support
@@ -373,27 +379,27 @@ pub const Bank = struct {
             }
             v.triggers = triggers;
         }
-        if (v.shark) |*shark| {
+        if (slots.shark) |*shark| {
             shark.thrash = try bank.derive(alloc, base, shark.thrash, child, effects);
             shark.rate = frames(@as(f32, @floatFromInt(shark.rate)) * change.shark_scale);
             shark.interval = frames(@as(f32, @floatFromInt(shark.interval)) * change.shark_scale);
         }
-        if (v.line) |*line| {
+        if (slots.line) |*line| {
             line.first = try bank.derive(alloc, base, line.first, child, effects);
             line.end = try bank.derive(alloc, base, line.end, child, effects);
         }
-        if (v.other != none)
-            v.other = try bank.derive(alloc, base, v.other, .{ .weapon = false, .reach = v.reach }, effects);
-        if (v.paired != none)
-            v.paired = try bank.derive(alloc, base, v.paired, .{ .weapon = false, .reach = v.reach, .radius = change.paired_radius }, effects);
-        if (v.bonus_projectile) |*q| q.attack = try bank.derive(alloc, base, q.attack, child, effects);
-        if (v.alternates.len > 0) {
-            const options = try alloc.dupe(@import("timing.zig").Alternate, v.alternates);
+        if (slots.other != none)
+            slots.other = try bank.derive(alloc, base, slots.other, .{ .weapon = false, .reach = v.reach }, effects);
+        if (slots.paired != none)
+            slots.paired = try bank.derive(alloc, base, slots.paired, .{ .weapon = false, .reach = v.reach, .radius = change.paired_radius }, effects);
+        if (slots.bonus_projectile) |*q| q.attack = try bank.derive(alloc, base, q.attack, child, effects);
+        if (slots.alternates.len > 0) {
+            const options = try alloc.dupe(@import("timing.zig").Alternate, slots.alternates);
             for (options) |*q| q.attack = try bank.derive(alloc, base, q.attack, .{ .weapon = false, .reach = v.reach }, effects);
-            v.alternates = options;
+            slots.alternates = options;
         }
-        if (v.alternate != none)
-            v.alternate = try bank.derive(alloc, base, v.alternate, .{ .weapon = false, .reach = v.reach }, effects);
+        if (slots.alternate != none)
+            slots.alternate = try bank.derive(alloc, base, slots.alternate, .{ .weapon = false, .reach = v.reach }, effects);
         if (change.grave > 0) {
             var normal = change;
             normal.grave = 0;
@@ -403,15 +409,16 @@ pub const Bank = struct {
                 const bonus = [_]Effect{.{ .kind = .damage, .value = @floatFromInt(amount) }};
                 level.* = try bank.derive(alloc, base, levels[0], .{ .weapon = false }, &bonus);
             }
-            v.levels = levels;
-        } else if (v.levels.len != 0) {
-            const levels = try alloc.dupe(u32, v.levels);
+            slots.levels = levels;
+        } else if (slots.levels.len != 0) {
+            const levels = try alloc.dupe(u32, slots.levels);
             for (levels) |*level| level.* = try bank.derive(alloc, base, level.*, child, effects);
-            v.levels = levels;
+            slots.levels = levels;
         }
         const key: Entry = .{ .base = id, .change = change, .effects = try alloc.dupe(Effect, effects) };
         const index: u32 = @intCast(base.len + bank.values.items.len);
         try bank.keys.ensureUnusedCapacity(alloc, 1);
+        v.behaviors = try Behavior.build(&slots, alloc);
         try bank.values.append(alloc, v);
         bank.keys.appendAssumeCapacity(key);
         return index;
@@ -439,7 +446,7 @@ fn addDamage(damage: u32, amount: f32) u32 {
 fn frames(x: f32) u32 {
     return @intFromFloat(std.math.clamp(x, 1, 2147483520));
 }
-fn applyWeapon(v: *Attack, effects: []const Effect) void {
+fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect) void {
     const original = v.*;
     var duration = v.lifespan;
     for (effects) |effect| {
@@ -462,15 +469,15 @@ fn applyWeapon(v: *Attack, effects: []const Effect) void {
             .lifetime => duration *= n,
             .paragon => v.rate *= effect.degrees.?.bonus(@intFromFloat(n)).interval,
             .rate => v.rate *= n,
-            .tornadoRate => if (v.tornado) {
+            .tornadoRate => if (slots.tornado) {
                 v.rate *= n;
             },
-            .obyn => if (v.ward != null) {
+            .obyn => if (slots.ward != null) {
                 v.rate *= effect.obyn.?.rate;
             },
             .roundRate => v.rate = @max(effect.additive, v.rate / n),
             .rateDivisor => v.rate /= n,
-            .swivel => v.turn *= n,
+            .swivel => slots.turn *= n,
             .arcCount => if (v.arc_emission) {
                 v.count += @intFromFloat(n);
                 const gaps = if (@abs(v.angle - 360) <= 0.01) v.count else v.count - 1;
@@ -479,7 +486,7 @@ fn applyWeapon(v: *Attack, effects: []const Effect) void {
             },
             .brewRate => v.rate -= v.rate * n,
             .petRate => v.rate -= n,
-            .elite => v.elite = n,
+            .elite => slots.elite = n,
             .water => if (!v.fixed_range) {
                 v.reach *= n;
             },
@@ -510,4 +517,33 @@ fn applyWeapon(v: *Attack, effects: []const Effect) void {
         v.period = timing.period;
         v.missed_rate = timing.missed;
     }
+}
+
+test "derived behaviors are independent of the original and survive a bank clone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const base = [_]Attack{.{
+        .step = 1,
+        .lifetime = 30,
+        .damage = 1,
+        .pierce = 1,
+        .radius = 1,
+        .period = 30,
+        .reach = 10,
+        .camo = false,
+        .sees_camo = false,
+        .behaviors = &.{.{ .dispersion = 8 }},
+    }};
+    var bank = Bank{};
+    const id = try bank.derive(arena.allocator(), &base, 0, .{}, &.{
+        .{ .kind = .spread, .value = 0.5 },
+        .{ .kind = .freezeScale, .value = 2 },
+    });
+    const copy = try bank.clone(arena.allocator());
+    const derived = copy.get(&base, id);
+    try std.testing.expect(derived.behaviors.ptr != bank.get(&base, id).behaviors.ptr);
+    try std.testing.expectEqual(4, derived.get(.dispersion).?);
+    try std.testing.expectEqual(2, derived.value(.freeze_scale));
+    try std.testing.expectEqual(8, base[0].get(.dispersion).?);
+    try std.testing.expect(!base[0].has(.freeze_scale));
 }

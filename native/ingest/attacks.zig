@@ -103,11 +103,12 @@ pub const Builder = struct {
         if (b.depth >= 12) return error.ProjectileTreeTooDeep;
         b.depth += 1;
         defer b.depth -= 1;
-        var x = try base(b.a, r, role);
+        var slots = model.AttackBehavior.Builder{};
+        var x = try base(b.a, r, role, &slots);
         if (r.has("knockSpeed")) {
-            x.knock_speed = try r.read(f32, "knockSpeed");
-            if (!(x.knock_speed > 0)) return error.InvalidKnockback;
-            x.knock_exclude = try b.layers.tag("Bfb") | try b.layers.tag("Zomg") | try b.layers.tag("Ddt");
+            slots.knock_speed = try r.read(f32, "knockSpeed");
+            if (!(slots.knock_speed > 0)) return error.InvalidKnockback;
+            slots.knock_exclude = try b.layers.tag("Bfb") | try b.layers.tag("Zomg") | try b.layers.tag("Ddt");
             x.distribute = true;
             x.override_distribution = true;
         }
@@ -123,17 +124,17 @@ pub const Builder = struct {
         }
         x.triggers = actions;
         if (r.has("gateMana")) {
-            x.magus = try r.read(@import("../towers/magus.zig").Gate, "gateMana");
-            x.mana_change = try r.read(i32, "manaChange");
+            slots.magus = try r.read(@import("../towers/magus.zig").Gate, "gateMana");
+            slots.mana_change = try r.read(i32, "manaChange");
         }
         const zombie = r.get("zombie");
-        if (zombie.exists()) x.zombie = .{ .cost = try zombie.read(u32, "cost"), .shot = try b.register(zombie.get("shot"), .payload) };
-        x.sky = try b.sky(r);
-        if (r.has("emitters")) x.emitters = try b.shop.mask(r.get("emitters"));
-        if (r.get("frostTracking").exists()) x.frost_tracking = try r.get("frostTracking").decode(b.a, @import("../towers/frost.zig").Tracking);
+        if (zombie.exists()) slots.zombie = .{ .cost = try zombie.read(u32, "cost"), .shot = try b.register(zombie.get("shot"), .payload) };
+        slots.sky = try b.sky(r);
+        if (r.has("emitters")) slots.emitters = try b.shop.mask(r.get("emitters"));
+        if (r.get("frostTracking").exists()) slots.frost_tracking = try r.get("frostTracking").decode(b.a, @import("../towers/frost.zig").Tracking);
         if (r.get("rime").exists()) {
             const q = r.get("rime");
-            x.rime = .{
+            slots.rime = .{
                 .slow = try b.effect(try q.need("slow")),
                 .freeze = try b.effect(try q.need("freeze")),
                 .burst = try b.register(try q.need("burst"), .payload),
@@ -141,7 +142,7 @@ pub const Builder = struct {
         }
         // BloonPropertyHelper..cctor (517416). The rime modifier tests
         // the original Shatter, Glacier, Cold and Frigid damage types.
-        x.cold = switch (try r.value(u32, "originalImmune", x.immune)) {
+        slots.cold = switch (try r.value(u32, "originalImmune", x.immune)) {
             1, 4, 5, 12 => true,
             else => false,
         };
@@ -149,7 +150,7 @@ pub const Builder = struct {
             const spec = r.get("psi");
             const kill = try b.periodic(1, 0, true, &.{});
             b.attacks.items[kill].override_distribution = true;
-            x.psi = try spec.record(b.a, @import("../towers/heroes/psi.zig").Spec, .{
+            slots.psi = try spec.record(b.a, @import("../towers/heroes/psi.zig").Spec, .{
                 .super = try b.layers.tag("Super"),
                 .kill = kill,
                 .resonance = try b.register(spec.get("resonance"), .payload),
@@ -157,12 +158,12 @@ pub const Builder = struct {
             const tags = try r.items("preference");
             const order = try b.a.alloc(u64, tags.len);
             for (order, tags) |*value, tag| value.* = try b.layers.tag(try tag.string());
-            x.preference = order;
+            slots.preference = order;
         }
-        try @import("impact.zig").apply(b, r, &x);
-        x.rules = try b.rules(r, role, is_variant);
+        try @import("impact.zig").apply(b, r, &slots);
+        slots.rules = try b.rules(r, role, is_variant);
         const line = r.get("line");
-        if (line.exists()) x.line = try line.record(b.a, @import("../combat/line.zig").Line, .{
+        if (line.exists()) slots.line = try line.record(b.a, @import("../combat/line.zig").Line, .{
             .to_target = try line.flag("toTarget"),
             .tower_rotation = try line.flag("towerRotation"),
             .from_target = try line.read(f32, "length"),
@@ -177,49 +178,50 @@ pub const Builder = struct {
         if (buff.exists()) {
             var tags: std.ArrayList(model.Modifier) = .empty;
             if (buff.get("tag").exists()) try tags.append(b.a, try fx.modifier(b.layers, buff.get("tag")));
-            x.heat_buff = try buff.record(b.a, @import("../towers/abilities/heat.zig").Buff, .{ .tags = tags.items });
+            slots.heat_buff = try buff.record(b.a, @import("../towers/abilities/heat.zig").Buff, .{ .tags = tags.items });
         }
         const bonus = r.get("bonusProjectile");
-        if (bonus.exists()) x.bonus_projectile = try bonus.record(b.a, @import("../towers/abilities/heat.zig").Bonus, .{ .attack = try b.register(bonus.get("shot"), .weapon) });
-        x.other = try b.register(r.get("other"), .weapon);
-        if (r.get("duplicates").exists()) x.duplicates = try r.get("duplicates").decode(b.a, @import("../towers/air/jet.zig").Duplicate);
-        x.paired = try b.register(r.get("paired"), .weapon);
+        if (bonus.exists()) slots.bonus_projectile = try bonus.record(b.a, @import("../towers/abilities/heat.zig").Bonus, .{ .attack = try b.register(bonus.get("shot"), .weapon) });
+        slots.other = try b.register(r.get("other"), .weapon);
+        if (r.get("duplicates").exists()) slots.duplicates = try r.get("duplicates").decode(b.a, @import("../towers/air/jet.zig").Duplicate);
+        slots.paired = try b.register(r.get("paired"), .weapon);
         const alternates = try r.items("alternates");
         if (alternates.len > 0) {
             const items = try b.a.alloc(@import("../towers/timing.zig").Alternate, alternates.len);
             for (items, alternates) |*item, alt| item.* = try alt.record(b.a, @TypeOf(item.*), .{ .attack = try b.register(alt.get("shot"), .weapon) });
-            x.alternates = items;
+            slots.alternates = items;
         }
-        x.alternate = try b.register(r.get("alternate"), .weapon);
-        if (x.alternate != none) x.swap_every = try r.read(u32, "swapEvery");
+        slots.alternate = try b.register(r.get("alternate"), .weapon);
+        if (slots.alternate != none) slots.swap_every = try r.read(u32, "swapEvery");
         x.modifiers = try fx.modifiers(b.layers, r.get("modifiers"));
         x.filter = try fx.condition(b.layers, r.get("targetFilter"));
         x.collision = try fx.condition(b.layers, r.get("collisionFilter"));
         const carry = r.get("carry");
-        if (carry.exists()) x.carry = try carry.record(b.a, model.Carry, .{
+        if (carry.exists()) slots.carry = try carry.record(b.a, model.Carry, .{
             .targets = try b.layers.mask(carry.get("targets")),
             .colliders = try b.layers.mask(carry.get("colliders")),
             .reverse = try r.get("rail").flag("reverse"),
         });
-        x.force_carry = try b.layers.mask(r.get("forceCarry"));
-        if (r.get("morph").exists()) x.morph = try b.layers.index(try r.str("morph"));
+        slots.force_carry = try b.layers.mask(r.get("forceCarry"));
+        if (r.get("morph").exists()) slots.morph = try b.layers.index(try r.str("morph"));
         const mix = r.get("mixture");
-        if (mix.exists()) x.mixture = try mix.record(b.a, @import("../towers/mixture.zig").Recipe, .{
+        if (mix.exists()) slots.mixture = try mix.record(b.a, @import("../towers/mixture.zig").Recipe, .{
             .exclude = try b.shop.mask(mix.get("exclude")),
             .modifiers = try fx.modifiers(b.layers, mix.get("modifiers")),
         });
         const shark = r.get("shark");
-        if (shark.exists()) x.shark = try shark.record(b.a, @import("../towers/shark.zig").Rules, .{ .thrash = try b.register(shark.get("thrash"), .payload) });
-        if (r.get("deployment").exists()) x.deployment = try b.deployment(r.get("deployment"));
+        if (shark.exists()) slots.shark = try shark.record(b.a, @import("../towers/shark.zig").Rules, .{ .thrash = try b.register(shark.get("thrash"), .payload) });
+        if (r.get("deployment").exists()) slots.deployment = try b.deployment(r.get("deployment"));
         const sentry = r.get("sentry");
         if (sentry.exists()) {
-            x.deployment = try b.deployment(sentry);
+            slots.deployment = try b.deployment(sentry);
             const options = try sentry.items("options");
             if (options.len != 1 and options.len != 4) return error.InvalidSentry;
             const designs = try b.a.alloc(@import("../towers/sentry.zig").Design, options.len);
             for (options, designs) |q, *d| d.* = .{ .inherit_rotation = try q.flag("inheritRotation"), .position_at_target = try q.value(bool, "positionAtTarget", false), .height = try q.value(f32, "height", 0), .name = if (q.has("name")) try b.a.dupe(u8, try q.str("name")) else "", .attack = try b.register(q.get("attack"), .weapon), .lifespan = try q.read(u32, "lifespan"), .expiry = try b.register(q.get("expiry"), .payload) };
-            x.sentries = designs;
+            slots.sentries = designs;
         }
+        x.behaviors = try model.AttackBehavior.build(&slots, b.a);
         b.attacks.items[id] = x;
     }
 
@@ -355,7 +357,7 @@ pub const Builder = struct {
     }
 };
 
-fn base(a: Allocator, r: Node, role: Role) !Attack {
+fn base(a: Allocator, r: Node, role: Role, slots: *model.AttackBehavior.Builder) !Attack {
     const rate: f32 = if (role == .payload) 1 else try r.read(f32, "rate");
     if (rate == 0 or !model.validRate(rate)) return error.InvalidRate;
     const truncated: u32 = @intFromFloat(rate * 60);
@@ -372,7 +374,6 @@ fn base(a: Allocator, r: Node, role: Role) !Attack {
         .attack_name = try a.dupe(u8, try r.value(Text, "attackName", "")),
         .weapon_name = try a.dupe(u8, try r.value(Text, "name", "")),
         .projectile_name = try a.dupe(u8, try r.value(Text, "projectile", "")),
-        .chip_map = try r.get("behaviors").hasString("ChipMapBasedObjectModel"),
         .step = if (instant or stationary) 0 else try r.read(f32, "projectileSpeed") * travel.step,
         .lifetime = if (instant and !r.get("bounce").exists())
             @max(1, try r.read(?u32, "ageFrames") orelse if (follows_target) @as(u32, std.math.maxInt(i32)) else 1)
@@ -387,23 +388,24 @@ fn base(a: Allocator, r: Node, role: Role) !Attack {
         .missed_rate = time.missed,
         .reach = try r.value(f32, "attackRange", reach),
         .camo = camo,
-        .focus_rate = try r.value(f32, "focusRate", 1),
-        .first_strike = try r.flag("firstStrike"),
         .sees_camo = try r.value(bool, "seesCamo", camo),
         .instant = instant,
-        .mana = try r.read(?u32, "manaOnEmit"),
         .count = @max(1, try r.value(u32, "arcCount", 1)),
         .arc_emission = r.get("emission").is("ArcEmissionModel"),
         .aim_at_bloon = try r.get("salvo").flag("aimAtBloon"),
         .use_air_rotation = try r.flag("useAirUnitRotation"),
         .rotates = try r.value(bool, "rotates", try r.value(f32, "angle", 0) != 360),
         .eject = .{ try r.value(f32, "ejectX", 0), try r.value(f32, "ejectY", 0), try r.value(f32, "ejectZ", 0) },
-        .random_angle = try r.get("weaponRules").value(f32, "randomAngle", 0),
-        .rail_bound = r.get("rail").exists(),
     };
+    slots.chip_map = try r.get("behaviors").hasString("ChipMapBasedObjectModel");
+    slots.focus_rate = try r.value(f32, "focusRate", 1);
+    slots.first_strike = try r.flag("firstStrike");
+    slots.mana = try r.read(?u32, "manaOnEmit");
+    slots.random_angle = try r.get("weaponRules").value(f32, "randomAngle", 0);
+    slots.rail_bound = r.get("rail").exists();
     if (cap > 0) x.pierce = @min(cap, x.pierce);
     if (x.pierce <= 0 or x.period == 0 or x.count > 1000 or (!instant and !stationary and x.step <= 0)) return error.InvalidAttack;
-    x.tornado = r.get("weaponId").is("Tornado");
+    slots.tornado = r.get("weaponId").is("Tornado");
     try r.assign(a, &x, .{
         .animation = "animationOffsetFrames",
         .immune = "immune",
@@ -411,7 +413,6 @@ fn base(a: Allocator, r: Node, role: Role) !Attack {
         .distribute = "distribute",
         .offset = "offset",
         .arc_step = "slice",
-        .projectile_fan = "projectileFan",
         .rotation_offset = "rotationOffset",
         .global = "isGlobalRange",
         .cap = "maxDamage",
@@ -421,8 +422,14 @@ fn base(a: Allocator, r: Node, role: Role) !Attack {
         .blocker = "vsBlockerRadius",
         .collision_sight = "collisionNeedsSight",
         .shared = "shared",
-        .share_sight = "shareSight",
         .minimum = "minimumRange",
+        .fixed_range = "fixedRange",
+        .lifespan = "lifespan",
+        .angle = "angle",
+    });
+    try r.assign(a, slots, .{
+        .projectile_fan = "projectileFan",
+        .share_sight = "shareSight",
         .trojan = "trojan",
         .random_rate = "randomRate",
         .below_life = "belowLife",
@@ -446,19 +453,16 @@ fn base(a: Allocator, r: Node, role: Role) !Attack {
         .affliction = "affliction",
         .clear_on_exit = "clearOnExit",
         .burst_angles = "burstAngles",
-        .fixed_range = "fixedRange",
-        .lifespan = "lifespan",
-        .angle = "angle",
         .zero_rotation = "zeroRotation",
         .elite = "elite",
     });
     const limit = r.get("vineLimit");
     if (limit.exists()) {
         const max = try (try limit.at(0)).number(u32);
-        if ((x.multi_instant == 0 and max != 1) or x.multi_instant > max) return error.InvalidVine;
-        x.vine = try std.math.add(u32, try r.read(u32, "vineAge"), try (try limit.at(1)).number(u32));
+        if ((slots.multi_instant == 0 and max != 1) or slots.multi_instant > max) return error.InvalidVine;
+        slots.vine = try std.math.add(u32, try r.read(u32, "vineAge"), try (try limit.at(1)).number(u32));
     }
-    if (r.get("undead").exists() and (!try r.get("undead").flag("prince") or r.get("alternate").exists())) x.undead = try r.get("undead").decode(a, @import("../towers/necro.zig").Wave);
-    try travel.apply(a, r, &x);
+    if (r.get("undead").exists() and (!try r.get("undead").flag("prince") or r.get("alternate").exists())) slots.undead = try r.get("undead").decode(a, @import("../towers/necro.zig").Wave);
+    try travel.apply(a, r, &x, slots);
     return x;
 }

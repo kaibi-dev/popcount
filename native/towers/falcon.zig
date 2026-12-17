@@ -210,7 +210,7 @@ pub fn advance(self: *State, world: *World, slot: u32) !void {
     var w = world.data.weapons[slot];
     if (w.variants) |variants| w.attack = variants[world.data.allies[w.recipient].state.mask()];
     const attack = world.attack(w.attack);
-    const ctrl = Controller{ .world = world, .slot = slot, .launcher = &w, .nest = &w.nest.?, .attack = attack, .rules = attack.falcon orelse return error.InvalidFalcon };
+    const ctrl = Controller{ .world = world, .slot = slot, .launcher = &w, .nest = &w.nest.?, .attack = attack, .rules = attack.get(.falcon) orelse return error.InvalidFalcon };
     try updateGrapple(self, ctrl);
     if (world.tick < self.cooldown) return;
     if (self.target != 0) {

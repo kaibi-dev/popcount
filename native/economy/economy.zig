@@ -108,7 +108,7 @@ pub fn collect(self: *Economy, world: *World, idle: bool) void {
             if (p.projectile != null) {
                 for (world.data.weapons[0..world.data.firing], 0..) |weapon, slot| {
                     if (weapon.owner != p.owner) continue;
-                    const trap = world.attack(weapon.attack).trap orelse continue;
+                    const trap = world.attack(weapon.attack).get(.trap) orelse continue;
                     if (trap.full == null) continue;
                     world.cycles[slot].limited_until = world.tick +| trap.cooldown;
                 }

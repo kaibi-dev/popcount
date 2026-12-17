@@ -41,7 +41,7 @@ pub fn expert(world: *const World) u8 {
     }
     var existing: [4]u32 = @splat(0);
     for (world.sentries.items) |s| {
-        if (world.attack(s.spawner).sentries.len == 4) existing[s.choice] += 1;
+        if (world.attack(s.spawner).value(.sentries).len == 4) existing[s.choice] += 1;
     }
     const crush, const boom, const cold, const energy = existing;
     const scores = [4]f32{
@@ -68,12 +68,12 @@ pub fn create(world: *World, shot: *const Shot) !void {
     if (world.sentries.items.len >= model.max_entities) return error.TooManySentries;
     const parent = world.data.weapons[shot.weapon];
     const attack = world.attack(shot.attack);
-    const design = attack.sentries[shot.motion.choice];
+    const design = attack.value(.sentries)[shot.motion.choice];
     // CreateTower.Exhausted (fd4f30) can use the exact target instead
     // of the interpolated projectile. Typed towers (fd6d30) use terrain Z.
-    const target = design.position_at_target and attack.arrival != null;
+    const target = design.position_at_target and attack.has(.arrival);
     const pos = if (target) shot.motion.end else shot.pos;
-    const height = if (attack.sentries.len == 4) world.data.terrain.elevation(pos) else if (target) shot.motion.end_z else shot.height + design.height;
+    const height = if (attack.value(.sentries).len == 4) world.data.terrain.elevation(pos) else if (target) shot.motion.end_z else shot.height + design.height;
     try world.process_list.register(.{ .sentry = shot.id });
     try world.sentries.append(world.alloc, .{
         .id = shot.id,
@@ -91,7 +91,7 @@ pub fn create(world: *World, shot: *const Shot) !void {
 }
 
 pub fn advance(self: *Unit, world: *World) !void {
-    const design = world.attack(self.spawner).sentries[self.choice];
+    const design = world.attack(self.spawner).value(.sentries)[self.choice];
     if (world.tick >= self.expires) {
         if (design.expiry != model.none) {
             const blast = @import("../combat/projectile.zig").Emission{ .weapon = self.slot, .attack = design.expiry, .pos = self.pos, .height = self.height };

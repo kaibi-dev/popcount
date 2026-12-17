@@ -4,7 +4,6 @@ const std = @import("std");
 const projectiles = @import("types/projectiles.zig");
 const weapons = @import("types/weapons.zig");
 const deployments = @import("types/deployments.zig");
-const abilities = @import("types/abilities.zig");
 const companions = @import("types/companions.zig");
 const timing = @import("types/timing.zig");
 const bloon = @import("types/bloon.zig");
@@ -15,7 +14,6 @@ const track = @import("../core/track.zig");
 const Vec = track.Vec;
 const flight = @import("types/flight.zig");
 const status = @import("types/status.zig");
-const impact = @import("types/impact.zig");
 const supply = @import("types/supply.zig");
 
 pub const none = std.math.maxInt(u32);
@@ -185,87 +183,27 @@ pub const Trigger = struct {
     destroy: bool = false,
 };
 
-pub const Spread = struct {
-    plain: bool = false,
-    arc: bool,
-    angle: f32,
-    start: f32,
-    jitter: ?f32,
-    offset: f32,
-    eject: f32,
-    speed: ?[2]f32,
-};
-pub const Carry = struct {
-    targets: u64,
-    colliders: u64,
-    damage: u32,
-    step: f32,
-    reverse: bool,
-};
-
-pub const InstantPosition = struct { fixed: bool, expire: bool, ignore_z: bool };
+const behaviors = @import("types/behaviors.zig");
+pub const AttackBehavior = behaviors.AttackBehavior;
+pub const Spread = behaviors.Spread;
+pub const Carry = behaviors.Carry;
+pub const InstantPosition = behaviors.InstantPosition;
 
 pub const Attack = struct {
     attack_name: []const u8 = "",
     weapon_name: []const u8 = "",
     projectile_name: []const u8 = "",
-    orbit_display: ?projectiles.Orbit.Config = null,
-    chip_map: bool = false,
     arc_emission: bool = false,
     aim_at_bloon: bool = false,
     use_air_rotation: bool = false,
     remainder: f32 = 0,
-    mana: ?u32 = null,
-    sky: []const sky.Rule = &.{},
-    burst_angles: []const f32 = &.{},
     fixed_range: bool = false,
     lifespan: f32 = 0,
-    carry: ?Carry = null,
-    rail_bound: bool = false,
-    affliction: ?abilities.Blades.Affliction = null,
-    clear_on_exit: bool = false,
-    knockback_bonus: u32 = 0,
     angle: f32 = 0,
-    undead: ?@import("types/necro.zig").Wave = null,
-    levels: []const u32 = &.{},
-    trance: ?@import("types/heroes.zig").Trance.Rule = null,
-    keep_empty: bool = false,
-    pause_others: u32 = 0,
-    falcon: ?companions.Falcon.Rules = null,
-    shark: ?companions.Shark.Rules = null,
-    shark_launcher: bool = false,
-    ward: ?abilities.Ward.Spec = null,
-    trap: ?weapons.Trap.Rules = null,
-    sentries: []const deployments.Sentry.Design = &.{},
-    deployment: ?deployments.Deployment.Layout = null,
-    mixture: ?@import("types/mixture.zig").Recipe = null,
-    capture: ?scrapper.Capture = null,
-    scrap: ?scrapper.Scrap = null,
     airborne: bool = false,
     continuous: bool = false,
-    over_track: bool = false,
-    delayed: ?[3]u32 = null,
-    line: ?projectiles.Beam.Line = null,
-    moab_damage: ?u32 = null,
-    supply: ?supply.Rules = null,
-    turn: f32 = 0,
-    aim_height: f32 = 0,
     rate: f32 = 0,
-    rules: ?timing.Rules = null,
     shared: bool = false,
-    emitters: ?u64 = null,
-    cold: bool = false,
-    freeze_scale: f32 = 1,
-    detonate: f32 = 0,
-    rime: ?weapons.Frost.Rime = null,
-    frost_tracking: ?weapons.Frost.Tracking = null,
-    share_sight: bool = false,
-    submerged: ?bool = null,
-    enables: u32 = 0,
-    requires: u32 = 0,
-    view: f32 = 0,
-    view_offset: f32 = 0,
-    view_refresh: u32 = 0,
     step: f32,
     lifetime: u32,
     damage: u32,
@@ -295,26 +233,19 @@ pub const Attack = struct {
     offset: f32 = 0,
     rotation_offset: f32 = 0,
     arc_step: f32 = 0,
-    projectile_fan: ?[2]f32 = null,
     missed_rate: f32 = 0,
     cap: f32 = 0,
     ignore_multipliers: bool = false,
     modifiers: []const Modifier = &.{},
     filter: Filter = .{},
     collision: Filter = .{},
-    force_carry: u64 = 0,
     override_distribution: bool = false,
     burst: u32 = 1,
     interval: u32 = 0,
     mount: f32 = 0,
     bearing: f32 = 0,
-    post_bearing: ?f32 = null,
-    markers: []const [3]f32 = &.{},
-    spread_markers: bool = false,
     inherit_camo: bool = false,
-    parallel: ?[3]f32 = null,
     at_target: bool = false,
-    instant_position: ?InstantPosition = null,
     follow_target: bool = false,
     only_target: bool = false,
     collidable: bool = true,
@@ -322,93 +253,57 @@ pub const Attack = struct {
     refresh: u32 = 0,
     persist: u32 = 0,
     absolute_age: bool = false,
-    hold: u32 = 0,
-    trojan: f32 = 0,
-    random_rate: u32 = 0,
     triggers: []const Trigger = &.{},
     effects: []const u32 = &.{},
     remove: []const []const u8 = &.{},
-    other: u32 = none,
-    duplicates: ?@import("types/aircraft.zig").Jet.Duplicate = null,
-    alternates: []const timing.Alternate = &.{},
-    alternate: u32 = none,
-    bonus_projectile: ?abilities.Heat.Bonus = null,
-    heat_buff: ?abilities.Heat.Buff = null,
-    swap_every: u32 = 0,
-    paired: u32 = none,
-    spread: ?Spread = null,
-    random_age: ?[2]u32 = null,
-    random_range: ?[3]f32 = null,
-    random_angle: f32 = 0,
-    rotation_cone: f32 = 0,
-    random_rotation: bool = false,
-    dispersion: ?f32 = null,
-    seek: ?flight.Seek = null,
-    arrival: ?flight.Arrival = null,
-    bounce: ?flight.Bounce = null,
-    first_strike: bool = false,
-    focus_rate: f32 = 1,
-    magus: weapons.Magus.Gate = .any,
-    mana_change: i32 = 0,
-    zombie: ?weapons.Magus.Zombie = null,
-    curve: ?flight.Curve = null,
-    acceleration: ?[4]f32 = null,
-    deceleration: ?[4]f32 = null,
-    curvy: ?[2]f32 = null,
-    screen_edge: bool = false,
-    border: ?bool = null,
-    missile: ?projectiles.Missile.Spec = null,
     contact_delay: u32 = 0,
     collision_interval: u32 = 0,
-    cleanses: []const impact.Cleanse = &.{},
-    costs: []const impact.Cost = &.{},
-    refund: ?impact.Refund = null,
-    winds: []const impact.Wind = &.{},
-    push: ?impact.Push = null,
-    health: ?impact.Health = null,
-    cash_scale: []const impact.Cash = &.{},
-    inner_ring: f32 = 0,
-    size_growth: ?[3]f32 = null,
-    damage_growth: ?[3]f32 = null,
-    tornado: bool = false,
-    per_shield: f32 = 0,
-    below_life: ?[2]f32 = null,
-    shield_on_pop: ?[2]u32 = null,
-    wrath: ?[3]f32 = null,
-    primordial: ?[4]f32 = null,
-    primordial_active: bool = false,
-    spin: f32 = 0,
-    knock_speed: f32 = 0,
-    knock_exclude: u64 = 0,
-    lightning: ?projectiles.Lightning.Rule = null,
-    morph: u32 = none,
-    bound: ?bool = null,
-    vine: ?u32 = null,
-    multi_instant: u32 = 0,
-    elite: ?f32 = null,
-    zero_rotation: bool = false,
-    closest_marker: bool = false,
-    psi: ?@import("types/heroes.zig").Psi.Spec = null,
-    preference: []const u64 = &.{},
-    mine_delay: u32 = 0,
-    seeking_mine: bool = false,
-    rebound: ?bool = null,
-    fall: ?flight.Fall = null,
-    pool_every: u32 = 0,
-    pool: ?flight.Pool = null,
     owner_required: bool = false,
+    behaviors: []const AttackBehavior = &.{},
+
+    /// Lookups must be unambiguous even for externally supplied catalogs.
+    pub fn validateBehaviors(self: *const Attack) !void {
+        var seen = std.enums.EnumSet(AttackBehavior.Tag).empty;
+        for (self.behaviors) |*item| {
+            const tag = std.meta.activeTag(item.*);
+            if (seen.contains(tag)) return error.DuplicateAttackBehavior;
+            seen.insert(tag);
+        }
+    }
+
+    pub inline fn get(self: *const Attack, comptime tag: AttackBehavior.Tag) ?@FieldType(AttackBehavior, @tagName(tag)) {
+        const ptr = self.getPtr(tag) orelse return null;
+        return ptr.*;
+    }
+
+    /// Borrow directly from the catalog when a caller retains the payload.
+    pub inline fn getPtr(self: *const Attack, comptime tag: AttackBehavior.Tag) ?*const @FieldType(AttackBehavior, @tagName(tag)) {
+        for (self.behaviors) |*item| {
+            if (item.* == tag) return &@field(item, @tagName(tag));
+        }
+        return null;
+    }
+
+    pub inline fn has(self: *const Attack, comptime tag: AttackBehavior.Tag) bool {
+        return self.getPtr(tag) != null;
+    }
+
+    /// Scalar and slice behaviors have a neutral value when absent.
+    pub inline fn value(self: *const Attack, comptime tag: AttackBehavior.Tag) @FieldType(AttackBehavior, @tagName(tag)) {
+        return self.get(tag) orelse AttackBehavior.default(tag).?;
+    }
 
     // Non-colliding wrappers move on their own Instant.Process turn.
     // Direct hits, preemptive shots and ground targets have separate clocks.
     pub fn instantWrapper(self: *const Attack) ?InstantPosition {
         if (!self.at_target or self.collidable or self.instant or self.follow_target or
-            self.arrival != null or self.supply != null or self.dispersion != null) return null;
-        return self.instant_position;
+            self.has(.arrival) or self.has(.supply) or self.has(.dispersion)) return null;
+        return self.get(.instant_position);
     }
 
     pub fn cost(self: *const Attack, layer: Layer, required: bool) f32 {
         var extra: u32 = 1;
-        for (self.costs) |entry| {
+        for (self.value(.costs)) |entry| {
             if (required and entry.exhaust) continue;
             if (entry.tags == 0 or layer.tags & entry.tags != 0) {
                 extra = if (required) @max(extra, 1 +| entry.amount) else extra +| entry.amount;
@@ -418,13 +313,13 @@ pub const Attack = struct {
     }
 
     pub fn scale(self: *const Attack, age: u32, start: ?f32) f32 {
-        const growth = self.size_growth orelse return 1;
+        const growth = self.get(.size_growth) orelse return 1;
         return @min(growth[1], (start orelse growth[0]) + (@as(f32, @floatFromInt(age)) / 60) * growth[2]);
     }
 
     pub fn duration(self: *const Attack, stream: *@import("../core/random.zig").Stream) u32 {
-        if (self.random_age) |age| return stream.between(age[0], age[1]);
-        if (self.random_range) |span| {
+        if (self.get(.random_age)) |age| return stream.between(age[0], age[1]);
+        if (self.get(.random_range)) |span| {
             const d = @as(f64, span[0]) + @as(f64, span[1] - span[0]) * stream.double();
             return @max(1, @as(u32, @intFromFloat(d / span[2] * 60 + 0.5)));
         }
@@ -625,49 +520,50 @@ pub const Inputs = struct {
                 inputs.layers[layer.revive_as].revive_frames != 0) return error.InvalidRevival;
         }
         for (inputs.attacks) |a| {
-            if (a.burst_angles.len != 0 and (a.burst_angles.len != a.burst or a.spread == null)) return error.InvalidBurst;
-            for (a.sky) |r| {
+            try a.validateBehaviors();
+            if (a.value(.burst_angles).len != 0 and (a.value(.burst_angles).len != a.burst or !a.has(.spread))) return error.InvalidBurst;
+            for (a.value(.sky)) |r| {
                 try r.validate(inputs.attacks.len);
                 if (r == .chill) if (r.chill.slows) |ids| {
                     for (ids) |id| if (id >= inputs.effects.len) return error.InvalidSkyProjectile;
                 };
             }
-            if (a.carry) |q| if (!a.rail_bound or q.targets == 0 or q.step < 0) return error.InvalidCarry;
-            if (a.alternates.len > 4) return error.TooManyAlternates;
-            for (a.alternates) |q| if (q.interval == 0 or q.attack >= inputs.attacks.len) return error.InvalidAttack;
-            if (a.undead) |q| if (!q.valid() or q.prince and a.alternate == none) return error.InvalidGrave;
-            for (a.levels) |level| if (level >= inputs.attacks.len) return error.InvalidGrave;
-            if (a.trance) |r| if (r.speed <= 0 or r.duration == 0 or r.radius < 0) return error.InvalidTrance;
-            if (a.falcon) |f| if (f.idle_max < f.idle_min or f.interval == 0 or f.speed <= 0 or f.snap < 0) return error.InvalidFalcon;
-            if (a.shark) |s| {
+            if (a.get(.carry)) |q| if (!a.value(.rail_bound) or q.targets == 0 or q.step < 0) return error.InvalidCarry;
+            if (a.value(.alternates).len > 4) return error.TooManyAlternates;
+            for (a.value(.alternates)) |q| if (q.interval == 0 or q.attack >= inputs.attacks.len) return error.InvalidAttack;
+            if (a.get(.undead)) |q| if (!q.valid() or q.prince and a.value(.alternate) == none) return error.InvalidGrave;
+            for (a.value(.levels)) |level| if (level >= inputs.attacks.len) return error.InvalidGrave;
+            if (a.get(.trance)) |r| if (r.speed <= 0 or r.duration == 0 or r.radius < 0) return error.InvalidTrance;
+            if (a.get(.falcon)) |f| if (f.idle_max < f.idle_min or f.interval == 0 or f.speed <= 0 or f.snap < 0) return error.InvalidFalcon;
+            if (a.get(.shark)) |s| {
                 if (s.thrash >= inputs.attacks.len or s.latch_age == 0 or s.max_time < 0 or s.dps < 0 or
                     s.rate == 0 or s.interval == 0 or s.post > max_frames) return error.InvalidShark;
             }
-            if (a.multi_instant > 128 or a.multi_instant != 0 and a.vine == null) return error.InvalidVolley;
-            if (a.mixture) |r| if (r.level > 3 or !r.acid and r.level == 0 or r.rate > 1) return error.InvalidRecipe;
-            if (a.sentries.len != 0 and a.sentries.len != 1 and a.sentries.len != 4) return error.InvalidSentry;
-            if (a.deployment) |cfg| try cfg.validate(inputs.terrain.areas.len);
-            for (a.sentries) |v| {
+            if (a.value(.multi_instant) > 128 or a.value(.multi_instant) != 0 and !a.has(.vine)) return error.InvalidVolley;
+            if (a.get(.mixture)) |r| if (r.level > 3 or !r.acid and r.level == 0 or r.rate > 1) return error.InvalidRecipe;
+            if (a.value(.sentries).len != 0 and a.value(.sentries).len != 1 and a.value(.sentries).len != 4) return error.InvalidSentry;
+            if (a.get(.deployment)) |cfg| try cfg.validate(inputs.terrain.areas.len);
+            for (a.value(.sentries)) |v| {
                 if (v.attack >= inputs.attacks.len or v.expiry != none and v.expiry >= inputs.attacks.len or v.lifespan == 0) return error.InvalidSentry;
                 const child = inputs.attacks[v.attack];
-                if (child.animation > 0 or child.sentries.len != 0 or child.supply != null or child.airborne or child.mixture != null) return error.InvalidSentry;
+                if (child.animation > 0 or child.value(.sentries).len != 0 or child.has(.supply) or child.airborne or child.has(.mixture)) return error.InvalidSentry;
             }
-            if (a.morph != none and a.morph >= inputs.layers.len) return error.InvalidMorph;
-            if (a.lightning) |rule| {
+            if (a.value(.morph) != none and a.value(.morph) >= inputs.layers.len) return error.InvalidMorph;
+            if (a.get(.lightning)) |rule| {
                 if (rule.splits > 32 or rule.reach < 0) return error.InvalidLightning;
             }
-            if (a.line) |line| {
+            if (a.get(.line)) |line| {
                 for ([_]u32{ line.first, line.end }) |id| {
                     if (id != none and id >= inputs.attacks.len) return error.InvalidLine;
                 }
             }
-            for (a.cleanses) |c| {
+            for (a.value(.cleanses)) |c| {
                 if (c.layers.len != inputs.layers.len or (c.lead != 0 and c.pop >= inputs.attacks.len)) return error.InvalidCleanse;
                 for (c.layers) |id| if (id != none and id >= inputs.layers.len) return error.InvalidCleanse;
             }
-            if (a.fall) |fall| if (fall.duration <= 0) return error.InvalidDuration;
+            if (a.get(.fall)) |fall| if (fall.duration <= 0) return error.InvalidDuration;
             if (!validRate(a.rate)) return error.InvalidRate;
-            if (a.rules) |rules| {
+            if (a.get(.rules)) |rules| {
                 if (rules.heat) |heat| {
                     if (heat.burn >= inputs.effects.len or heat.area >= inputs.attacks.len or
                         1 + @as(f32, @floatFromInt(heat.limit)) * heat.bonus <= 0) return error.InvalidHeat;
@@ -676,28 +572,28 @@ pub const Inputs = struct {
                     crit.payload >= inputs.attacks.len) return error.InvalidCritical;
             }
             for (a.effects) |id| if (id >= inputs.effects.len) return error.InvalidStatus;
-            if (a.arrival) |arrival| if (arrival.samples.len < 2) return error.InvalidTrajectory;
-            if (a.curve) |curve| if (!curve.path.valid() or
+            if (a.get(.arrival)) |arrival| if (arrival.samples.len < 2) return error.InvalidTrajectory;
+            if (a.get(.curve)) |curve| if (!curve.path.valid() or
                 curve.ease != null and !curve.ease.?.valid()) return error.InvalidTrajectory;
-            if (a.bonus_projectile) |q| if (q.attack >= inputs.attacks.len or q.interval == 0) return error.InvalidBonusProjectile;
-            if (a.heat_buff) |q| if (q.duration == 0 or q.tags.len > 8) return error.InvalidHeatBuff;
-            if (a.rime) |q| if (q.slow >= inputs.effects.len or q.freeze >= inputs.effects.len or q.burst >= inputs.attacks.len) return error.InvalidFrost;
-            if (a.frost_tracking) |q| if (q.minimum <= 0 or q.acceleration <= 0 or q.delay >= a.lifetime) return error.InvalidFrost;
-            if (a.missile) |q| if (!q.valid(inputs.attacks.len)) return error.InvalidMissile;
-            if (a.duplicates) |q| if (q.count == 0 or q.count > 64 or q.interval == 0) return error.InvalidAttack;
-            if (a.other != none and (a.other >= inputs.attacks.len or !a.airborne)) return error.InvalidAttack;
-            if (a.paired != none and a.paired >= inputs.attacks.len or
-                a.alternate != none and (a.alternate >= inputs.attacks.len or a.swap_every == 0)) return error.InvalidAttack;
-            if (a.trap) |q| {
+            if (a.get(.bonus_projectile)) |q| if (q.attack >= inputs.attacks.len or q.interval == 0) return error.InvalidBonusProjectile;
+            if (a.get(.heat_buff)) |q| if (q.duration == 0 or q.tags.len > 8) return error.InvalidHeatBuff;
+            if (a.get(.rime)) |q| if (q.slow >= inputs.effects.len or q.freeze >= inputs.effects.len or q.burst >= inputs.attacks.len) return error.InvalidFrost;
+            if (a.get(.frost_tracking)) |q| if (q.minimum <= 0 or q.acceleration <= 0 or q.delay >= a.lifetime) return error.InvalidFrost;
+            if (a.get(.missile)) |q| if (!q.valid(inputs.attacks.len)) return error.InvalidMissile;
+            if (a.get(.duplicates)) |q| if (q.count == 0 or q.count > 64 or q.interval == 0) return error.InvalidAttack;
+            if (a.value(.other) != none and (a.value(.other) >= inputs.attacks.len or !a.airborne)) return error.InvalidAttack;
+            if (a.value(.paired) != none and a.value(.paired) >= inputs.attacks.len or
+                a.value(.alternate) != none and (a.value(.alternate) >= inputs.attacks.len or a.value(.swap_every) == 0)) return error.InvalidAttack;
+            if (a.get(.trap)) |q| {
                 if (q.capacity <= 0) return error.InvalidTrap;
                 if (q.scatter) |s| if (s.count == 0 or s.count > 1000 or s.speed <= 0 or s.distance < 0) return error.InvalidTrap;
             }
-            if (a.psi) |q| try q.validate(inputs.attacks.len);
-            if (a.ward) |q| if (q.duration == 0 or q.limit == 0 or q.limit > 1000 or q.radius <= 0 or
-                q.normal < 0 or q.moab < 0 or a.supply == null) return error.InvalidWard;
-            if (a.random_age) |span| if (span[0] == 0 or span[0] > span[1]) return error.InvalidDuration;
-            if (a.random_range) |span| if (span[0] < 0 or span[0] > span[1] or span[2] <= 0) return error.InvalidDuration;
-            if (a.zombie) |z| if (z.cost == 0 or z.shot >= inputs.attacks.len) return error.InvalidZombie;
+            if (a.get(.psi)) |q| try q.validate(inputs.attacks.len);
+            if (a.get(.ward)) |q| if (q.duration == 0 or q.limit == 0 or q.limit > 1000 or q.radius <= 0 or
+                q.normal < 0 or q.moab < 0 or !a.has(.supply)) return error.InvalidWard;
+            if (a.get(.random_age)) |span| if (span[0] == 0 or span[0] > span[1]) return error.InvalidDuration;
+            if (a.get(.random_range)) |span| if (span[0] < 0 or span[0] > span[1] or span[2] <= 0) return error.InvalidDuration;
+            if (a.get(.zombie)) |z| if (z.cost == 0 or z.shot >= inputs.attacks.len) return error.InvalidZombie;
             for (a.triggers) |trigger| {
                 if (trigger.rail_split) |q| if (q.count == 0 or q.count > 1000 or q.spacing < 0) return error.InvalidRailSplit;
                 if (trigger.child >= inputs.attacks.len or trigger.every == 0 or trigger.kind == .cluster and trigger.minimum == 0) return error.InvalidTrigger;
@@ -723,15 +619,15 @@ pub const Inputs = struct {
         for (inputs.weapons, 0..) |w, i| {
             if (w.grave != none and w.grave >= inputs.graves.len) return error.InvalidGrave;
             if (i < inputs.firing and w.attack < inputs.attacks.len and
-                inputs.attacks[w.attack].undead != null and w.grave == none) return error.InvalidGrave;
+                inputs.attacks[w.attack].has(.undead) and w.grave == none) return error.InvalidGrave;
             if (w.nest) |*nest| {
-                if (i >= inputs.firing or w.attack >= inputs.attacks.len or inputs.attacks[w.attack].falcon == null or
+                if (i >= inputs.firing or w.attack >= inputs.attacks.len or !inputs.attacks[w.attack].has(.falcon) or
                     nest.initial.carried.len > max_entities) return error.InvalidFalcon;
                 if (nest.initial.drop) |d| if (!d.valid(caches.len)) return error.InvalidFalcon;
                 if (nest.selected) |d| if (!d.valid(caches.len)) return error.InvalidFalcon;
             }
             if (w.drag) |d| {
-                if (d.bite >= inputs.attacks.len or inputs.attacks[d.bite].shark == null or d.layer >= inputs.layers.len or
+                if (d.bite >= inputs.attacks.len or !inputs.attacks[d.bite].has(.shark) or d.layer >= inputs.layers.len or
                     d.started > inputs.tick or d.ends <= d.started) return error.InvalidShark;
             }
             if ((i < inputs.early) != (w.activation != null)) return error.InvalidAbility;
@@ -757,15 +653,15 @@ pub const Inputs = struct {
                 w.gate != none and w.gate >= inputs.attacks.len) return error.InvalidWeapon;
         }
         for (inputs.sentries) |s| {
-            if (s.slot >= inputs.weapons.len or s.spawner >= inputs.attacks.len or s.choice >= inputs.attacks[s.spawner].sentries.len) return error.InvalidSentry;
+            if (s.slot >= inputs.weapons.len or s.spawner >= inputs.attacks.len or s.choice >= inputs.attacks[s.spawner].value(.sentries).len) return error.InvalidSentry;
         }
         for (inputs.shots) |s| {
             if (s.motion.rail) |r| if (r.path >= inputs.paths.len) return error.InvalidTrack;
             if (s.carrier) |host| if (host.spec >= inputs.effects.len) return error.InvalidCarrier;
             if (s.weapon >= inputs.weapons.len or s.attack >= inputs.attacks.len or s.ttl == 0 or s.pierce < 0 or
-                (s.pierce == 0 and !inputs.attacks[s.attack].keep_empty)) return error.InvalidProjectile;
+                (s.pierce == 0 and !inputs.attacks[s.attack].value(.keep_empty))) return error.InvalidProjectile;
             if (s.events.len != 0 and s.events.len != inputs.attacks[s.attack].triggers.len) return error.InvalidTrigger;
-            const choices = inputs.attacks[s.attack].sentries.len;
+            const choices = inputs.attacks[s.attack].value(.sentries).len;
             if (choices != 0 and s.motion.choice >= choices) return error.InvalidSentry;
         }
     }

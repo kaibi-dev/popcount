@@ -13,14 +13,14 @@ fn estimate(d: *const graph.Definition, id: u32, depth: u32) f64 {
     if (id == model.none or depth > 32) return 0;
     const a = &d.setup.attacks[id];
     var damage: f64 = @floatFromInt(a.damage);
-    if (a.rules) |r| if (r.critical) |crit| {
+    if (a.get(.rules)) |r| if (r.critical) |crit| {
         const extra = @as(f64, @floatFromInt(d.setup.attacks[crit.payload].damage)) - damage;
         damage += extra * 2 / @as(f64, @floatFromInt(@max(1, crit.lower +| crit.upper)));
     };
     // Saturate wide area attacks. Only a fraction of their pierce is
     // normally used when targets are spread over the track.
     var result = damage * @sqrt(@as(f64, @floatFromInt(a.count)) * @min(a.pierce, 24));
-    if (a.paired != model.none) result += estimate(d, a.paired, depth + 1);
+    if (a.value(.paired) != model.none) result += estimate(d, a.value(.paired), depth + 1);
     for (a.triggers) |t| {
         const chains = @min(@as(f64, @floatFromInt(t.count)), @floor(@as(f64, a.pierce) / @as(f64, @floatFromInt(t.every))));
         result += estimate(d, t.child, depth + 1) * @sqrt(chains);
@@ -32,10 +32,10 @@ fn rate(d: *const graph.Definition, profile: u32, submerged: bool) f64 {
     var sum: f64 = 0;
     for (d.profiles[profile].weapons) |w| {
         const a = &d.setup.attacks[w.attack];
-        if (a.requires != 0 or (a.submerged != null and a.submerged.? != submerged)) continue;
+        if (a.value(.requires) != 0 or (a.has(.submerged) and a.get(.submerged).? != submerged)) continue;
         var n = estimate(d, w.attack, 0);
-        if (a.alternate != model.none) n += (estimate(d, a.alternate, 0) - n) / @as(f64, @floatFromInt(a.swap_every));
-        sum += (n / @as(f64, @floatFromInt(@max(1, a.period)))) * @as(f64, if (a.turn != 0) 0.2 else 1);
+        if (a.value(.alternate) != model.none) n += (estimate(d, a.value(.alternate), 0) - n) / @as(f64, @floatFromInt(a.value(.swap_every)));
+        sum += (n / @as(f64, @floatFromInt(@max(1, a.period)))) * @as(f64, if (a.value(.turn) != 0) 0.2 else 1);
     }
     return sum;
 }

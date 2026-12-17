@@ -104,7 +104,7 @@ pub const Profiles = struct {
             h.form = try b.shop.find(try t.str("form"));
             h.masked = try t.flag("masked");
         };
-        for (weapons) |w| if (b.attacks.items[w.attack].trap != null) {
+        for (weapons) |w| if (b.attacks.items[w.attack].has(.trap)) {
             p.trap = true;
         };
         if (t.get("scrapper").exists()) p.scrapper = try machine(b, t.get("scrapper"));
@@ -160,8 +160,10 @@ pub const Profiles = struct {
             if (effect != .attack) continue;
             for (effect.attack.group) |part| {
                 const attack = b.attacks.items[part.attack];
-                if (attack.trap != null) p.trap = true;
-                if (attack.supply != null and attack.supply.?.point_only) p.aim_ability = true;
+                if (attack.has(.trap)) p.trap = true;
+                if (attack.get(.supply)) |supply| {
+                    if (supply.point_only) p.aim_ability = true;
+                }
             }
         };
         const momentum = t.get("momentum");

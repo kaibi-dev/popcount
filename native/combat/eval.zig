@@ -57,7 +57,7 @@ pub fn directDamage(self: *const Attack, layer: *const Layer, index: u32) u32 {
 }
 
 fn damageFor(self: *const Attack, layer: *const Layer, index: u32, hit: ?Hit, base: u32, age: u32, start: ?f32) u32 {
-    if (self.remainder == 0 and self.modifiers.len == 0 and self.cap <= 0 and self.damage_growth == null and self.cash_scale.len == 0 and self.per_shield == 0 and self.below_life == null and self.wrath == null and self.primordial == null and self.affliction == null) return base;
+    if (self.remainder == 0 and self.modifiers.len == 0 and self.cap <= 0 and !self.has(.damage_growth) and self.value(.cash_scale).len == 0 and self.value(.per_shield) == 0 and !self.has(.below_life) and !self.has(.wrath) and !self.has(.primordial) and !self.has(.affliction)) return base;
     var before: f32 = self.remainder;
     var after: f32 = 0;
     var factor: f32 = 1;
@@ -70,21 +70,21 @@ fn damageFor(self: *const Attack, layer: *const Layer, index: u32, hit: ?Hit, ba
         const world = context.world;
         if (!self.ignore_multipliers) {
             // GetDamageMultiplier (fd9eb0, fd9d20).
-            if (self.per_shield != 0) factor *= 1 + @as(f32, @floatCast(world.shield)) * self.per_shield;
-            if (self.below_life) |q| factor *= 1 + @max(0, q[0] - @as(f32, @floatCast(world.lives))) * q[1];
+            if (self.value(.per_shield) != 0) factor *= 1 + @as(f32, @floatCast(world.shield)) * self.value(.per_shield);
+            if (self.get(.below_life)) |q| factor *= 1 + @max(0, q[0] - @as(f32, @floatCast(world.lives))) * q[1];
         }
-        if (self.affliction) |q| before += @import("../towers/abilities/blades.zig").bonus(q, world, context.b);
+        if (self.get(.affliction)) |q| before += @import("../towers/abilities/blades.zig").bonus(q, world, context.b);
         // DamageModifierPrimordialWrath.GetDamageMultiplier (fdb340).
-        if (self.primordial) |buff| if (self.primordial_active and !self.ignore_multipliers and buff[0] > 0) {
+        if (self.get(.primordial)) |buff| if (self.value(.primordial_active) and !self.ignore_multipliers and buff[0] > 0) {
             factor *= std.math.clamp(1 + @trunc(world.totalRbe() / buff[0]) * buff[1], 1, buff[2]);
         };
-        if (self.wrath) |buff| before += std.math.clamp(world.totalRbe() / buff[0] * buff[1], 0, buff[2]);
-        if (self.damage_growth) |g| {
+        if (self.get(.wrath)) |buff| before += std.math.clamp(world.totalRbe() / buff[0] * buff[1], 0, buff[2]);
+        if (self.get(.damage_growth)) |g| {
             // ScaleDamageWithTime.GetDamageMultiplier (fff710) includes
             // both the emission tick and the current simulation tick.
             if (!self.ignore_multipliers) factor *= @min(g[1], @max(1, (start orelse g[0]) + (@as(f32, @floatFromInt(age +| 1)) * g[2]) / 60));
         }
-        for (self.cash_scale) |entry| {
+        for (self.value(.cash_scale)) |entry| {
             if (world.cash < entry.threshold) continue;
             for (entry.modifiers) |m| {
                 before += m.add;

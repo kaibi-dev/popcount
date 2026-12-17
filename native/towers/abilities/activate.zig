@@ -235,7 +235,7 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
             try ability.fire(w, s.run.?.key);
             w.fire_count += w.fires.items.len - count;
             if (next_shot != w.next_shot and owner != null) for (p.group) |part| {
-                const scrap = w.attack(part.attack).scrap orelse continue;
+                const scrap = w.attack(part.attack).get(.scrap) orelse continue;
                 const id = w.data.weapons[owner.?].scrapper;
                 if (scrap.preload < 0 and id < w.scrappers.len) w.scrappers[id].scrap = 0;
             };

@@ -32,8 +32,7 @@ pub fn move(self: *State, w: *World, slot: u32, q: Motion, scale: f32, turning: 
         filter.camo = camo;
         filter.global = true;
         filter.through = true;
-        filter.preference = &.{};
-        if (@import("../../bloons/bloon.zig").select(w, parent, &filter, null, null)) |aim| {
+        if (@import("../../bloons/bloon.zig").selectWithPreference(w, parent, &filter, null, null, &.{})) |aim| {
             self.target = aim.id;
             self.destination = w.bloons.items[w.indexOf(aim.id).?].pos;
             self.state = .chase;

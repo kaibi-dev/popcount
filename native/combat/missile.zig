@@ -18,12 +18,12 @@ fn target(w: *const World, slot: u32, id: u32, pos: Vec, camo: bool) ?usize {
 }
 
 pub fn available(w: *const World, slot: u32, id: u32, camo: bool) bool {
-    return w.attack(id).missile.?.charge != null or target(w, slot, id, w.data.weapons[slot].pos, camo) != null;
+    return w.attack(id).get(.missile).?.charge != null or target(w, slot, id, w.data.weapons[slot].pos, camo) != null;
 }
 
 pub fn fire(w: *World, slot: u32, id: u32, camo: bool) !void {
     const a = w.attack(id);
-    const q = a.missile.?;
+    const q = a.get(.missile).?;
     const owner = w.data.weapons[slot];
     var origin = owner.pos;
     var state = State{ .started = w.clock, .since = w.tick };

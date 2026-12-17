@@ -106,7 +106,9 @@ fn unstable(b: *Builder, event: Node) anyerror![]const u32 {
         if (!slot.found_existing) {
             const n = try b.variant(event.get("shot"), .payload);
             b.attacks.items[n].damage = values[0];
-            b.attacks.items[n].moab_damage = values[1];
+            var slots = model.AttackBehavior.edit(b.attacks.items[n].behaviors);
+            slots.moab_damage = values[1];
+            b.attacks.items[n].behaviors = try model.AttackBehavior.build(&slots, b.a);
             slot.value_ptr.* = n;
         }
         id.* = slot.value_ptr.*;
@@ -182,7 +184,9 @@ pub fn mutation(b: *Builder, r: Node) anyerror!status.Spec {
     if (spec.dot != model.none) {
         const damage = &b.attacks.items[spec.dot];
         damage.override_distribution = try dot.flag("overrideDistribution");
-        damage.cash_scale = try @import("impact.zig").cashRules(b.a, try dot.items("cashScale"));
+        var slots = model.AttackBehavior.edit(damage.behaviors);
+        slots.cash_scale = try @import("impact.zig").cashRules(b.a, try dot.items("cashScale"));
+        damage.behaviors = try model.AttackBehavior.build(&slots, b.a);
     }
     if (spec.hex < 0 or spec.hex > 1 or spec.hex > 0 and (spec.dot == model.none or spec.interval == 0)) return error.InvalidHex;
     return spec;

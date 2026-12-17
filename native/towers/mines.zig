@@ -46,7 +46,7 @@ pub const Blast = @import("../sim/state/abilities.zig").Mines.Blast;
 pub fn apply(self: Blast, w: *World) void {
     w.blast = self;
     for (w.shots.items) |*shot| {
-        const delay = w.attack(shot.attack).mine_delay;
+        const delay = w.attack(shot.attack).value(.mine_delay);
         if (delay != 0 and w.data.weapons[shot.weapon].owner == self.owner)
             shot.motion.mine_until = w.clock +| interval(w, shot.weapon, delay);
     }
@@ -78,7 +78,7 @@ pub fn lock(w: *World, slot: u32, frames: u32) void {
     const owner = w.data.weapons[slot].owner;
     const until = w.clock +| interval(w, slot, frames);
     for (w.shots.items) |*p| {
-        if (w.attack(p.attack).mine_delay > 0 and w.data.weapons[p.weapon].owner == owner)
+        if (w.attack(p.attack).value(.mine_delay) > 0 and w.data.weapons[p.weapon].owner == owner)
             p.motion.mine_until = until;
     }
 }

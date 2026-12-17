@@ -37,7 +37,7 @@ const Segment = struct {
     fn get(world: *const World, s: Spec, i: usize) ?Segment {
         const w = &world.data.weapons[i];
         const attack = world.attack(w.attack);
-        const line = attack.line orelse return null;
+        const line = attack.get(.line) orelse return null;
         const length = (if (line.to_target) world.cycles[i].beam.magnitude else @as(f32, 400)) + s.offset;
         if (length <= 0) return null;
         const dir = Vec.forward(world.controls[w.control].angle);

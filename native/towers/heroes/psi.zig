@@ -50,7 +50,7 @@ pub const Hold = specs.Psi.Hold;
 // before destroying the complete remaining hierarchy of the target.
 pub fn finish(self: Hold, w: *World, index: usize) !void {
     const b = &w.bloons.items[index];
-    const q = w.attack(self.attack).psi.?;
+    const q = w.attack(self.attack).get(.psi).?;
     b.psi = null;
     b.invulnerable = false;
     w.holds -|= 1;

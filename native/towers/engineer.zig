@@ -56,7 +56,7 @@ pub const Incoming = struct {
         var layouts: std.ArrayList(deployment.Pattern) = .empty;
         for (p.design.unit.weapons, 0..) |part, i| {
             const attack = m.data().setup.attacks[part.attack];
-            if (attack.deployment) |layout| try layouts.append(alloc, try deployment.Pattern.create(m, p.site.pos, @intCast(i), layout));
+            if (attack.get(.deployment)) |layout| try layouts.append(alloc, try deployment.Pattern.create(m, p.site.pos, @intCast(i), layout));
         }
         try a.children.append(alloc, .{ .spec = &p.design.unit, .owner = owner, .site = p.site, .key = a.next_child, .birth = m.clock, .expires = model.none, .pending = false, .patterns = layouts.items });
         a.next_child +%= 64;

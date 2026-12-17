@@ -306,17 +306,17 @@ pub const World = struct {
 
     pub fn addShot(self: *World, shot: Shot) !void {
         if (self.shots.items.len >= model.max_entities) return error.TooManyProjectiles;
-        if (self.corvus) |*manager| if (self.attack(shot.attack).mana) |amount| manager.add(amount);
+        if (self.corvus) |*manager| if (self.attack(shot.attack).get(.mana)) |amount| manager.add(amount);
         try self.process_list.register(.{ .shot = shot.id });
         try self.shots.append(self.alloc, shot);
         self.record(.emitted, &shot, self.shots.items.len - 1, null, null, null);
         if (self.boss.actors.items.len != 0) boss_state.burn(self, &self.shots.items[self.shots.items.len - 1]);
     }
 
-    pub fn rolls(self: *World, a: *const model.Attack) ![]const emission.Roll {
-        if (a.spread == null) return &.{};
+    pub fn rolls(self: *World, a: *const model.Attack, burst_angle: ?f32) ![]const emission.Roll {
+        if (!a.has(.spread)) return &.{};
         try self.spread.resize(self.alloc, a.count);
-        emission.variations(&self.rng, a, self.spread.items);
+        emission.variations(&self.rng, a, burst_angle, self.spread.items);
         return self.spread.items;
     }
 

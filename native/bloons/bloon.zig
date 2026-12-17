@@ -308,9 +308,9 @@ fn sharedSight(world: anytype, owner: i64, p: Vec, camo: bool, bases: ?u64) bool
 }
 
 fn targetOffset(b: *const Bloon, layer: Layer, w: model.Weapon, a: *const model.Attack, world: anytype, center: Vec, distance2: f32) ?Vec {
-    const shared = a.shared and sharedSight(world, w.owner, center, layer.camo, a.emitters);
+    const shared = a.shared and sharedSight(world, w.owner, center, layer.camo, a.get(.emitters));
     if (layer.camo and !b.revealed and !a.camo and !shared) return null;
-    const through = a.through or shared and a.share_sight;
+    const through = a.through or shared and a.value(.share_sight);
     const unlimited = shared or a.global;
     const height = w.height + a.eject[2];
     // Targetting.GetTargets (131ac50) takes the centre when the
@@ -364,6 +364,10 @@ pub fn randomTarget(world: anytype, w: model.Weapon, a: *const model.Attack) !?A
 }
 
 pub fn select(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32) ?Aim {
+    return selectWithPreference(world, w, a, cone, visible, a.value(.preference));
+}
+
+pub fn selectWithPreference(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32, preference: []const u64) ?Aim {
     // TargetSniperParagonTargeting.GetTargets (112e430) delegates to
     // the supplying Sniper's main attack.
     if (w.mode == .SniperParagonElite) {
@@ -373,7 +377,7 @@ pub fn select(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Co
         }
         return null;
     }
-    return selectUnmarked(world, w, a, cone, visible, &.{});
+    return selectRanked(world, w, a, cone, visible, &.{}, true, preference);
 }
 
 pub fn selectUnmarked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32, seen: []const u32) ?Aim {
@@ -381,6 +385,10 @@ pub fn selectUnmarked(world: anytype, w: model.Weapon, a: *const model.Attack, c
 }
 
 pub fn selectRemaining(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32, seen: []const u32, lineage: bool) ?Aim {
+    return selectRanked(world, w, a, cone, visible, seen, lineage, a.value(.preference));
+}
+
+fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32, seen: []const u32, lineage: bool, preference: []const u64) ?Aim {
     var target: ?Aim = null;
     var best: f32 = std.math.inf(f32);
     var danger: f32 = -std.math.inf(f32);
@@ -394,7 +402,7 @@ pub fn selectRemaining(world: anytype, w: model.Weapon, a: *const model.Attack, 
     });
     const count = world.targets.count orelse world.bloons.items.len;
     const limit = a.reach + @as(f32, if (world.cached) 2 else 0);
-    const ranked = w.mode == .Strong or w.mode == .Elite or w.prefer_marked or a.preference.len > 0;
+    const ranked = w.mode == .Strong or w.mode == .Elite or w.prefer_marked or preference.len > 0;
     // Path.Process (12af4b0) fills each segment in factory order.
     // GetGlobalBest (131a3e0) tries one proxy ahead of those segments.
     var order = world.factory.order(count);
@@ -439,12 +447,12 @@ pub fn selectRemaining(world: anytype, w: model.Weapon, a: *const model.Attack, 
         };
         var rank: f32 = switch (w.mode) {
             .Strong => layer.danger,
-            .Elite => if (a.elite) |threshold| elitePriority(b, path.*, layer.*, threshold) else 0,
+            .Elite => if (a.get(.elite)) |threshold| elitePriority(b, path.*, layer.*, threshold) else 0,
             else => 0,
         };
-        for (a.preference, 0..) |tag, i| {
+        for (preference, 0..) |tag, i| {
             if (layer.tags & tag == 0) continue;
-            rank += @floatFromInt(a.preference.len - i);
+            rank += @floatFromInt(preference.len - i);
             break;
         }
         // TargetDesperado.SortTarget (11131a0) is an opt-in priority.

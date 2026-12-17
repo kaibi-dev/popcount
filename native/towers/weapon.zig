@@ -43,20 +43,20 @@ pub const Cycle = @import("../sim/state/weapon.zig").Cycle;
 
 fn alternate(self: *Cycle, world: *World, w: model.Weapon, a: *const model.Attack) ?bloon.Aim {
     for (world.data.weapons[0..world.data.firing], 0..) |*other, i| {
-        if (other.owner != w.owner or world.attack(other.attack).enables != a.requires) continue;
+        if (other.owner != w.owner or world.attack(other.attack).value(.enables) != a.value(.requires)) continue;
         const primary = &world.cycles[i];
         const signal = primary.signal orelse continue;
         if (world.tick > signal.tick + 1) continue;
-        if (a.view > 0) {
-            if (self.checked == null or world.tick - self.checked.? > a.view_refresh) {
+        if (a.value(.view) > 0) {
+            if (self.checked == null or world.tick - self.checked.? > a.value(.view_refresh)) {
                 const b = Target.resolve(world, signal.aim) orelse return null;
-                const dir = direction(world, w, b.pos.add(signal.aim.offset)).rotated(a.mount + a.view_offset);
-                self.visible = bloon.select(world, w, a, .{ .dir = dir, .half = a.view * 0.5 }, null) != null;
+                const dir = direction(world, w, b.pos.add(signal.aim.offset)).rotated(a.mount + a.value(.view_offset));
+                self.visible = bloon.select(world, w, a, .{ .dir = dir, .half = a.value(.view) * 0.5 }, null) != null;
                 self.checked = world.tick;
                 // FilterTargetAngleFilter copies both the time and the result
                 // to sibling filters with shareFilterTargets enabled.
                 for (world.data.weapons[0..world.data.firing], 0..) |*sibling, j| {
-                    if (sibling.owner == w.owner and world.attack(sibling.attack).view > 0) {
+                    if (sibling.owner == w.owner and world.attack(sibling.attack).value(.view) > 0) {
                         world.cycles[j].checked = self.checked;
                         world.cycles[j].visible = self.visible;
                     }
@@ -74,14 +74,14 @@ fn alternate(self: *Cycle, world: *World, w: model.Weapon, a: *const model.Attac
 // (f98000) advance only when the corresponding payload is emitted.
 fn jetVolley(self: *Cycle, world: *World, source: model.Weapon, index: u32, base: *const model.Attack, target: Target, offset: Vec, side: u1) !void {
     var w = source;
-    if (side == 1) w.attack = base.other;
+    if (side == 1) w.attack = base.value(.other);
     const counter = &self.jet_count[side];
     counter.* +%= 1;
     const cfg = world.attack(w.attack);
-    if (cfg.alternate != model.none and counter.* % cfg.swap_every == 0) w.attack = cfg.alternate;
+    if (cfg.value(.alternate) != model.none and counter.* % cfg.value(.swap_every) == 0) w.attack = cfg.value(.alternate);
     const a = world.attack(w.attack);
     try world.addShot(emit(world, w, index, a, target, offset, self.volley, 0, .{}));
-    if (a.duplicates) |q| if (counter.* % q.interval == 0) {
+    if (a.get(.duplicates)) |q| if (counter.* % q.interval == 0) {
         for (0..q.count) |n| {
             var extra = emit(world, w, index, a, target, offset, self.volley, 0, .{});
             const f = @as(f32, @floatFromInt(n)) / @as(f32, @floatFromInt(@max(1, q.count - 1)));
@@ -110,7 +110,7 @@ fn trackThrow(self: *Cycle, world: *World, w: model.Weapon, aim: bloon.Aim) void
 // a mutator changes between shots, without acquiring a new target.
 fn dynamicReload(w: model.Weapon, a: *const model.Attack) bool {
     if (w.momentum != model.none) return true;
-    const rules = a.rules orelse return false;
+    const rules = a.get(.rules) orelse return false;
     return rules.factors.len == 1 and rules.factors[0].kind == .leak;
 }
 
@@ -130,7 +130,7 @@ pub fn refreshRate(self: *Cycle, world: *const World, w: model.Weapon) void {
 
 pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !void {
     const w = &world.data.weapons[index];
-    if (world.attack(w.attack).orbit_display) |display| try self.blades.process(world, index, display);
+    if (world.attack(w.attack).get(.orbit_display)) |display| try self.blades.process(world, index, display);
     // Weapon.Emit (f40350) carries frameTarget.lastBloonPosition.
     // During the windup keep the last valid position, before movement.
     if (self.pending) |aim| trackThrow(self, world, w.*, aim);
@@ -142,7 +142,7 @@ pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !voi
         (world.rabbit == null or world.rabbit.?.slot != index))
     {
         const base = world.attack(w.attack);
-        if (base.spin == 0 and base.turn == 0 and base.line == null and base.supply == null) return;
+        if (base.value(.spin) == 0 and base.value(.turn) == 0 and !base.has(.line) and !base.has(.supply)) return;
     }
     try fireAs(self, world, index, forced, w.*);
 }
@@ -161,11 +161,11 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     const coating = if (w.variants != null) &world.data.allies[w.recipient].state else null;
     if (coating) |state| w.attack = w.variants.?[state.mask()];
     if (w.grave != model.none)
-        w.attack = world.data.graves[w.grave].attack(world.attack(w.attack).levels, w.attack);
+        w.attack = world.data.graves[w.grave].attack(world.attack(w.attack).value(.levels), w.attack);
     const a = world.attack(w.attack);
-    if (a.magus != .any) {
+    if (a.value(.magus) != .any) {
         const manager = if (world.magus) |*q| q else return;
-        if (w.owner != manager.owner or !manager.permits(a.magus, world.clock)) return;
+        if (w.owner != manager.owner or !manager.permits(a.value(.magus), world.clock)) return;
     }
     if (world.corvus) |*c| {
         if (index == c.slot) {
@@ -173,14 +173,14 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             w.mode = .Strong;
         }
     }
-    if (a.spin != 0) {
-        self.spin += a.spin;
+    if (a.value(.spin) != 0) {
+        self.spin += a.value(.spin);
         if (self.spin >= 360) self.spin -= 360;
     }
-    if (a.trance != null) w.mode = .First;
-    if (a.submerged) |submerge| if (submerge != (w.mode == .Submerge)) return;
+    if (a.has(.trance)) w.mode = .First;
+    if (a.get(.submerged)) |submerge| if (submerge != (w.mode == .Submerge)) return;
     var awaiting_points = false;
-    if (a.supply) |supply| {
+    if (a.get(.supply)) |supply| {
         // TrackTargetSupplier.Process (11347d0) and TargetSelectedPoint.Process
         // (111c5b0) populate a new fallback or selected-point cache after
         // the first weapon check. A visible bloon can still take priority.
@@ -196,9 +196,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         try @import("air/air.zig").advanceBurst(burst, world, index, w.air);
         if (burst.remaining == 0) self.delayed = null;
     }
-    if (a.line) |line| self.beam.advance(line.speed);
+    if (a.get(.line)) |line| self.beam.advance(line.speed);
     const control = if (w.control != model.none) &world.controls[w.control] else null;
-    var fixed = if (a.turn != 0 and w.mode != .TargetIndependant)
+    var fixed = if (a.value(.turn) != 0 and w.mode != .TargetIndependant)
         @import("supply.zig").follow(control orelse return error.MissingPointer, world, w, a)
     else if (w.activation) |trigger|
         @import("abilities/ability.zig").aim(trigger, world, w)
@@ -211,16 +211,16 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     const peels = if (w.peels != 0) @import("../economy/farmer.zig").ammo(world, w.owner) orelse return else null;
     if (peels) |remaining| if (remaining.* < w.peels) return;
     self.initialized = true;
-    if (a.undead) |q| {
+    if (a.get(.undead)) |q| {
         if (w.grave == model.none) return error.InvalidGrave;
         return @import("necro.zig").emit(q, world, w, index, self);
     }
-    if (a.shark_launcher and (self.drag != null or self.limited_until > world.tick or
+    if (a.value(.shark_launcher) and (self.drag != null or self.limited_until > world.tick or
         @import("shark.zig").traveling(world, w.owner))) return;
-    if (a.ward) |ward| if (@import("abilities/ward.zig").limited(ward, world, w.owner)) return;
-    if (a.trap) |trap| {
+    if (a.get(.ward)) |ward| if (@import("abilities/ward.zig").limited(ward, world, w.owner)) return;
+    if (a.get(.trap)) |trap| {
         if (@import("trap.zig").limited(trap, world, w.owner, &self.limited_until)) return;
-        if (a.supply != null and a.supply.?.point_only) w.mode = .TargetSelectedPoint;
+        if (a.has(.supply) and a.get(.supply).?.point_only) w.mode = .TargetSelectedPoint;
     }
     // FilterIfAttackHasTarget.FilterBloon (f2fc80) reads the
     // result of the other attack's last FindTarget (10d6030).
@@ -242,7 +242,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         if (w.controller and world.aircraft[w.air].pilot != null)
             target = @import("air/air.zig").focus(&world.aircraft[w.air], world, w, a) orelse return;
         const air = world.aircraft[w.air];
-        if (a.over_track) {
+        if (a.value(.over_track)) {
             for (world.data.centers) |center| {
                 if (air.pos.sub(center).len2() < 25) break;
             } else return;
@@ -267,23 +267,23 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         }
     }
     var count: u32 = 0;
-    if ((a.submerged orelse false) or (a.continuous and !a.airborne)) {
+    if ((a.get(.submerged) orelse false) or (a.continuous and !a.airborne)) {
         target = .{ .point = .{ .pos = w.pos, .height = w.height, .rotation = self.spin } };
     } else if (w.follow_cursor) {
         const p = world.data.pointer;
         target = .{ .point = .{ .pos = p, .height = world.data.terrain.elevation(p), .rotation = 0 } };
     } else if (fixed) |p| {
         if (!animation_done or w.mode != .TargetSelectedPoint) target = .{ .point = p };
-    } else if (target == null and a.trojan > 0) {
+    } else if (target == null and a.value(.trojan) > 0) {
         target = try bloon.randomTarget(world, w, a);
-    } else if (target == null and a.mixture != null) {
-        target = mixture.select(a.mixture.?, world, w, a.reach);
-    } else if (target == null and a.deployment != null) {
+    } else if (target == null and a.has(.mixture)) {
+        target = mixture.select(a.get(.mixture).?, world, w, a.reach);
+    } else if (target == null and a.has(.deployment)) {
         if (w.sites.len == 0) return;
         self.next_site = if (self.next_site +| 1 < w.sites.len) self.next_site + 1 else 0;
         target = .{ .point = w.sites[self.next_site] };
-    } else if (target == null and a.supply != null and a.supply.?.enabled(w.mode)) {
-        if (a.supply.?.fallback) {
+    } else if (target == null and a.has(.supply) and a.get(.supply).?.enabled(w.mode)) {
+        if (a.get(.supply).?.fallback) {
             // TargetTrackOrDefaultAcidPool.GetTargets.MoveNext (1136290)
             // yields a position, not a live target. Preserve the chosen
             // collision offset and strip only the layer's display height.
@@ -313,10 +313,10 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     } else if (target == null and world.corvus != null and world.corvus.?.slot == index) {
         target = @import("heroes/corvus.zig").hauntTarget(&world.corvus.?, world, w, a);
     } else if (target == null) {
-        const count_visible = a.rules != null and a.rules.?.factors.len > 0;
-        target = if (a.requires != 0) alternate(self, world, w, a) else bloon.select(world, w, a, null, if (count_visible) &count else null);
+        const count_visible = a.has(.rules) and a.get(.rules).?.factors.len > 0;
+        target = if (a.value(.requires) != 0) alternate(self, world, w, a) else bloon.select(world, w, a, null, if (count_visible) &count else null);
     }
-    if (a.rules != null and a.rules.?.empty_clip) {
+    if (a.has(.rules) and a.get(.rules).?.empty_clip) {
         // BurstWeaponIncreasingArcBehavior.Process (f91c90) can see
         // a newly shortened reload after Weapon.Process has run.
         // On the next tick the queued point replaces even a valid
@@ -336,7 +336,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     if (!animation_done) self.had_valid_target = target != null;
     const selected = target orelse {
-        if (a.ward) |ward| self.ready = world.tick +| ward.retry;
+        if (a.get(.ward)) |ward| self.ready = world.tick +| ward.retry;
         return;
     };
     var b = Target.resolve(world, selected) orelse return;
@@ -354,14 +354,14 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     // can replace the invalid target with a fixed point (facb50).
     if (lost_during_windup) {
         b.retained = pending_target;
-        if (a.arrival != null) {
+        if (a.has(.arrival)) {
             if (flight.live(pending_target, world)) |i| b.id = world.bloons.items[i].id;
         }
     }
     // BloonDistanceRateBonus.GetRate (f901e0) independently asks
     // for Close and measures Target.GetPosition, including offsets.
     var rate_point = b.pos;
-    if (a.rules) |rules| for (rules.factors) |factor| {
+    if (a.get(.rules)) |rules| for (rules.factors) |factor| {
         if (factor.kind != .distance) continue;
         var close = w;
         close.mode = .Close;
@@ -378,9 +378,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         // roundTime.elapsed, which excludes idle menu ticks.
         self.last_emission = world.clock;
         self.ready = world.tick +| rate.period;
-        self.last_period = if ((a.burst == 1 or w.momentum != model.none) and a.random_rate == 0 and
+        self.last_period = if ((a.burst == 1 or w.momentum != model.none) and a.value(.random_rate) == 0 and
             (a.period == rate.period or dynamicReload(w, a))) rate.period else 0;
-        if (a.enables != 0) self.signal = .{ .tick = world.tick, .aim = selected };
+        if (a.value(.enables) != 0) self.signal = .{ .tick = world.tick, .aim = selected };
         if (a.animation > 0) {
             self.pending = selected;
             if (b.index) |i| self.pending_target = flight.capture(&world.bloons.items[i], world);
@@ -394,15 +394,15 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         w.pos = b.pos;
         w.height = b.height;
     };
-    if (a.trap) |trap| if (trap.scatter != null) try @import("trap.zig").replace(world, w.owner);
+    if (a.get(.trap)) |trap| if (trap.scatter != null) try @import("trap.zig").replace(world, w.owner);
     if (world.streak) |*s| if (s.id == w.owner) {
         s.fired(world.clock);
     };
-    if (a.mana_change != 0 and world.magus != null) world.magus.?.fired(a.mana_change);
+    if (a.value(.mana_change) != 0 and world.magus != null) world.magus.?.fired(a.value(.mana_change));
     const fire_index = world.fires.items.len;
     // RandomRate.ProjectilesCreated (fb56c0) offsets the last emission.
-    if (a.random_rate != 0) {
-        const delay = world.rng.between(0, a.random_rate);
+    if (a.value(.random_rate) != 0) {
+        const delay = world.rng.between(0, a.value(.random_rate));
         self.ready +|= delay;
         self.last_emission +|= delay;
     }
@@ -416,11 +416,11 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         self.spent_ammo += 1;
         if (self.spent_ammo >= w.ammo) world.rebind = true;
     }
-    if (a.pause_others != 0) {
+    if (a.value(.pause_others) != 0) {
         for (world.data.weapons[world.data.early..world.data.firing], world.data.early..) |other, i| {
             if (other.owner != w.owner or i == index) continue;
             const c = &world.cycles[i];
-            const wake = world.tick +| a.pause_others +| 1;
+            const wake = world.tick +| a.value(.pause_others) +| 1;
             if (wake > c.ready) c.last_period = 0;
             c.ready = @max(c.ready, wake);
             if (c.pending != null) c.due = @max(c.due, wake);
@@ -429,7 +429,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     const first_volley = self.volley;
     // AlternateProjectile.GetAnimation (f8e240) advances the counter
     // once per throw. GetProjectile (f8e680) reads it for every pellet.
-    const alternate_attack = if (a.alternates.len != 0) self.timing.choose(a.alternates) else if (a.alternate != model.none and (first_volley + 1) % a.swap_every == 0) a.alternate else model.none;
+    const alternate_attack = if (a.value(.alternates).len != 0) self.timing.choose(a.value(.alternates)) else if (a.value(.alternate) != model.none and (first_volley + 1) % a.value(.swap_every) == 0) a.value(.alternate) else model.none;
     const burst_index = self.clip;
     self.clip = (self.clip + 1) % a.burst;
     if (self.clip != 0) {
@@ -444,7 +444,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     self.fraction += rate.missed;
     while (true) {
-        if (a.other != model.none) {
+        if (a.value(.other) != model.none) {
             const j = world.data.aircraft[w.air].jet orelse return error.MissingController;
             const primary = @intFromBool(j.alternate);
             try jetVolley(self, world, w, index, a, b, selected.offset, primary);
@@ -457,8 +457,8 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         var selected_weapon = w;
         if (alternate_attack != model.none) selected_weapon.attack = alternate_attack;
         selected_weapon.attack = @import("timing.zig").select(&self.timing, world, selected_weapon.attack);
-        var payload = world.attack(selected_weapon.attack);
-        if (payload.delayed) |burst| {
+        const payload = world.attack(selected_weapon.attack);
+        if (payload.get(.delayed)) |burst| {
             var pending = @import("air/air.zig").Burst{
                 .due = @max(burst[1], world.tick +| burst[2]),
                 .remaining = burst[0],
@@ -476,23 +476,19 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             self.volley +%= 1;
             return;
         }
-        var adjusted: model.Attack = undefined;
-        if (payload.burst_angles.len > burst_index) {
-            adjusted = payload.*;
-            adjusted.spread.?.angle = payload.burst_angles[burst_index];
-            payload = &adjusted;
-        }
+        const angles = payload.value(.burst_angles);
+        const burst_angle = if (angles.len > burst_index) angles[burst_index] else null;
         if (peels) |remaining| remaining.* -|= w.peels;
-        const rolls = try world.rolls(payload);
-        if (payload.multi_instant != 0) {
+        const rolls = try world.rolls(payload, burst_angle);
+        if (payload.value(.multi_instant) != 0) {
             // MultiInstantEmission takes one target list at emission time.
             var used: [128]u32 = undefined;
             var aim = selected;
-            for (0..payload.multi_instant) |i| {
+            for (0..payload.value(.multi_instant)) |i| {
                 if (i != 0) aim = bloon.selectRemaining(world, w, payload, null, null, used[0..i], false) orelse break;
                 const victim = Target.resolve(world, aim) orelse break;
                 used[i] = victim.id;
-                var child = emit(world, selected_weapon, index, payload, victim, aim.offset, self.volley, 0, .{});
+                var child = emit(world, selected_weapon, index, payload, victim, aim.offset, self.volley, 0, .{ .burst_angle = burst_angle });
                 child.pierce = self.timing.emittedPierce(child.pierce);
                 try world.addShot(child);
             }
@@ -502,20 +498,21 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         // EmissionWithOffsets.Emit (f2d230) only advances the
         // marker for the primary volley. A fractional double shot
         // uses the same marker, including on the following cycle.
-        const same_marker = payload.markers.len > 0 and payload.dispersion == null and !payload.closest_marker;
+        const same_marker = payload.value(.markers).len > 0 and !payload.has(.dispersion) and !payload.value(.closest_marker);
         const marker_volley = if (same_marker) first_volley else self.volley;
+        const random_angle = payload.value(.random_angle);
         for (0..payload.count) |i| {
             const roll = if (rolls.len > 0) rolls[i] else emission.Roll{};
             var shot = emit(world, selected_weapon, index, payload, b, selected.offset, marker_volley, @intCast(i), roll);
             shot.sentry = self.sentry;
             if (w.sky != null) @import("sky.zig").modify(world, index, &shot);
-            if (payload.random_rotation) _ = world.rng.next();
-            if (payload.random_angle != 0) shot.dir = shot.dir.rotated(world.rng.single() * payload.random_angle - payload.random_angle * 0.5);
+            if (payload.value(.random_rotation)) _ = world.rng.next();
+            if (random_angle != 0) shot.dir = shot.dir.rotated(world.rng.single() * random_angle - random_angle * 0.5);
             shot.pierce = self.timing.emittedPierce(shot.pierce);
-            if (payload.rules) |rules| if (rules.life_pierce) |life| {
+            if (payload.get(.rules)) |rules| if (rules.life_pierce) |life| {
                 shot.pierce += self.timing.extra(life, world.lives, shot.pierce);
             };
-            if (payload.line) |line| {
+            if (payload.get(.line)) |line| {
                 // LineProjectileEmission.Emit (f35860) uses the
                 // direction from the eject point for a targeted line
                 // without a separate display rotation.
@@ -544,14 +541,14 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                     continue;
                 }
                 if (b.index) |victim| if (world.bloons.items[victim].hp != 0) {
-                    if (payload.vine) |age| {
+                    if (payload.get(.vine)) |age| {
                         const layer = world.data.layers[world.bloons.items[victim].layer];
                         const duration = (@sqrt(layer.leak) + 1 + layer.vine_bonus) * 0.125;
                         self.ready = @max(self.ready, world.tick +| age +| @as(u32, @intFromFloat(duration * 60)));
                     }
                     try damage.strike(world, &shot, victim);
                 };
-                if (shot.pierce > 0 and payload.at_target and payload.only_target and payload.bounce == null and b.index != null) {
+                if (shot.pierce > 0 and payload.at_target and payload.only_target and !payload.has(.bounce) and b.index != null) {
                     // InstantDamageEmission.Process (f33bc0) delivers
                     // one collision. Instant.Process (fe79d0) follows a
                     // surviving target with the original circle offset.
@@ -573,7 +570,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             } else {
                 try world.addShot(shot);
             }
-            if (payload.rules) |rules| if (rules.heat) |heat| {
+            if (payload.get(.rules)) |rules| if (rules.heat) |heat| {
                 if (self.timing.heat >= heat.threshold and b.index != null) {
                     const victim = &world.bloons.items[b.index.?];
                     if (victim.hp > 0) {
@@ -593,18 +590,18 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                     }
                 }
             };
-            if (payload.paired != model.none) {
+            if (payload.value(.paired) != model.none) {
                 if (w.scrapper != model.none) world.scrappers[w.scrapper].direction = shot.dir;
                 var secondary = w;
-                secondary.attack = payload.paired;
-                try world.addShot(emit(world, secondary, index, world.attack(payload.paired), b, selected.offset, self.volley, @intCast(i), .{}));
+                secondary.attack = payload.value(.paired);
+                try world.addShot(emit(world, secondary, index, world.attack(payload.value(.paired)), b, selected.offset, self.volley, @intCast(i), .{}));
             }
         }
         if (w.fragments.len > 0) try @import("frost.zig").create(&w.fragments[0], world, index);
-        if (a.bonus_projectile) |q| try @import("abilities/heat.zig").volley(&self.bonus, world, index, q);
+        if (a.get(.bonus_projectile)) |q| try @import("abilities/heat.zig").volley(&self.bonus, world, index, q);
         // RandomTargetSpread.Emit (f3d0d0) advances its marker only
         // once per frame. Extra emissions use the next marker.
-        if ((!same_marker and payload.dispersion == null and a.alternate == model.none) or self.volley == first_volley) self.volley += 1;
+        if ((!same_marker and !payload.has(.dispersion) and a.value(.alternate) == model.none) or self.volley == first_volley) self.volley += 1;
         if (self.fraction <= 1) break;
         self.fraction -= 1;
     }
@@ -648,10 +645,12 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         null;
     const previous = if (!w.controller and display != null) world.cycles[display.?].heading else 0;
     var rotation: f32 = b.rotation orelse if (a.rotates or !world.cached) delta.rotation() else previous;
+    const markers = a.value(.markers);
+    const closest_marker = a.value(.closest_marker);
     // EmissionWithOffsets.Emit (f2d230) resolves FireFromAirUnit before
     // rotating both the marker offsets and the projectile direction.
     if (a.airborne and (a.aim_at_bloon or (w.controller and world.aircraft[w.air].pilot != null) or
-        (a.markers.len != 0 and !a.closest_marker))) rotation = world.aircraft[w.air].angle;
+        (markers.len != 0 and !closest_marker))) rotation = world.aircraft[w.air].angle;
     // RotateToTarget.ApplyRotation (110ce60) adds additionalRotation
     // in degrees. GetEjectPosition (f40cb0) rotates by that stored angle
     // once. Composing two unit vectors rounds the ejection point twice.
@@ -662,15 +661,15 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     } else if (w.controller and slot < world.cycles.len and b.index != null and !a.aim_at_bloon) {
         world.cycles[slot].heading = delta.rotation();
     }
-    const marker = if (a.spread_markers) i else volley;
-    var eject = if (a.markers.len == 0) a.eject else a.markers[marker % a.markers.len];
-    if (a.closest_marker) {
+    const marker = if (a.value(.spread_markers)) i else volley;
+    var eject = if (markers.len == 0) a.eject else markers[marker % markers.len];
+    if (closest_marker) {
         // EmissionClosestOffset.Emit (f29820) rotates each marker by
         // the source heading, then minimizes planar target distance.
         rotation = if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main| world.cycles[main].heading else 0;
         dir = Vec.forward(rotation);
         var nearest = std.math.inf(f32);
-        for (a.markers) |m| {
+        for (markers) |m| {
             const local = Vec{ .x = m[0], .y = m[1] };
             const d = w.pos.add(local.rotated(rotation)).sub(point).len2();
             if (d < nearest) {
@@ -686,18 +685,18 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     const side = ejectOffset(if (circular) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
     // RandomTargetSpread.Emit (f3d0d0) passes its rotated marker to
     // BaseEmit directly. Without markers it uses the world eject point.
-    var pos = if (a.dispersion != null and a.markers.len != 0) side else w.pos.add(side);
+    var pos = if (a.has(.dispersion) and markers.len != 0) side else w.pos.add(side);
     if (circular and b.index != null and !a.arc_emission)
         dir = Vec.forward(point.sub(pos).rotation());
     if (a.mount != 0 or a.bearing != 0) {
         rotation = mounted + a.bearing;
         dir = Vec.forward(rotation);
     }
-    if (a.parallel) |spread| {
+    if (a.get(.parallel)) |spread| {
         pos = pos.add(emission.parallelOffset(dir, spread, a.count, i));
     }
     const air_arc = a.arc_emission and a.airborne;
-    if (a.spread != null or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.use_air_rotation)) {
+    if (a.has(.spread) or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.use_air_rotation)) {
         // ArcEmission.GetDirection (f27180) starts from the attack's
         // transform, independently of FireFromAirUnit's eject transform.
         const facing = if (air_arc and a.use_air_rotation) world.aircraft[w.air].angle else if (air_arc and a.continuous) a.mount + a.bearing else rotation;
@@ -710,9 +709,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     if (a.aim_at_bloon and b.index != null) dir = Vec.forward(b.pos.sub(pos).rotation());
     // EmissionArcRotationOffTowerDirection.OnEmit (f27ce0) reads
     // the direction of the newly created projectile, after arc spread.
-    if (a.post_bearing) |angle| dir = Vec.forward(dir.rotation() + angle);
-    if (a.rotation_cone > 0) {
-        const delta_angle = @as(f32, @floatCast(world.rng.double() * a.rotation_cone)) - a.rotation_cone * 0.5;
+    if (a.get(.post_bearing)) |angle| dir = Vec.forward(dir.rotation() + angle);
+    const cone = a.value(.rotation_cone);
+    if (cone > 0) {
+        const delta_angle = @as(f32, @floatCast(world.rng.double() * cone)) - cone * 0.5;
         dir = dir.rotated(delta_angle);
     }
     return .{ .pos = pos, .dir = dir, .height = w.height + eject[2] };
@@ -723,7 +723,7 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
     const point = b.pos.add(offset);
     var pos = start.pos;
     const ttl = a.duration(&world.rng);
-    const dir = if (a.zero_rotation) Vec{ .y = 1 } else start.dir;
+    const dir = if (a.value(.zero_rotation)) Vec{ .y = 1 } else start.dir;
     // Emission.BaseEmit (f2dd80) raises the eject point to the target's
     // underlying surface. On a split, the position can still carry the
     // previous layer's elevation while the model already describes a child.
@@ -734,12 +734,12 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
     var height = if (a.continuous and b.index == null) start.height else @max(start.height, surface);
     var aim = point;
     var end_height = b.height;
-    if (a.dispersion) |spread| {
+    if (a.get(.dispersion)) |spread| {
         // RandomTargetSpread.Emit retargets the projectile after BaseEmit.
         // ArriveAtTarget keeps the original eject position for its arc.
         aim = point.add(Vec.randomOffset(&world.rng, spread));
         end_height = world.data.terrain.elevation(aim);
-    } else if (a.at_target and a.arrival == null and a.supply == null and (!a.only_target or a.instant)) {
+    } else if (a.at_target and !a.has(.arrival) and !a.has(.supply) and (!a.only_target or a.instant)) {
         if (a.instantWrapper()) |instant| {
             // Direct hits start on the targeted circle. A fixed Instant
             // instead moves from the eject point on its first process turn.
@@ -776,44 +776,44 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
     }
     // TravelAlongPath.SetTarget (101bb00) snapshots the actual target's
     // path and progress, which can differ from the tower's nearest point.
-    if (a.carry) |q| if (b.index) |target_index| {
+    if (a.get(.carry)) |q| if (b.index) |target_index| {
         const victim = world.bloons.items[target_index];
         shot.motion.rail = .{ .path = victim.path, .distance = victim.distance, .offset = .{}, .dz = 0, .reverse = q.reverse };
     };
-    if (a.frost_tracking) |q| {
+    if (a.get(.frost_tracking)) |q| {
         shot.step = q.minimum;
-        if (a.emitters) |mask| if (@import("frost.zig").origin(world, w.pos, b.pos, mask)) |provider| {
+        if (a.get(.emitters)) |mask| if (@import("frost.zig").origin(world, w.pos, b.pos, mask)) |provider| {
             shot.pos = provider.pos;
             shot.origin = provider.pos;
             shot.height = provider.height;
         };
     }
-    if (a.pool_every != 0) shot.motion.force_pool = (volley + 1) % a.pool_every == 0;
-    if (a.curvy != null and roll.turn == 0) shot.motion.turn_sign = if (world.rng.next() & 1 == 0) 1 else -1;
-    if (a.rules) |rules| if (rules.crit_roll) |crit| {
+    if (a.value(.pool_every) != 0) shot.motion.force_pool = (volley + 1) % a.value(.pool_every) == 0;
+    if (a.has(.curvy) and roll.turn == 0) shot.motion.turn_sign = if (world.rng.next() & 1 == 0) 1 else -1;
+    if (a.get(.rules)) |rules| if (rules.crit_roll) |crit| {
         const distance = model.roundEven(@sqrt(w.pos.sub(point).len2()));
         shot.motion.crit_chance = crit[0] + distance * crit[1];
     };
-    if ((a.dispersion != null or (a.at_target and a.supply != null)) and a.arrival == null) {
-        shot.motion.end = if (a.dispersion != null) aim else b.pos;
-        shot.motion.end_z = if (a.dispersion != null) end_height else b.height;
+    if ((a.has(.dispersion) or (a.at_target and a.has(.supply))) and !a.has(.arrival)) {
+        shot.motion.end = if (a.has(.dispersion)) aim else b.pos;
+        shot.motion.end_z = if (a.has(.dispersion)) end_height else b.height;
     }
     if (a.instantWrapper() != null) {
         shot.motion.end = point;
         shot.motion.end_z = b.height;
     }
-    if (a.arrival) |arrival| {
+    if (a.get(.arrival)) |arrival| {
         flight.initialize(arrival, &shot, aim, end_height);
         // SetTarget (fad7e0) zeros the duration for an invalid initial
         // target. Process (face00) skips its position write and expires
         // at the eject point. The display still sets the eject heading.
-        if (b.lost_during_windup and a.dispersion == null) {
+        if (b.lost_during_windup and !a.has(.dispersion)) {
             shot.motion.end = pos;
             shot.motion.end_z = height;
             shot.motion.duration = 0;
         }
     }
-    if (a.sentries.len != 0) shot.motion.deployment_rotation = b.rotation orelse dir.rotation();
-    if (a.sentries.len == 4) shot.motion.choice = @import("sentry.zig").expert(world);
+    if (a.value(.sentries).len != 0) shot.motion.deployment_rotation = b.rotation orelse dir.rotation();
+    if (a.value(.sentries).len == 4) shot.motion.choice = @import("sentry.zig").expert(world);
     return shot;
 }

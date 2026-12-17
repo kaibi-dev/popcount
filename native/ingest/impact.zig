@@ -80,12 +80,12 @@ fn cleanse(b: *Builder, projectile: Node, r: Node) !impact.Cleanse {
     return .{ .layers = ids, .damage = try requiresDamage(projectile, r), .exclude = try t.mask(r.get("exclude")) | try t.tag("Reanimated"), .require = try t.mask(r.get("explicit")), .lead = if (lead) try t.tag("Lead") else 0, .pop = if (lead) try b.periodic(1, 0, false, &.{}) else model.none };
 }
 
-pub fn apply(b: *Builder, r: Node, x: *model.Attack) !void {
+pub fn apply(b: *Builder, r: Node, slots: *model.AttackBehavior.Builder) !void {
     const t = b.layers;
     const capture = r.get("scrapper");
-    if (capture.exists()) x.capture = .{ .ignore = try t.mask(capture.get("ignore")), .storage = try capture.read(bool, "scrap"), .per_layer = try capture.read(u32, "perLayer"), .on_damage = try capture.read(bool, "onDamage") };
+    if (capture.exists()) slots.capture = .{ .ignore = try t.mask(capture.get("ignore")), .storage = try capture.read(bool, "scrap"), .per_layer = try capture.read(u32, "perLayer"), .on_damage = try capture.read(bool, "onDamage") };
     const scrap = r.get("scrapShot");
-    if (scrap.exists()) x.scrap = .{
+    if (scrap.exists()) slots.scrap = .{
         .threshold = try (try scrap.at(0)).number(f32),
         .radius = try (try scrap.at(1)).number(f32),
         .damage = try (try scrap.at(2)).number(f32),
@@ -97,18 +97,18 @@ pub fn apply(b: *Builder, r: Node, x: *model.Attack) !void {
     const list = if (extra.v == .object) &[_]Node{extra} else try extra.list();
     const costs = try b.a.alloc(impact.Cost, list.len);
     for (list, costs) |q, *v| v.* = .{ .tags = try t.mask(q.get("tags")), .amount = try q.read(u32, "amount"), .exhaust = try q.flag("destroy") };
-    x.costs = costs;
-    x.cash_scale = try cashRules(b.a, try r.items("cashScale"));
+    slots.costs = costs;
+    slots.cash_scale = try cashRules(b.a, try r.items("cashScale"));
     const state = r.get("statePierce");
-    if (state.exists()) x.refund = try state.record(b.a, impact.Refund, .{ .names = try state.get("states").strings(b.a) });
+    if (state.exists()) slots.refund = try state.record(b.a, impact.Refund, .{ .names = try state.get("states").strings(b.a) });
     const health = r.get("healthDamage");
-    if (health.exists()) x.health = .{ .percent = try (try health.at(0)).number(f32), .tags = try t.mask(try health.at(1)), .spawn_only = try (try health.at(2)).scalar(bool) };
+    if (health.exists()) slots.health = .{ .percent = try (try health.at(0)).number(f32), .tags = try t.mask(try health.at(1)), .spawn_only = try (try health.at(2)).scalar(bool) };
     const clean = r.get("cleanse");
     if (clean.nonempty()) {
         const rules = if (clean.v == .object) &[_]Node{clean} else try clean.list();
         const table = try b.a.alloc(impact.Cleanse, rules.len);
         for (table, rules) |*item, rule| item.* = try cleanse(b, r, rule);
-        x.cleanses = table;
+        slots.cleanses = table;
     }
     const push = r.get("push");
     if (push.exists()) {
@@ -118,7 +118,7 @@ pub fn apply(b: *Builder, r: Node, x: *model.Attack) !void {
         const key = try push.value(Text, "tag", "");
         const tag = if (key.len == 0) 0 else try t.tag(key);
         for (names, tags) |n, *q| q.* = .{ .tag = try t.tag(n), .factor = try mult.read(f32, n) };
-        x.push = try push.record(b.a, impact.Push, .{ .tag = tag, .scales = tags });
+        slots.push = try push.record(b.a, impact.Push, .{ .tag = tag, .scales = tags });
     }
     const wind = r.get("wind");
     if (wind.exists()) {
@@ -132,6 +132,6 @@ pub fn apply(b: *Builder, r: Node, x: *model.Attack) !void {
                 .match = try t.mask(q.get("match")),
             });
         }
-        x.winds = rules;
+        slots.winds = rules;
     }
 }

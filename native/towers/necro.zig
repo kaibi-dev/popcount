@@ -19,7 +19,7 @@ pub fn destination(g: *const Grave, world: *const World, pos: Vec) !Lane {
     for (world.data.weapons[0..world.data.firing]) |w| {
         if (w.owner != g.owner) continue;
         const a = world.attack(w.attack);
-        const wave = a.undead orelse continue;
+        const wave = a.get(.undead) orelse continue;
         if (wave.prince) continue;
         var options = supply.Segments{ .paths = world.data.paths, .caches = world.caches, .origin = w.pos, .reach = a.reach };
         var result: ?Lane = null;
@@ -96,7 +96,7 @@ pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !
     var remaining: u32 = 0;
     var period = a.period;
     if (q.prince) {
-        if (@as(f32, @floatFromInt(total)) >= @as(f32, @floatFromInt(g.capacity)) * 0.7) payload = a.alternate;
+        if (@as(f32, @floatFromInt(total)) >= @as(f32, @floatFromInt(g.capacity)) * 0.7) payload = a.value(.alternate);
     } else {
         const capacity = @min(total, q.limit);
         count = @min(capacity, q.maximum);
@@ -160,7 +160,7 @@ pub fn bind(world: *World, count: usize, old: ?*const World) !void {
     for (world.data.weapons[0..world.data.firing]) |w| {
         if (w.grave == model.none) continue;
         const a = world.attack(w.attack);
-        const q = a.undead orelse continue;
+        const q = a.get(.undead) orelse continue;
         if (q.prince) continue;
         if (w.grave != initialized) return error.InvalidGrave;
         const g = &graves[initialized];
@@ -189,7 +189,7 @@ pub fn bind(world: *World, count: usize, old: ?*const World) !void {
     if (initialized != count) return error.MissingLauncher;
     for (world.data.weapons[0..world.data.firing]) |w| {
         if (w.grave == model.none) continue;
-        if (world.attack(w.attack).undead) |q| if (q.prince) {
+        if (world.attack(w.attack).get(.undead)) |q| if (q.prince) {
             graves[w.grave].prince = true;
         };
     }

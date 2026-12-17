@@ -34,12 +34,12 @@ pub fn adjust(self: *State, world: *const World, w: model.Weapon, a: *const mode
         seconds /= 1 + s.rule.increase * @as(f32, @floatFromInt(s.count));
         changed = true;
     };
-    if (world.magus) |*s| if (s.owner == w.owner and a.magus != .phoenix) {
+    if (world.magus) |*s| if (s.owner == w.owner and a.value(.magus) != .phoenix) {
         seconds *= s.rate();
         changed = true;
     };
-    if (self.focused and a.focus_rate != 1) {
-        seconds *= a.focus_rate;
+    if (self.focused and a.value(.focus_rate) != 1) {
+        seconds *= a.value(.focus_rate);
         changed = true;
     }
     if (w.momentum != model.none) {
@@ -49,7 +49,7 @@ pub fn adjust(self: *State, world: *const World, w: model.Weapon, a: *const mode
             changed = true;
         }
     }
-    const rules = a.rules orelse return if (changed) .fromSeconds(seconds) else .{ .period = a.period, .missed = a.missed_rate };
+    const rules = a.get(.rules) orelse return if (changed) .fromSeconds(seconds) else .{ .period = a.period, .missed = a.missed_rate };
     if (rules.life_rate) |life| {
         const lost = std.math.clamp(self.loss_origin - @as(f32, @floatCast(world.lives)), 0, life[1]);
         seconds /= (1 + lost * life[0]) + life[2];
@@ -113,7 +113,7 @@ pub fn adjust(self: *State, world: *const World, w: model.Weapon, a: *const mode
 }
 
 pub fn select(self: *State, world: *World, payload: u32) u32 {
-    const rules = world.attack(payload).rules orelse return payload;
+    const rules = world.attack(payload).get(.rules) orelse return payload;
     const critical = rules.critical orelse return payload;
     self.attempts += 1;
     if (self.attempts > self.next_critical) {

@@ -24,17 +24,17 @@ const host = Bloon{ .id = 1, .path = 0, .layer = 0, .hp = 1, .pos = .{}, .distan
 test "secondary fan turns from the parent before applying the ordinary arc" {
     const arcAngle = @import("../combat/emission.zig").arcAngle;
     var child = attack;
-    child.projectile_fan = .{ -50, 25 };
+    child.behaviors = &.{.{ .projectile_fan = .{ -50, 25 } }};
     try equal(@as(f32, -20), arcAngle(&child, 30, 0));
     try equal(@as(f32, 80), arcAngle(&child, 30, 4));
     try equal(@as(f32, -28.609703063964844), arcAngle(&child, -28.609705, 2));
-    child.projectile_fan = .{ -67.5, 45 };
+    child.behaviors = &.{.{ .projectile_fan = .{ -67.5, 45 } }};
     child.offset = 22.5;
     child.arc_step = 15;
     for ([_]f32{ -60, 0, 60, 120 }, 0..) |expected, i| {
         try equal(expected, arcAngle(&child, 30, @intCast(i)));
     }
-    child.projectile_fan = null;
+    child.behaviors = &.{};
     try equal(@as(f32, 52.5), arcAngle(&child, 30, 3));
 }
 
@@ -155,7 +155,7 @@ test "wave, Phoenix, sentry, queued shots and damage delegate take their creatio
     dart.reach = 100;
     dart.collidable = false;
     var deploy = dart;
-    deploy.sentries = &.{.{ .attack = 0, .lifespan = 10 }};
+    deploy.behaviors = &.{.{ .sentries = &.{.{ .attack = 0, .lifespan = 10 }} }};
     w.data.attacks = &.{ dart, deploy };
     const cfg = air.Config{ .circle = 20, .speed = 60, .turn = 1 };
     const wing = try cfg.setup(.First, .{}, 0, &.{}, 0);
@@ -226,7 +226,7 @@ test "a line samples each diameter once and ages without another collision pass"
     target.radius = 5;
     var w = try setup(arena.allocator(), &.{target}, &.{});
     var a = attack;
-    a.line = .{ .to_target = true, .from_target = 0, .speed = 0, .through = true, .shared = false, .first = model.none, .end = model.none };
+    a.behaviors = &.{.{ .line = .{ .to_target = true, .from_target = 0, .speed = 0, .through = true, .shared = false, .first = model.none, .end = model.none } }};
     w.data.attacks = &.{a};
     var shot = projectile.Shot{
         .id = 3,
@@ -247,7 +247,7 @@ test "a line samples each diameter once and ages without another collision pass"
     w.bloons.items[0].pos = .{ .x = 10, .y = 9 };
     try w.collisions.beginFill(w.alloc, 1);
     w.collisions.add(0, w.bloons.items[0].pos, target.radius);
-    try line.emit(&beam, &w, a.line.?, &shot, .{}, .{ .x = 20 });
+    try line.emit(&beam, &w, a.get(.line).?, &shot, .{}, .{ .x = 20 });
     try equal(0, w.contacts.items.len);
     w.bloons.items[0].pos.x = 5;
     for (0..3) |_| try projectile.checkCollisions(&shot, &w);
@@ -257,7 +257,7 @@ test "a line samples each diameter once and ages without another collision pass"
     var next = shot;
     next.ttl = 3;
     next.elapsed = 0;
-    try line.emit(&beam, &w, a.line.?, &next, .{}, .{ .x = 20 });
+    try line.emit(&beam, &w, a.get(.line).?, &next, .{}, .{ .x = 20 });
     try equal(1, w.contacts.items.len);
     try equal(0, w.bloons.items[0].hp);
 }
@@ -316,8 +316,7 @@ test "the extra shot shares the alternate projectile and leaves the next trigger
     defer arena.deinit();
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var primary = attack;
-    primary.alternate = 1;
-    primary.swap_every = 2;
+    primary.behaviors = &.{ .{ .alternate = 1 }, .{ .swap_every = 2 } };
     w.data.attacks = &.{ primary, attack };
     const cycle = &w.cycles[0];
     cycle.volley = 1;
@@ -339,7 +338,7 @@ test "falling projectiles expire before writing the contact height" {
     defer arena.deinit();
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
-    a.fall = .{ .duration = 2, .offset = 2, .expire = true };
+    a.behaviors = &.{.{ .fall = .{ .duration = 2, .offset = 2, .expire = true } }};
     var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
@@ -359,7 +358,7 @@ test "falling projectiles expire before writing the contact height" {
     flight.advance(&shot.motion, &shot, &w, &a);
     try equal(1, shot.ttl);
     try equal(airborne, shot.height);
-    a.fall.?.expire = false;
+    a.behaviors = &.{.{ .fall = .{ .duration = 2, .offset = 2, .expire = false } }};
     flight.advance(&shot.motion, &shot, &w, &a);
     try equal(2, shot.height);
 }
@@ -369,7 +368,7 @@ test "time scaled damage counts the emission frame and caps the multiplier" {
     defer arena.deinit();
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
-    a.damage_growth = .{ 1, 3, 0.75 };
+    a.behaviors = &.{.{ .damage_growth = .{ 1, 3, 0.75 } }};
     try equal(21, eval.damageAt(&a, &host, &w, 16, 26, null, false));
     try equal(22, eval.damageAt(&a, &host, &w, 16, 27, null, false));
     try equal(48, eval.damageAt(&a, &host, &w, 16, 200, null, false));
@@ -380,7 +379,7 @@ test "border rebound retains the crossing position until the next step" {
     defer arena.deinit();
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
-    a.border = false;
+    a.behaviors = &.{.{ .border = false }};
     var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
@@ -399,7 +398,7 @@ test "border rebound retains the crossing position until the next step" {
     try equal(-1, shot.dir.x);
     flight.advance(&shot.motion, &shot, &w, &a);
     try equal(149, shot.pos.x);
-    a.screen_edge = true;
+    a.behaviors = &.{ .{ .border = false }, .{ .screen_edge = true } };
     shot.dir.x = 1;
     flight.advance(&shot.motion, &shot, &w, &a);
     try equal(1, shot.ttl);
@@ -414,7 +413,7 @@ test "frozen remains require a layer transition and exclude the emitting victim"
     defer arena.deinit();
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
-    a.sky = &.{.{ .remains = .{ .tags = 0, .states = &.{}, .popped = false, .patch = 1 } }};
+    a.behaviors = &.{.{ .sky = &.{.{ .remains = .{ .tags = 0, .states = &.{}, .popped = false, .patch = 1 } }} }};
     w.data.attacks = &.{ a, attack };
     w.bloons.items[0].hp = 2;
     w.bloons.items[0].pos = .{ .x = 9 };
@@ -535,7 +534,7 @@ test "acid pool targeting fixes the ground point at the start of the windup" {
     var acid = attack;
     acid.reach = 50;
     acid.animation = 5;
-    acid.supply = .{ .select = false, .point_only = false, .closest = false, .active = false, .fallback = true, .offset = 0 };
+    acid.behaviors = &.{.{ .supply = .{ .select = false, .point_only = false, .closest = false, .active = false, .fallback = true, .offset = 0 } }};
     w.data.attacks = &.{acid};
     w.bloons.items[0].pos = .{ .x = 20 };
     w.bloons.items[0].altitude = 27;
@@ -580,7 +579,7 @@ test "ring damage uses height and still spends pierce on an excluded contact" {
     defer arena.deinit();
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var ring = attack;
-    ring.inner_ring = 0.5;
+    ring.behaviors = &.{.{ .inner_ring = 0.5 }};
     w.data.attacks = &.{ring};
     var shot = projectile.Shot{
         .id = 1,
@@ -793,7 +792,7 @@ test "a damage stack changes an active reload after this tick's weapon decision"
     var a = attack;
     a.reach = 80;
     a.rate = 0.5;
-    a.rules = .{ .life_rate = .{ 1, 1, 0 } };
+    a.behaviors = &.{.{ .rules = .{ .life_rate = .{ 1, 1, 0 } } }};
     w.data.attacks = &.{a};
     var weapon = w.data.weapons[0];
     weapon.controller = true;
@@ -840,7 +839,7 @@ test "weapon windup remembers active time and random rate shifts one reload with
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var delayed = attack;
     delayed.animation = 6;
-    delayed.random_rate = 19;
+    delayed.behaviors = &.{.{ .random_rate = 19 }};
     w.data.attacks = &.{delayed};
     w.tick = 11516;
     w.clock = 8722;
@@ -900,8 +899,10 @@ test "angle filter lifetime does not refresh a secondary dart's pierce" {
     };
     for (cases) |case| {
         var dart = attack;
-        try travel.apply(a, try Node.parse(a, case.json), &dart);
-        try equal(case.view, dart.view_refresh);
+        var slots = model.AttackBehavior.Builder{};
+        try travel.apply(a, try Node.parse(a, case.json), &dart, &slots);
+        dart.behaviors = try model.AttackBehavior.build(&slots, a);
+        try equal(case.view, dart.value(.view_refresh));
         try equal(case.pierce, dart.refresh);
     }
 }
@@ -958,7 +959,7 @@ test "Instant wrappers preserve circle offsets and sample fixed targets once" {
     const a = &attacks[0];
     a.at_target = true;
     a.collidable = false;
-    a.instant_position = .{ .fixed = false, .expire = false, .ignore_z = false };
+    a.behaviors = &.{.{ .instant_position = .{ .fixed = false, .expire = false, .ignore_z = false } }};
     var missile = projectile.Shot{
         .id = 3,
         .weapon = 0,
@@ -981,7 +982,7 @@ test "Instant wrappers preserve circle offsets and sample fixed targets once" {
     w.bloons.items[0].pos.x = 11;
     try projectile.travel(&missile, &w);
     try equal(14, missile.pos.x);
-    a.instant_position = .{ .fixed = true, .expire = true, .ignore_z = true };
+    a.behaviors = &.{.{ .instant_position = .{ .fixed = true, .expire = true, .ignore_z = true } }};
     try projectile.travel(&fixed, &w);
     try equal(14, fixed.pos.x);
     try equal(7, fixed.height);
@@ -989,10 +990,10 @@ test "Instant wrappers preserve circle offsets and sample fixed targets once" {
     try projectile.travel(&fixed, &w);
     try equal(14, fixed.pos.x);
     w.bloons.items[0].hp = 0;
-    a.instant_position = .{ .fixed = false, .expire = false, .ignore_z = false };
+    a.behaviors = &.{.{ .instant_position = .{ .fixed = false, .expire = false, .ignore_z = false } }};
     try projectile.travel(&missile, &w);
     try equal(14, missile.pos.x);
-    a.instant_position.?.expire = true;
+    a.behaviors = &.{.{ .instant_position = .{ .fixed = false, .expire = true, .ignore_z = false } }};
     try projectile.travel(&missile, &w);
     try equal(0, missile.ttl);
 }
@@ -1005,7 +1006,7 @@ test "delayed Instant retargets after movement and keeps a vanished endpoint" {
     a.instant = true;
     a.at_target = true;
     a.only_target = true;
-    a.bounce = .{ .distance = 40, .minimum = 0, .limit = 4, .delay = 6, .expire = true };
+    a.behaviors = &.{.{ .bounce = .{ .distance = 40, .minimum = 0, .limit = 4, .delay = 6, .expire = true } }};
     w.data.attacks = &.{a};
     w.bloons.items[0].pos = .{ .x = 20 };
     try w.brackets.append(w.alloc, .{ .path = 0, .distance = 20 });

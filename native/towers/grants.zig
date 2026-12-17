@@ -9,7 +9,8 @@ const Tower = match.Tower;
 const powers = @import("../powers/powers.zig");
 const Effect = powers.Effect;
 const variants = @import("variants.zig");
-const within = @import("support.zig").within;
+const support = @import("support.zig");
+const within = support.within;
 const Tag = std.meta.Tag(Effect);
 
 // The primary buff and the Paragon area have distinct durations.
@@ -22,7 +23,7 @@ pub const Zone = struct {
 };
 fn area(m: *const Match, t: *const Tower) ?powers.Overclock {
     const z = m.abilities.overclock orelse return null;
-    if (t.paragon != null or z.target == t.id or find(m, t.id, .overclock) != null) return null;
+    if (!support.permits(m, t, .ordinary) or t.paragon != null or z.target == t.id or find(m, t.id, .overclock) != null) return null;
     const center = m.tower(z.target) orelse return null;
     return if (within(t.pos, center.pos, z.spec.radius)) z.spec else null;
 }
@@ -43,7 +44,12 @@ pub const Grant = struct {
     // Persistent support zones retain a single source. Recheck occupants
     // after placement or relocation, with unique mutation IDs applied once.
     pub fn applies(g: Grant, m: *const Match, t: *const Tower) bool {
-        if (m.profile(t).ignore_mutators) return false;
+        const mutation = switch (g.effect.*) {
+            .zone => |q| support.Mutation.classify(q.name),
+            .arms => |q| support.Mutation.classify(q.name),
+            else => .ordinary,
+        };
+        if (!support.permits(m, t, mutation)) return false;
         if (g.kind() != .zone or !g.effect.zone.follow) return g.target == t.id;
         if (!g.covers(m, t)) return false;
         for (m.abilities.grants.items) |other| {
@@ -80,7 +86,9 @@ pub fn put(m: *Match, target: i64, effect: *const Effect, duration: u32) !void {
             .club => |q| if (g.effect.club.damage > q.damage) return,
             .ultra => |q| next.count = @min(q.limit, g.count +| 1),
             .zone => |q| if (!matches(q.name, g.effect.zone.name)) continue,
-            .arms => |q| if (!matches(q.name, "HomelandDefense") and !matches(q.name, g.effect.arms.name)) continue,
+            // MutateTower (114d5f0) removes CTA before applying Homeland.
+            // The reverse transition is forbidden while Homeland is active.
+            .arms => |q| if (!matches(q.name, "HomelandDefense") and matches(g.effect.arms.name, "HomelandDefense") and g.until > m.clock) return,
             else => {},
         }
         g.* = next;
@@ -145,9 +153,17 @@ pub fn apply(m: *Match, source: *const Tower, target: ?*const Tower, e: *const E
             };
             if (q.duration > 0) try put(m, t.id, e, q.duration);
         },
-        .arms => |q| for (m.towers.items) |*t| {
-            if (q.local and !within(t.pos, source.pos, source.range)) continue;
-            try put(m, t.id, e, q.duration);
+        .arms => |q| {
+            for (m.towers.items) |*t| {
+                if (t.id == source.id or (q.local and !within(t.pos, source.pos, source.range))) continue;
+                try put(m, t.id, e, q.duration);
+            }
+            // Activate / FakeActivate (114cca0, 114d4c0) resets every CTA
+            // lifespan, even when there were no recipients in range.
+            for (m.abilities.slots.items) |*slot| {
+                const arms = slot.effect(.arms) orelse continue;
+                if (!matches(arms.arms.name, "HomelandDefense")) slot.timer.until = m.clock +| q.duration;
+            }
         },
         .resist => |q| for (m.towers.items) |*t| {
             if (within(t.pos, source.pos, source.range)) try put(m, t.id, e, q.duration);
@@ -194,6 +210,7 @@ fn village(m: *const Match, t: *const Tower) bool {
 }
 
 pub fn morph(m: *const Match, t: *const Tower) ?*const powers.Morph {
+    if (!support.permits(m, t, .ordinary)) return null;
     const g = find(m, t.id, .morph) orelse return null;
     return &g.effect.morph;
 }

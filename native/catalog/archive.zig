@@ -9,6 +9,10 @@ const track = @import("../core/track.zig");
 const Allocator = std.mem.Allocator;
 const model = @import("model.zig");
 const Active = status.Active;
+const Buff = @import("types/support.zig").Buff;
+// Original PCAT 117 buffs begin with a group in 0..63. An impossible
+// group marks records carrying the additional native mutator fields.
+const extended_buff: u8 = 0xff;
 const magic = "PCAT\x75\x00\x00\x00";
 const limit = 512 * 1024 * 1024;
 const heap = std.heap.page_allocator;
@@ -317,6 +321,7 @@ fn fieldVersion(comptime T: type, comptime name: []const u8) u32 {
     if (T == flight.Motion and std.mem.eql(u8, name, "pierce_grant")) return 114;
     if (T == @FieldType(@import("types/sky.zig").Rule, "chill") and std.mem.eql(u8, name, "slows")) return 115;
     if (T == LegacyAttack and std.mem.eql(u8, name, "instant_position")) return 116;
+    if (T == Buff and (std.mem.eql(u8, name, "priority") or std.mem.eql(u8, name, "unique") or std.mem.eql(u8, name, "mutation"))) return 117;
     return 96;
 }
 
@@ -332,6 +337,7 @@ const Writer = struct {
     }
     noinline fn put(w: *Writer, value: anytype) anyerror!void {
         const T = @TypeOf(value);
+        if (T == Buff) try w.put(extended_buff);
         switch (@typeInfo(T)) {
             .void => {},
             .@"union" => switch (value) {
@@ -383,8 +389,8 @@ const Reader = struct {
         try r.reserve(T, n);
         return r.allocator.alloc(T, n);
     }
-    noinline fn record(r: *Reader, dest: [*]u8, fields: []const WireField) anyerror!void {
-        for (fields) |f| try f.decode(r, dest + f.offset, if (r.version < f.since) f.default else null);
+    noinline fn record(r: *Reader, dest: [*]u8, fields: []const WireField, version: u32) anyerror!void {
+        for (fields) |f| try f.decode(r, dest + f.offset, if (version < f.since) f.default else null);
     }
     noinline fn read(r: *Reader, comptime T: type) anyerror!T {
         @setEvalBranchQuota(10000);
@@ -415,7 +421,12 @@ const Reader = struct {
             .optional => |o| return if (try r.read(bool)) try r.read(o.child) else null,
             .@"struct" => |s| if (s.layout == .@"packed") {
                 inline for (s.field_names, s.field_types) |name, Field| @field(result, name) = try r.read(Field);
-            } else try r.record(std.mem.asBytes(&result), comptime wireFields(T)),
+            } else if (T == Buff) {
+                const extended = r.version >= 117 and r.bytes.len != 0 and r.bytes[0] == extended_buff;
+                if (extended) _ = try r.take(1);
+                try r.record(std.mem.asBytes(&result), comptime wireFields(T), if (extended) r.version else 116);
+                if (!extended) result.unique = result.stacks == 1;
+            } else try r.record(std.mem.asBytes(&result), comptime wireFields(T), r.version),
             .array => |p| for (&result) |*elem| {
                 elem.* = try r.read(p.child);
             },
@@ -594,4 +605,28 @@ test "PCAT 117 preserves unordered tags and indexes all three mask words" {
         try std.testing.expect(!loaded.has(.carrier));
         try std.testing.expectEqual(std.meta.activeTag(items[0]), std.meta.activeTag(loaded.behaviors[0]));
     }
+}
+
+test "support records preserve priority and uniqueness and accept pre-extension PCAT 96 through 117" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var writer = Writer{};
+    defer writer.bytes.deinit(heap);
+    const buff = Buff{ .group = 3, .kind = .rate, .value = 0.85, .own = false, .everywhere = true, .priority = -7, .unique = false, .stacks = 1, .mutation = .debuff };
+    // Write the original declaration order, without the extension marker.
+    for (comptime wireFields(Buff)) |field| {
+        if (field.since == 96) try field.encode(&writer, @as([*]const u8, std.mem.asBytes(&buff)) + field.offset);
+    }
+    for (96..118) |version| {
+        var reader = Reader{ .allocator = arena.allocator(), .bytes = writer.bytes.items, .version = @intCast(version) };
+        const old = try reader.read(Buff);
+        try std.testing.expectEqual(0, reader.bytes.len);
+        try std.testing.expect(old.unique and old.priority == 0 and old.mutation == .ordinary);
+        try std.testing.expectEqual(buff.value, old.value);
+    }
+    writer.bytes.clearRetainingCapacity();
+    try writer.put(buff);
+    var reader = Reader{ .allocator = arena.allocator(), .bytes = writer.bytes.items, .version = 117 };
+    try std.testing.expectEqualDeep(buff, try reader.read(Buff));
+    try std.testing.expectEqual(0, reader.bytes.len);
 }

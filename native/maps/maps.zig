@@ -72,6 +72,7 @@ pub const State = struct {
     next_time: u32 = std.math.maxInt(u32),
     multiplier: f32 = 1,
     altered: bool = false,
+    dark_adora: ?i64 = null,
     areas: []track.Area = &.{},
     walls: []track.Wall = &.{},
     circles: [][4]f32 = &.{},
@@ -216,6 +217,7 @@ fn available(m: *const Match, i: usize) bool {
 pub fn blocked(m: *const Match, t: *const sim.Tower) bool {
     if (t.suspended_by != null) return true;
     const q = m.data().maps.freeze orelse return false;
+    if (!@import("../towers/support.zig").permits(m, t, .debuff)) return false;
     const age = m.number -| t.placed_round;
     if (age < q.period or age % q.period >= q.duration) return false;
     for (q.ignore) |id| if (std.mem.eql(u8, id, m.data().shop[t.shop].name)) return false;
@@ -331,6 +333,22 @@ pub fn complete(m: *Match, index: usize) void {
     m.refresh();
 }
 
+// Map.SellRegenRemovable (129dfb0) charges even for input ID -1.
+// Hide the click area before RepeatableTrigger, then retire the button.
+pub fn sellRegen(m: *Match, index: usize) bool {
+    const o = m.data().maps.obstacles[index];
+    if (!m.maps.sales[index].active) return false;
+    const cash = o.cost(m.maps.multiplier, m.number);
+    if (m.cash < cash) return false;
+    m.cash -= cash;
+    m.dirty = true;
+    change(m, o.regions[0], .hidden, false);
+    events_api.notify(m, .{ .kind = .sold, .id = o.id, .number = m.number });
+    if (o.regen.?.deactivate) m.maps.sales[index].active = false;
+    m.refresh();
+    return true;
+}
+
 // Map.SellRemoveable (129e130) charges at the beginning of a round-based
 // removal. The associated polygons persist through its last active round.
 pub fn apply(m: *Match, op: sim.Op, id: i64) !void {
@@ -338,19 +356,16 @@ pub fn apply(m: *Match, op: sim.Op, id: i64) !void {
     if (op == .remove) for (m.data().maps.obstacles, 0..) |o, i| {
         if (o.id != id) continue;
         if (!available(m, i)) return error.UnavailableObstacle;
+        if (o.regen != null) {
+            if (!sellRegen(m, i)) return error.InsufficientCash;
+            return;
+        }
         const cash = o.cost(m.maps.multiplier, m.number);
         if (m.cash < cash) return error.InsufficientCash;
         m.cash -= cash;
         m.maps.multiplier += o.increment;
         m.dirty = true;
-        if (o.regen) |r| {
-            // Map.SellRegenRemovable (129dfb0) disables the click area
-            // before notifying RepeatableTrigger, then retires the button.
-            change(m, o.regions[0], .hidden, false);
-            events_api.notify(m, .{ .kind = .sold, .id = o.id, .number = m.number });
-            if (r.deactivate) m.maps.sales[i].active = false;
-            m.refresh();
-        } else if (o.rounds > 0) {
+        if (o.rounds > 0) {
             m.maps.sales[i].remaining = o.rounds;
         } else complete(m, i);
         return;

@@ -26,6 +26,11 @@ const Scenario = struct {
         const o = preset.Options{ .difficulty = s.difficulty, .mode = s.mode, .hero = s.hero, .start_round = s.first, .end_round = s.last, .map = "Cubism", .seed = 42 };
         var source = try preset.Setup.load(a, &g.models, &g.catalog, &g.scene, o);
         try @import("assets/compiler.zig").populate(a, &g.models, &source);
+        var children = @import("ingest/units.zig").ChildAudit{};
+        try children.inspect(a, source.models);
+        for (children.gaps.keys(), children.gaps.values()) |name, count| {
+            try line(w, .{ .scenario = s, .childBehavior = name, .count = count });
+        }
         const models = try ingest.compile(a, source.snapshot, source.models);
         const bytes = try ingest.encode(a, &models);
         defer std.heap.page_allocator.free(bytes);
@@ -36,8 +41,8 @@ const Scenario = struct {
         for (c.data.profiles) |p| if (p.remaining.len != 0) {
             unresolved += 1;
         };
-        try line(w, .{ .scenario = s, .families = c.data.shop.len, .profiles = c.data.profiles.len, .gaps = unresolved, .start = c.data.start, .end = c.data.end, .cash = c.data.setup.cash, .lives = c.data.setup.lives, .result = report });
-        if (unresolved != 0) return error.IncompleteProfiles;
+        try line(w, .{ .scenario = s, .families = c.data.shop.len, .profiles = c.data.profiles.len, .gaps = unresolved, .childAttacks = children.inspected, .childGaps = children.gaps.count(), .start = c.data.start, .end = c.data.end, .cash = c.data.setup.cash, .lives = c.data.setup.lives, .result = report });
+        if (unresolved != 0 or children.gaps.count() != 0) return error.IncompleteProfiles;
     }
 };
 

@@ -10,6 +10,56 @@ const air = @import("../towers/air/air.zig");
 const child = @import("../towers/subtower.zig");
 const Target = @import("../catalog/model.zig").Target;
 
+// Child attacks are flattened into weapon indices during ingestion. Inspect
+// the export first, while the owning unit and remaining model names exist.
+pub const ChildAudit = struct {
+    inspected: usize = 0,
+    gaps: std.StringArrayHashMapUnmanaged(usize) = .empty,
+
+    pub fn inspect(self: *ChildAudit, a: std.mem.Allocator, node: Node) !void {
+        switch (node.v) {
+            .array => for (try node.list()) |child_node| try self.inspect(a, child_node),
+            .object => {
+                const attack = node.get("attack");
+                if (attack.v == .object) {
+                    self.inspected += 1;
+                    for (try attack.items("remainingBehaviors")) |entry| {
+                        const name = try entry.string();
+                        if (known(name)) continue;
+                        const result = try self.gaps.getOrPut(a, name);
+                        if (!result.found_existing) result.value_ptr.* = 0;
+                        result.value_ptr.* += 1;
+                    }
+                }
+                for (try node.keys()) |key| try self.inspect(a, node.get(key));
+            },
+            else => {},
+        }
+    }
+
+    fn known(name: Text) bool {
+        // These are presentation or already represented by the child unit,
+        // spawner, motion, credit and expiry rules outside its weapon list.
+        for ([_]Text{
+            "Assets_Scripts_Models_Towers_Behaviors_CreateEffectOnExpireModel",
+            "CircleFootprintModel",
+            "CreditPopsToParentTowerModel",
+            "SavedSubTowerModel",
+            "IgnoreTowersBlockerModel",
+            "TowerExpireModel",
+            "TowerExpireOnParentDestroyedModel",
+            "TowerExpireOnParentUpgradedModel",
+            "PathMovementFromScreenCenterModel",
+            "OrbitingTowerModel",
+            "DroneIdleModel", // assets/drones and air/drones
+            "UseParentVisibilityModel", // BottleHotSauce in sim/binding
+            "CreateProjectileOnTowerDestroyModel",
+            "LinkProjectileRadiusToTowerRangeModel",
+        }) |key| if (json.eq(name, key)) return true;
+        return false;
+    }
+};
+
 pub fn aircraft(b: *Builder, r: Node) !?air.Config {
     if (!r.exists()) return null;
     var cfg = air.Config{ .speed = try r.read(f32, "speed"), .turn = try r.read(f32, "turn") };

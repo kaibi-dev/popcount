@@ -163,6 +163,9 @@ pub const AttackBehavior = union(enum) {
     scrap_collection: struct { spread: ?f32, layers: []const u32 },
     carrier: *const deployments.Carrier,
     display_on_emit: bool,
+    expire_on_boss_spawn: bool,
+    cant_be_reflected: bool,
+    power_projectile: bool,
 
     pub const Tag = std.meta.Tag(AttackBehavior);
 
@@ -182,7 +185,7 @@ pub const AttackBehavior = union(enum) {
     /// with an identity value the builder omits only that value.
     pub fn default(comptime tag: Tag) ?Payload(tag) {
         return switch (tag) {
-            .chip_map, .rail_bound, .clear_on_exit, .keep_empty, .shark_launcher, .over_track, .cold, .spread_markers, .random_rotation, .first_strike, .screen_edge, .tornado, .primordial_active, .zero_rotation, .closest_marker, .seeking_mine, .share_sight, .use_main_rotation, .rotate_during_throw, .display_on_emit => false,
+            .chip_map, .rail_bound, .clear_on_exit, .keep_empty, .shark_launcher, .over_track, .cold, .spread_markers, .random_rotation, .first_strike, .screen_edge, .tornado, .primordial_active, .zero_rotation, .closest_marker, .seeking_mine, .share_sight, .use_main_rotation, .rotate_during_throw, .display_on_emit, .expire_on_boss_spawn, .cant_be_reflected, .power_projectile => false,
             .knockback_bonus, .pause_others, .turn, .detonate, .enables, .requires, .view, .view_offset, .view_refresh, .force_carry, .hold, .trojan, .random_rate, .swap_every, .random_angle, .rotation_cone, .mana_change, .inner_ring, .per_shield, .spin, .knock_speed, .knock_exclude, .multi_instant, .mine_delay, .pool_every, .aim_height => 0,
             .freeze_scale, .focus_rate => 1,
             .other, .alternate, .paired, .morph => std.math.maxInt(u32),

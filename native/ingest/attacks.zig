@@ -416,7 +416,11 @@ fn base(a: Allocator, r: Node, role: Role, slots: *model.AttackBehavior.Builder)
         .rotates = try r.value(bool, "rotates", try r.value(f32, "angle", 0) != 360),
         .eject = .{ try r.value(f32, "ejectX", 0), try r.value(f32, "ejectY", 0), try r.value(f32, "ejectZ", 0) },
     };
-    slots.chip_map = try r.get("behaviors").hasString("ChipMapBasedObjectModel");
+    const behaviors = r.get("behaviors");
+    slots.chip_map = try behaviors.hasString("ChipMapBasedObjectModel");
+    slots.expire_on_boss_spawn = try behaviors.hasString("ExpireProjectileOnBossSpawnedModel");
+    slots.cant_be_reflected = try behaviors.hasString("CantBeReflectedModel");
+    slots.power_projectile = try behaviors.hasString("PowerProjectileModel");
     slots.focus_rate = try r.value(f32, "focusRate", 1);
     slots.first_strike = try r.flag("firstStrike");
     slots.mana = try r.read(?u32, "manaOnEmit");

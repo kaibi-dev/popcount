@@ -95,8 +95,13 @@ pub fn projectiles(w: *World, before: bool) void {
         for (w.shots.items) |*shot| {
             const delta = b.pos.sub(shot.pos);
             const d = delta.len2();
-            if (s.pulse and d <= q.radius * q.radius and !(q.ignore_powers and w.data.weapons[shot.weapon].category == 64)) continue;
-            if (before and s.reflect >= w.clock and d <= q.outer * q.outer) {
+            const a = w.attack(shot.attack);
+            // DestroyProjectilesInRadius (130e260) is independent of the
+            // shield. CanBeReflected (fb48b0) gates both shield radii.
+            if (s.pulse and d <= q.radius * q.radius and !(q.ignore_powers and a.value(.power_projectile))) continue;
+            if (before and s.reflect >= w.clock and a.collidable and !a.value(.cant_be_reflected) and
+                !a.value(.power_projectile) and d <= q.outer * q.outer)
+            {
                 if (d < q.inner * q.inner) continue;
                 reflect(w, shot, delta, q.damping);
             }

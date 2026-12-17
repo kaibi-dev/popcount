@@ -13,6 +13,11 @@ const grants = @import("grants.zig");
 const max_groups = specs.max_groups;
 
 pub const Buff = specs.Buff;
+pub const Mutation = specs.Mutation;
+
+pub fn permits(m: *const Match, t: *const Tower, mutation: Mutation) bool {
+    return !m.profile(t).ignore_mutators or mutation.permits(m.data().shop[t.shop].name);
+}
 
 fn applies(b: *const Buff, source: *const Tower, t: *const Tower, category: u32) bool {
     if (b.paragon != (t.paragon != null)) return false;
@@ -140,14 +145,37 @@ pub fn processZones(m: *Match) void {
 
 const Selection = struct {
     count: usize = 0,
-    items: [max_groups]*const Buff = undefined,
+    items: [@typeInfo(@FieldType(variants.Effects, "items")).array.len]*const Buff = undefined,
+    failure: ?error{ OutOfMemory, TooManyMutators } = null,
+
+    // Mutable.SortMutators (1277880) sorts descending. SortedListLite
+    // (25c0700, 25c0af0) inserts at the first equal midpoint it visits.
+    fn insertion(items: []const *const Buff, priority: i32) usize {
+        var low: usize = 0;
+        var high = items.len;
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            const p = items[mid].priority;
+            if (p == priority) return mid;
+            if (p < priority) {
+                high = mid;
+            } else {
+                if (low == mid) return high;
+                low = mid;
+            }
+        }
+        return low;
+    }
 
     fn choose(m: *const Match, t: *const Tower) Selection {
         var result: Selection = .{};
-        if (!m.has_buffs or m.profile(t).ignore_mutators) return result;
+        if (!m.has_buffs) return result;
         const category = m.profile(t).support.category;
-        var slots: [max_groups]u8 = @splat(0);
-        var counts: [max_groups]u32 = @splat(0);
+        var buffer: [2048]u8 align(@alignOf(*const Buff)) = undefined;
+        var scratch = std.heap.BufferFirstAllocator.init(&buffer, std.heap.page_allocator);
+        const a = scratch.allocator();
+        var providers: std.ArrayList(*const Buff) = .empty;
+        defer providers.deinit(a);
         for (m.towers.items) |*source| {
             if (source.totem_rounds == 0) continue;
             for (m.profile(source).support.buffs) |*b| {
@@ -158,25 +186,33 @@ const Selection = struct {
                     if (t.awaiting_zones or source.pending_zones & (@as(u64, 1) << @intCast(b.group)) != 0) continue;
                 }
                 if (!applies(b, source, t, category)) continue;
-                const slot = slots[b.group];
-                if (slot == 0 or counts[b.group] < b.stacks) {
-                    if (result.count == max_groups) continue;
-                    counts[b.group] += 1;
-                    result.items[result.count] = b;
-                    result.count += 1;
-                    slots[b.group] = @intCast(result.count);
-                } else {
-                    const old = result.items[slot - 1];
-                    if (if (b.kind == .rate) b.value < old.value else b.value > old.value) result.items[slot - 1] = b;
-                }
+                if (!permits(m, t, b.mutation)) continue;
+                providers.insert(a, insertion(providers.items, b.priority), b) catch |err| {
+                    result.failure = err;
+                    return result;
+                };
             }
+        }
+        // ApplyMutation (12758b0) counts all earlier entries with this ID,
+        // even skipped ones. Nonunique rate mutators have no limiter.
+        var counts: [max_groups]usize = @splat(0);
+        for (providers.items) |b| {
+            counts[b.group] += 1;
+            const limit = if (b.unique) 1 else b.stacks;
+            if (limit != 0 and counts[b.group] > limit) continue;
+            if (result.count == result.items.len) {
+                result.failure = error.TooManyMutators;
+                break;
+            }
+            result.items[result.count] = b;
+            result.count += 1;
         }
         return result;
     }
 };
 
 fn baseRange(m: *const Match, t: *const Tower, raw: f32, effects: ?*variants.Effects) !f32 {
-    if (m.profile(t).ignore_mutators) return raw;
+    if (!permits(m, t, .ordinary)) return grants.range(m, t, raw);
     const cfg = &m.profile(t).support;
     const water = if (t.terrain.water or cfg.amphibious) cfg.water else 1;
     if (effects) |e| if (water != 1) {
@@ -363,7 +399,13 @@ pub fn paragonSupport(t: *const Tower, hero: bool, active: bool, out: *variants.
 
 pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
     var out: variants.Effects = .{};
-    if (m.profile(t).ignore_mutators) return out;
+    const chosen = Selection.choose(m, t);
+    if (chosen.failure) |err| return err;
+    if (!permits(m, t, .ordinary)) {
+        for (chosen.items[0..chosen.count]) |b| try out.append(.{ .kind = b.kind, .value = b.value, .additive = b.additive, .modifier = if (b.modifier) |*modifier| modifier else null });
+        try grants.effects(m, t, &out);
+        return out;
+    }
     try m.powers.effects(t, &out);
     try m.team.effects(m, t, &out);
     if (t.paragon) |p| {
@@ -376,8 +418,7 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
             try out.append(.{ .kind = .roundRate, .value = 1 + q.increase * @as(f32, @floatFromInt(p.rounds)), .additive = q.minimum });
         };
         if (t.magazine) |mag| try out.append(.{ .kind = .ammo, .value = 0, .additive = 1, .ammo = mag.spec });
-        const picked = Selection.choose(m, t);
-        for (picked.items[0..picked.count]) |buff| try out.add(buff.kind, buff.value);
+        for (chosen.items[0..chosen.count]) |buff| try out.add(buff.kind, buff.value);
         try grants.effects(m, t, &out);
         if (m.data().setup.encounters.len != 0) try t.boss.effects(&out);
         return out;
@@ -396,7 +437,6 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
     if (t.heat) |heat| try @import("abilities/heat.zig").apply(heat, &out);
     if (t.magazine) |mag| try out.append(.{ .kind = .ammo, .value = 0, .ammo = mag.spec });
     _ = try baseRange(m, t, m.profile(t).range, &out);
-    const chosen = Selection.choose(m, t);
     // OverrideCamoDetection.FirstUpdate (107f870) removes invisible filters
     // throughout the attack and projectile trees, including secondary shots.
     if (m.profile(t).support.detect_camo) try out.add(.visibility, 1);

@@ -2047,3 +2047,292 @@ test "a queued damage callback rechecks the current deadline before dealing dama
     try equal(2, b.hp);
     try equal(161, b.effects[0].due.?);
 }
+
+const graph = @import("../catalog/catalog.zig");
+const sim = @import("match.zig");
+const support = @import("../towers/support.zig");
+const grants = @import("../towers/grants.zig");
+const powers = @import("../powers/powers.zig");
+
+const test_profile = graph.Profile{
+    .name = "DartMonkey",
+    .shop = 0,
+    .upgrades = &.{},
+    .targets = &.{.First},
+    .weapons = &.{},
+    .range = 10,
+    .camo = false,
+    .provider = 0,
+    .supplies = false,
+    .through = false,
+    .height = 0,
+};
+
+fn towerCatalog(a: std.mem.Allocator, profiles: []const graph.Profile) !graph.Catalog {
+    const w = try setup(a, &.{layer}, &.{});
+    return .{ .arena = .init(a), .caches = w.caches, .data = .{
+        .schema = 1,
+        .snapshot_hash = "",
+        .models_hash = "",
+        .map = "",
+        .mode = "",
+        .player = 0,
+        .start = 1,
+        .end = 1,
+        .sell = 0,
+        .recharge = 1,
+        .max_shield = 0,
+        .no_sell = false,
+        .progressive = false,
+        .setup = w.data,
+        .lanes = &.{},
+        .split = .{ .lanes = &.{} },
+        .info = &.{},
+        .children_first = &.{},
+        .super_tag = 0,
+        .rounds = &.{},
+        .profiles = profiles,
+        .surfaces = &.{},
+        .shop = &.{.{ .name = "DartMonkey", .base = 0, .price = 0, .paid = 0, .available = true, .remaining = null, .free = 0, .shape = .{ .radius = 1 }, .sites = &.{} }},
+    } };
+}
+
+fn addTower(m: *sim.Match, profile: u32) !void {
+    const id: i64 = @intCast(m.towers.items.len + 1);
+    try m.towers.append(m.storage.allocator(), .{ .id = id, .shop = 0, .profile = profile, .pos = .{}, .terrain = .{}, .worth = 1, .range = 10 });
+    try m.abilities.bind(m, m.tower(id).?, &.{});
+}
+
+test "CTA excludes its caster, fake activates peers and yields to Homeland per recipient" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cta = powers.Effect{ .arms = .{ .duration = 10, .name = "CallToArms", .local = true, .factor = 1.5 } };
+    const homeland = powers.Effect{ .arms = .{ .duration = 20, .name = "HomelandDefense", .local = false, .factor = 2 } };
+    const spec = powers.Spec{
+        .key = "cta",
+        .name = "CTA",
+        .cooldown = 60,
+        .between = true,
+        .cost = 0,
+        .enabled = true,
+        .addedViaUpgrade = null,
+        .passive = &.{},
+        .shared = false,
+        .roundLimit = 0,
+        .gameLimit = 0,
+        .extra = 0,
+        .startReady = true,
+        .scale = 0,
+        .reset = false,
+        .restricted = false,
+        .hidden = false,
+        .sharedWith = &.{},
+        .overfill = null,
+        .effects = &.{cta},
+        .missing = &.{},
+    };
+    var upgraded = spec;
+    upgraded.effects = &.{homeland};
+    var profiles: [2]graph.Profile = @splat(test_profile);
+    profiles[0].abilities = &.{spec};
+    profiles[1].abilities = &.{upgraded};
+    var catalog = try towerCatalog(arena.allocator(), &profiles);
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try addTower(m, 0);
+    try addTower(m, 0);
+    try addTower(m, 1);
+    const slots = m.abilities.slots.items;
+    try grants.apply(m, m.tower(1).?, null, &cta);
+    try expect(grants.find(m, 1, .arms) == null);
+    try equal(10, slots[1].timer.until);
+    try expect(!slots[1].usable(m) and slots[2].usable(m));
+    try grants.apply(m, m.tower(3).?, null, &homeland);
+    try equal(20, slots[1].timer.until);
+    try equal(3, m.abilities.grants.items.len);
+    try equal(1.5, grants.find(m, 3, .arms).?.effect.arms.factor);
+    try grants.put(m, 2, &cta, 10);
+    try equal(2, grants.find(m, 2, .arms).?.effect.arms.factor);
+    m.abilities.grants.clearRetainingCapacity();
+    try expect(!slots[0].usable(m));
+    m.clock = 20;
+    try expect(slots[0].usable(m));
+}
+
+test "rate support limits each mutator ID in priority order and stacks nonunique providers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var buffs: [4]support.Buff = @splat(.{ .group = 0, .kind = .rate, .value = 0.5, .own = false, .everywhere = true });
+    buffs[1].priority = 2;
+    buffs[1].value = 0.9;
+    buffs[2].priority = 2;
+    buffs[2].value = 0.8;
+    buffs[3].group = 1;
+    buffs[3].unique = false;
+    var providers = test_profile;
+    providers.support.buffs = &buffs;
+    var catalog = try towerCatalog(arena.allocator(), &.{ test_profile, providers });
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try addTower(m, 0);
+    try addTower(m, 1);
+    try addTower(m, 1);
+    m.refresh();
+    const result = try support.effectsFor(m, m.tower(1).?);
+    try equal(3, result.count);
+    // The equal priority pair is inserted at the first equal midpoint.
+    try equal(@as(f32, 0.8), result.items[0].value);
+    try equal(0.5, result.items[1].value);
+    try equal(0.5, result.items[2].value);
+}
+
+const boss_shot = projectile.Shot{ .id = 1, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{ .x = 1 }, .ttl = 30, .pierce = 1, .height = 0, .step = 1, .radius = 1, .origin = .{} };
+
+test "boss entry destroys tagged live and queued shots without expiring ordinary shots" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var boss_layer = layer;
+    boss_layer.encounter = 0;
+    var w = try setup(arena.allocator(), &.{boss_layer}, &.{});
+    var spikes = attack;
+    spikes.setBehaviors(&.{.{ .expire_on_boss_spawn = true }});
+    w.data.attacks = &.{ spikes, attack };
+    w.data.encounters = &.{.{ .tier = 1, .elite = false, .behavior = .Bloonarius }};
+    var shot = boss_shot;
+    for (1..5) |i| {
+        shot.id = @intCast(i);
+        shot.attack = @intCast((i - 1) % 2);
+        if (i <= 2) try w.addShot(shot) else try w.queueShot(shot);
+    }
+    try @import("../boss/runtime.zig").enter(&w, &w.bloons.items[0]);
+    try equal(1, w.shots.items.len);
+    try equal(1, w.created.items.len);
+    try w.flush();
+    try w.process_list.flush(&w);
+    try equal(2, w.shots.items[0].id);
+    try equal(4, w.shots.items[1].id);
+}
+
+test "Vortex shield skips noncollidable, CantBeReflected and power shots at both radii before RNG" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var attacks: [4]model.Attack = @splat(attack);
+    attacks[0].collidable = false;
+    attacks[1].setBehaviors(&.{.{ .cant_be_reflected = true }});
+    attacks[2].setBehaviors(&.{.{ .power_projectile = true }});
+    w.data.attacks = &attacks;
+    w.data.encounters = &.{.{ .tier = 1, .elite = false, .behavior = .{ .Vortex = .{
+        .stun_radius = 0,
+        .stun = 0,
+        .paragon_scale = 1,
+        .lock_sale = false,
+        .knockback = 0,
+        .movement = 1,
+        .shield = 10,
+        .pulse = 10,
+        .radius = 10,
+        .ignore_powers = true,
+        .reflect = 10,
+        .inner = 2,
+        .outer = 10,
+        .damping = 1,
+        .speed = 1,
+        .debuff = 0,
+    } } }};
+    try w.boss.actors.append(w.alloc, .{ .id = host.id, .rule = 0, .maximum = 1, .lowest = 1, .started = w.clock, .reflect = w.clock });
+    var shot = boss_shot;
+    for (0..4) |i| {
+        shot.attack = @intCast(i);
+        for ([_]f32{ 0, -5 }) |x| {
+            shot.pos.x = x;
+            try w.addShot(shot);
+            shot.id += 1;
+        }
+    }
+    var rng = w.rng;
+    _ = rng.double();
+    @import("../boss/storm.zig").projectiles(&w, true);
+    try equal(7, w.shots.items.len);
+    for (w.shots.items[0..6]) |s| try equal(1, s.dir.x);
+    try expect(w.shots.items[6].dir.x < 0);
+    try equal(rng.double(), w.rng.double());
+}
+
+test "IgnoreAllMutators permits named exceptions and restricts hostile mutations to specific base IDs" {
+    const Mutation = support.Mutation;
+    try expect(!Mutation.classify("Village:Rate").permits("AmbushBot"));
+    for ([_][]const u8{ "DisplayModel_FreezeWater", "BottleHotSauce" }) |id| try expect(Mutation.classify(id).permits("PortableLakePro"));
+    for ([_][]const u8{ "TowerStun", "TowerFreeze", "MagmaDebuff" }) |id| {
+        try expect(!Mutation.classify(id).permits("PortableLakePro"));
+        try expect(Mutation.classify(id).permits("AmbushBot"));
+        try expect(Mutation.classify(id).permits("SentryParagonGreen"));
+        try expect(Mutation.classify(id).permits("BuccaneerParagonPlane"));
+    }
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var target = test_profile;
+    target.ignore_mutators = true;
+    var catalog = try towerCatalog(arena.allocator(), &.{target});
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try addTower(m, 0);
+    var zone = powers.Effect{ .zone = .{ .duration = 10, .name = "BottleHotSauce", .base = 1, .tiers = &.{}, .buff = .{ .kind = .damage, .value = 3 } } };
+    try grants.put(m, 1, &zone, 10);
+    try equal(1, (try support.effectsFor(m, m.tower(1).?)).count);
+    zone.zone.name = "TowerFreeze";
+    try equal(0, (try support.effectsFor(m, m.tower(1).?)).count);
+}
+
+test "dark Adora transition runs a paid regen sale and leaves the obstacle reusable" {
+    const events = @import("../maps/map_events.zig");
+    const maps = @import("../maps/maps.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var catalog = try towerCatalog(arena.allocator(), &.{test_profile});
+    catalog.data.surfaces = &.{.{ .types = 0, .allowed = 0 }};
+    catalog.data.maps = .{
+        .regions = &.{.{ .area = maps.inactive, .enabled = true, .wall = null, .circles = &.{} }},
+        .order = &.{0},
+        .obstacles = &.{.{ .id = 5, .name = "RegenRemovableModel_Test", .position = .{ 0, 0 }, .active = true, .price = 10, .increases = false, .increment = 0, .destroy = true, .stacked = false, .regions = &.{0}, .regen = .{ .deactivate = true, .first = 1, .step = 1, .amount = 5 } }},
+        .events = &.{
+            .{ .id = 1, .active = true, .once = false, .all = false, .triggers = &.{.{ .kind = .tower, .tower = "Adora", .tcboo = true }}, .steps = &.{.{ .kind = .sell, .target = 0 }} },
+            .{ .id = 2, .active = true, .once = false, .all = false, .triggers = &.{.{ .kind = .sold, .object = 5 }}, .steps = &.{} },
+        },
+    };
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try addTower(m, 0);
+    try addTower(m, 0);
+    const signal = events.Signal{ .kind = .tower, .id = 1 };
+    m.cash = 14;
+    try expect(!maps.sellRegen(m, 0));
+    m.cash = 30;
+    m.tower(1).?.temple.vengeful = true;
+    events.notify(m, signal);
+    m.tower(2).?.ascended = 0;
+    m.tower(2).?.pos.x = 11;
+    events.notify(m, signal);
+    try equal(0, m.maps.events[0].count);
+    m.tower(2).?.pos.x = 10;
+    events.notify(m, signal);
+    events.notify(m, signal);
+    try equal(1, m.maps.events[0].count);
+    try equal(1, m.maps.events[1].count);
+    try equal(15, m.cash);
+    try expect(!m.maps.sales[0].sold and !m.maps.sales[0].active and m.maps.modes[0] == .hidden);
+}
+
+test "child audit traverses nested attacks and reports unknown behavior names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try @import("../ingest/json.zig").Node.parse(a,
+        \\{"units":[{"attack":{"remainingBehaviors":["CircleFootprintModel"],"nested":{"attack":{"remainingBehaviors":["UnmodeledChild"]}}}}]}
+    );
+    var audit = @import("../ingest/units.zig").ChildAudit{};
+    try audit.inspect(a, root);
+    try equal(2, audit.inspected);
+    try equal(1, audit.gaps.count());
+    try equal(1, audit.gaps.get("UnmodeledChild").?);
+}

@@ -1,14 +1,41 @@
+const std = @import("std");
 pub const max_groups = 64;
 const none = model.none;
 const variants = @import("variants.zig");
 const model = @import("../model.zig");
+
+// IgnoreAllMutatorsTower.FilterMutation (105db90) returns permission.
+// Only these IDs can pass. Classify them before discarding mutator names.
+pub const Mutation = enum {
+    ordinary,
+    allowed,
+    debuff,
+
+    pub fn classify(name: []const u8) Mutation {
+        const eql = std.mem.eql;
+        if (eql(u8, name, "DisplayModel_FreezeWater") or eql(u8, name, "BottleHotSauce")) return .allowed;
+        if (eql(u8, name, "TowerStun") or eql(u8, name, "TowerFreeze") or eql(u8, name, "MagmaDebuff")) return .debuff;
+        return .ordinary;
+    }
+
+    pub fn permits(id: Mutation, base: []const u8) bool {
+        if (id != .debuff) return id == .allowed;
+        for ([_][]const u8{ "BuccaneerLesserPlane", "SentryParagonRed", "SentryParagonBlue", "SentryParagonGreen", "SentryParagonChild", "BuccaneerParagonPlane", "AmbushBot" }) |key| {
+            if (std.mem.eql(u8, base, key)) return true;
+        }
+        return false;
+    }
+};
 
 pub const Buff = struct {
     group: u8,
     kind: variants.Kind,
     value: f32,
     additive: f32 = 0,
-    stacks: u32 = 1,
+    stacks: u32 = 0,
+    priority: i32 = 0,
+    unique: bool = true,
+    mutation: Mutation = .ordinary,
     bases: u64 = ~@as(u64, 0),
     sets: []const u32 = &.{},
     radius: ?f32 = null,

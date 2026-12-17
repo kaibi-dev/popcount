@@ -30,6 +30,18 @@ pub fn enter(w: *World, b: *Bloon) !void {
     const s = try w.boss.actors.addOne(w.alloc);
     s.* = .{ .id = b.id, .rule = index, .maximum = b.hp, .lowest = b.hp, .started = w.clock };
     if (cfg.family().main()) {
+        // BossSpawnedEvent (fe23e0) destroys directly, bypassing on-expire
+        // emissions. Include instances awaiting publication this frame.
+        for ([_]@TypeOf(&w.shots){ &w.shots, &w.created }) |list| {
+            var kept: usize = 0;
+            for (list.items) |*shot| {
+                if (w.attack(shot.attack).value(.expire_on_boss_spawn)) continue;
+                if (&list.items[kept] != shot) list.items[kept] = shot.*;
+                kept += 1;
+            }
+            list.items.len = kept;
+        }
+        try w.process_list.syncShots(w.shots.items);
         // BossBloonManager.SpawnBoss (128b4b0) calls Spawner.Emit (12b2220)
         // with startingDist=40. This offset is relative to path.spawn.
         const lane = w.data.paths[b.path];

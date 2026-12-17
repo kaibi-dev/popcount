@@ -18,6 +18,7 @@ fn met(t: Trigger, m: *const Match, signal: Signal, progress: Progress) bool {
         .sold, .click => return t.object == signal.id,
         .pops => return signal.id == t.object,
         .tower => {
+            if (t.tcboo and std.mem.eql(u8, t.tower, "Adora")) return signal.dark_adora;
             // A normal T5 must never unlock a TCBOO-only event.
             const unit = m.tower(signal.id) orelse return false;
             if (t.tcboo and !unit.temple.vengeful) return false;
@@ -96,6 +97,10 @@ fn perform(q: Step, m: *Match, signal: Signal) void {
         },
         .area => maps.change(m, q.target, if (q.enabled) .original else .hidden, false),
         .sell => {
+            if (m.data().maps.obstacles[q.target].regen != null) {
+                _ = maps.sellRegen(m, q.target);
+                return;
+            }
             if (m.maps.sales[q.target].sold) return;
             m.maps.multiplier += m.data().maps.obstacles[q.target].increment;
             maps.complete(m, q.target);
@@ -133,6 +138,7 @@ pub const Signal = struct {
     number: u32 = 0,
     before: f64 = 0,
     id: i64 = -1,
+    dark_adora: bool = false,
 };
 
 fn enable(m: *Match, i: usize, active: bool) void {
@@ -151,7 +157,19 @@ fn enable(m: *Match, i: usize, active: bool) void {
 
 // MapEvent.TriggerTriggered and Trigger (12c68b0 / 12c68e0). One-shot
 // subscriptions must be retired before a linked obstacle can signal back.
-pub fn notify(m: *Match, signal: Signal) void {
+pub fn notify(m: *Match, incoming: Signal) void {
+    var signal = incoming;
+    // CheckDark (100ba00) and ApplyDark (100b760) emit the transition
+    // once per transformed Adora. The trigger (12b95b0) latches normally.
+    if (signal.kind == .tower) if (m.tower(signal.id)) |temple| {
+        if (temple.temple.vengeful) for (m.towers.items) |*hero| {
+            if (hero.ascended == null or hero.id == m.maps.dark_adora) continue;
+            if (hero.pos.sub(temple.pos).len2() > hero.range * hero.range) continue;
+            m.maps.dark_adora = hero.id;
+            signal.dark_adora = true;
+            break;
+        };
+    };
     for (m.data().maps.events, m.maps.events) |event, *state| {
         if (!state.active or (event.once and state.count != 0)) continue;
         var triggered = false;

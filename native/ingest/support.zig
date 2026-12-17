@@ -62,6 +62,8 @@ pub const Groups = struct {
                 for (try r.items("bases")) |set| ids &= try b.shop.mask(set);
                 try list.append(b.a, try r.record(b.a, support.Buff, .{
                     .group = try g.group(b, .buff, r),
+                    .mutation = support.Mutation.classify(try r.str("name")),
+                    .unique = try r.value(bool, "unique", try r.value(u32, "stacks", 1) == 1),
                     .bases = ids,
                     .totem = i == 1,
                     .requires_totem = i == 1 and cfg.aim_totem,

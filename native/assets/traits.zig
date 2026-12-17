@@ -49,16 +49,15 @@ pub fn describe(c: *const Compiler, t: Record, extra: ?graph.Children) !Features
                 }
             }
         }
-        if ((t.value("baseId").is("PortableLakePro") or @import("pro_powers.zig").bot(t)) and b.is("IgnoreAllMutatorsTowerModel")) {
+        if (b.is("IgnoreAllMutatorsTowerModel")) {
             try out.put(a, &traits, "ignoreMutators", true);
             continue;
         }
         if (t.value("baseId").is("BananaFarmerPro") and (b.any(&.{ "BananaFarmerCamoBananasModel", "BananaFarmerRegrowBananasModel", "MonkeyBankerModel" }) or (b.is("CollectCashZoneModel") and b.truth("onlyAttractsCamo")))) continue;
         if (t.value("baseId").is("PortableLakePro") and b.any(&.{ "MakeshiftAreaRangeSupportModel", "MakeshiftAreaFootprintSupportModel", "MakeshiftAreaAcidicMixtureSupportModel", "AcidicMixtureCheckModel", "MakeshiftAreaTowerDisplayModel" })) continue;
         if (@import("pro_powers.zig").bot(t) and b.any(&.{ "TechAmbushBotSpawnerModel", "TechBotTriggerToggleModel" })) continue;
-        if (@import("pro_powers.zig").bot(t) and
-            (b.is("IgnoreAllMutatorsTowerModel") or (b.is("AbilityModel") and
-                (b.value("modelName").is("LinkAbility") or b.value("modelName").is("UnlinkAbility") or b.value("modelName").is("AmbushTechAbility"))))) continue;
+        if (@import("pro_powers.zig").bot(t) and b.is("AbilityModel") and
+            (b.value("modelName").is("LinkAbility") or b.value("modelName").is("UnlinkAbility") or b.value("modelName").is("AmbushTechAbility"))) continue;
         if (t.value("baseId").is("EnergisingTotem") and b.any(&.{ "EnergisingTotemBehaviorModel", "EnergisingTotemAnimStateModel", "MutationImunityTowerModel" })) continue;
         if ((t.value("baseId").is("PortableLake") or t.value("baseId").is("Pontoon")) and b.any(&.{ "IgnoreTowersBlockerModel", "SellStackedTowersModel" })) continue;
         if (presentation(b) or b.any(&.{ "SyphonModel", "SniperAmmoSwapTowerBehaviorModel", "LoadAlchemistBrewInfoModel", "DartlingMaintainLastPosModel", "BloonscrapperDisplayBehaviorModel", "ZephyrSenseToggleModel", "PointLineEffectModel" })) continue;

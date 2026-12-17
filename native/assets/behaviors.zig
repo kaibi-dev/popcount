@@ -54,7 +54,11 @@ pub const proxy = [_]Text{
 };
 
 pub const base = [_]Text{
-    "PowerProjectileModel", // save metadata marker
+    // Marker behaviors are carried by name in the projectile export and
+    // compiled into sparse flags by ingest/attacks.base.
+    "PowerProjectileModel",
+    "CantBeReflectedModel",
+    "ExpireProjectileOnBossSpawnedModel",
     "ProjectileCreateEffectOnEmitModel",
     "AddHeatToBloonModel",
     "AdoraTrackTargetModel",
@@ -63,7 +67,6 @@ pub const base = [_]Text{
     "Assets_Scripts_Models_Towers_Projectiles_Behaviors_CreateEffectOnExpireModel",
     "BigSqueezeFortifiedEffectModel",
     "ProjectileSetAnimationOnContactModel",
-    "CantBeReflectedModel",
     "ChipMapBasedObjectModel",
     "CreateEffectFromCollisionToCollisionModel",
     "CreateEffectOnContactModel",
@@ -79,7 +82,6 @@ pub const base = [_]Text{
     "DestroyWhenHitImmuneModel",
     "DisplayModel",
     "EndOfRoundClearBypassModel",
-    "ExpireProjectileOnBossSpawnedModel",
     "FadeProjectileModel",
     "FollowPathModel",
     "HeightOffsetProjectileModel",

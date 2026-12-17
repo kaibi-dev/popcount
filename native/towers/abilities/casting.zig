@@ -236,7 +236,8 @@ pub const Slot = struct {
                 } else return false;
             },
             .arms => |q| if (!same(q.name, "HomelandDefense")) {
-                for (m.abilities.grants.items) |g| if (g.kind() == .arms) return false;
+                // CanUseAbility (114d300) enumerates behaviors, not their targets.
+                for (m.abilities.slots.items) |*other| if (other.effect(.arms) != null and other.timer.until > m.clock) return false;
             },
             .scrapCash => {
                 const config = m.profile(t).scrapper orelse return false;

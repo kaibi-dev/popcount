@@ -36,7 +36,7 @@ pub fn handles(name: Text) bool {
         "SellRemoveableAction",              "RemovableActiveAction",                      "MapEventActiveAction",             "AfterRoundTrigger",
         "StartRoundTrigger",                 "CycleAreasAction",                           "SetAreaActiveAction",              "InteractableClick",
         "InteractableClickTrigger",          "InteractableClickSequence",                  "InteractableClickSequenceTrigger", "RuleBossBloon",
-        "AdoraSunGodDarkMapTrigger",
+        "AdoraSunGodDarkMapTrigger",         "SellRegenRemovableAction",
     };
     for (names) |key| if (eq(key, name)) return true;
     return false;
@@ -141,10 +141,25 @@ fn interactableClick(m: *Map, row: Node, sequence: bool) !i64 {
     try control(m, ref, sequence, @intFromFloat(seconds * 60));
     return ref;
 }
+
+fn regenName(m: *Map, key: i64) !Text {
+    const subject = try id((try m.scene.get(key)).get("regenRemovableObject"));
+    return std.fmt.allocPrint(m.a, "RegenRemovableModel_{s}", .{try m.objectName(if (subject == 0) key else subject)});
+}
+
+// SellRegenRemovableAction.PerformAction (12cd5a0) selects the first
+// matching model name. Resolve it once, including forward references.
+fn regenTarget(m: *Map, row: Node) !?i64 {
+    const name = if (row.has("regenRemovableName")) try row.str("regenRemovableName") else try regenName(m, try id(row.get("regenRemovable")));
+    for (m.rows.items) |key| {
+        if (eq(m.scene.kind(key), "RegenRemovable") and eq(try regenName(m, key), name)) return key;
+    }
+    return null;
+}
+
 fn regen(m: *Map, key: i64, list: *Node) !void {
     const row = try m.scene.get(key);
-    const subject = try id(row.get("regenRemovableObject"));
-    const name = try std.fmt.allocPrint(m.a, "RegenRemovableModel_{s}", .{try m.objectName(if (subject == 0) key else subject)});
+    const name = try regenName(m, key);
     const cost = try id(row.get("costFormula"));
     const formula = if (cost == 0) Node{} else try m.scene.get(cost);
     if (cost != 0 and !eq(m.scene.kind(cost), "LinearRoundBasedCost")) try m.issue("Removable cost formula");
@@ -186,6 +201,10 @@ fn trigger(m: *Map, key: i64, list: *Node) !void {
     if (eq(kind, "InteractableClickTrigger") or eq(kind, "InteractableClickSequenceTrigger")) {
         const ref = try interactableClick(m, row, eq(kind, "InteractableClickSequenceTrigger"));
         try out.add(m.a, list, .{ .kind = "click", .object = ref });
+    } else if (eq(kind, "AdoraSunGodDarkMapTrigger")) {
+        // The TCBOO transition belongs to the temple. This trigger also
+        // requires the transformed Adora to be inside her own radius.
+        try out.add(m.a, list, .{ .kind = "tower", .tower = "Adora", .tcboo = true });
     } else if (eq(kind, "TowerPlacedTrigger") or eq(kind, "TowerInAreaTrigger")) {
         const gate = row.get("mutatorIds");
         if (gate.nonempty() and !try gate.hasString("TCBOO")) try m.issue("Tower mutator gate");
@@ -313,6 +332,8 @@ fn actions(m: *Map, row: Node, list: *Node, depth: u8) anyerror!void {
             try out.add(m.a, list, .{ .kind = "reduce", .target = try id(data_row.get("mapEvent")), .period = @as(u32, @intFromFloat(try data_row.read(f32, "timeReduction") * 60)) });
         } else if (eq(kind, "MovingPlatformAction") or eq(kind, "RotateAreaAction")) {
             try motion(m, data_row, list, eq(kind, "RotateAreaAction"));
+        } else if (eq(kind, "SellRegenRemovableAction")) {
+            if (try regenTarget(m, data_row)) |target| try out.add(m.a, list, .{ .kind = "sell", .target = target });
         } else if (eq(kind, "SetRegenRemovableActiveAction")) {
             try out.add(m.a, list, .{ .kind = "active", .target = try id(data_row.get("regenRemovable")), .enabled = try flag(data_row, "isActive") });
         } else if (eq(kind, "SuspendTowersOnAreaAction")) {

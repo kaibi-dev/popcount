@@ -62,7 +62,7 @@ fn throwFollowers(w: *World, b: *const Bloon, q: Portal) void {
         if (w.data.layers[other.layer].is_boss) continue;
         if (q.add_camo and !w.data.layers[other.layer].camo) other.changeLayer(w.data.layers, camo(w, other.layer), false);
         const d: f32 = @floatCast(w.rng.double() * @as(f64, q.throw_max - q.throw_min) + @as(f64, q.throw_min));
-        const old_z = other.height(w);
+        const old_z = @import("../bloons/geometry.zig").height(other, w);
         other.path = b.path;
         other.distance = @min(b.distance + d, w.data.paths[b.path].length);
         other.wind_step = w.data.layers[other.layer].step * q.throw_speed;

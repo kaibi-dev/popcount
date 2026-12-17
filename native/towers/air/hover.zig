@@ -6,58 +6,32 @@ const World = @import("../../sim/world.zig").World;
 const air = @import("air.zig");
 const bloon = @import("../../bloons/bloon.zig");
 
-pub const Setup = struct {
-    reach: f32,
-    minimum: f32,
-    min_turn: f32,
-    decelerate: f32,
-    accel: f32,
-    brake: f32,
-    limited: bool,
-    patrol: f32,
-    speed: f32,
-    suction: f32,
-    radius: f32,
-    cooldown: i32,
-    refresh: u32,
-    red: f32,
-    rainbow: f32,
-    bfb: f32,
-    cap: f32,
-    duration: u32,
-    terrain: f32,
+pub const Setup = @import("../../catalog/types/aircraft.zig").Hover.Setup;
 
-    fn surface(h: Setup, world: *const World, pos: Vec) f32 {
-        if (h.terrain == 1) return 1;
-        for (world.data.terrain.areas) |area| {
-            if (area.inside(pos)) return if (area.ground) 1 else h.terrain;
-        }
-        return h.terrain;
+fn surface(h: Setup, world: *const World, pos: Vec) f32 {
+    if (h.terrain == 1) return 1;
+    for (world.data.terrain.areas) |area| {
+        if (area.inside(pos)) return if (area.ground) 1 else h.terrain;
     }
+    return h.terrain;
+}
 
-    fn goal(h: Setup, world: *const World, wing: *air.State, s: air.Setup, w: model.Weapon, inside: bool) Vec {
-        if (s.mode == .PatrolPoints) {
-            if (s.points.len == 0) return w.pos;
-            if (s.points[wing.waypoint].sub(wing.pos).len2() < h.patrol)
-                wing.waypoint = @intCast((wing.waypoint + 1) % s.points.len);
-            return s.points[wing.waypoint];
-        }
-        if (h.limited and !inside) return w.pos;
-        var attack = world.attack(w.attack).*;
-        attack.global = !h.limited;
-        attack.reach = h.reach;
-        const aim = bloon.select(world, w, &attack, null, null) orelse return w.pos;
-        return world.bloons.items[world.indexOf(aim.id) orelse return w.pos].pos;
+fn goal(h: Setup, world: *const World, wing: *air.State, s: air.Setup, w: model.Weapon, inside: bool) Vec {
+    if (s.mode == .PatrolPoints) {
+        if (s.points.len == 0) return w.pos;
+        if (s.points[wing.waypoint].sub(wing.pos).len2() < h.patrol)
+            wing.waypoint = @intCast((wing.waypoint + 1) % s.points.len);
+        return s.points[wing.waypoint];
     }
-};
+    if (h.limited and !inside) return w.pos;
+    var attack = world.attack(w.attack).*;
+    attack.global = !h.limited;
+    attack.reach = h.reach;
+    const aim = bloon.select(world, w, &attack, null, null) orelse return w.pos;
+    return world.bloons.items[world.indexOf(aim.id) orelse return w.pos].pos;
+}
 
-pub const State = struct {
-    speed: f32 = 0,
-    boost: f32 = 0,
-    remaining: u32 = 0,
-    cooldown: u32 = 0,
-    charged: u32 = 0,
-};
+pub const State = @import("../../catalog/types/aircraft.zig").Hover.State;
 
 pub fn advance(wing: *air.State, world: *const World, s: air.Setup, h: Setup, w: model.Weapon) void {
     const v = &wing.hover;
@@ -76,9 +50,9 @@ pub fn advance(wing: *air.State, world: *const World, s: air.Setup, h: Setup, w:
             }
         }
     }
-    var target = h.goal(world, wing, s, w, inside);
+    var target = goal(h, world, wing, s, w, inside);
     if (target.x == wing.pos.x and target.y == wing.pos.y) target.y -= 1;
-    var scale = (1 + v.boost) * h.surface(world, wing.pos);
+    var scale = (1 + v.boost) * surface(h, world, wing.pos);
     if (v.charged != 0) scale *= h.speed;
     const dt = scale * (1.0 / 60.0);
     const heading = @rem(wing.angle, 360);
@@ -98,7 +72,7 @@ pub fn popped(world: *World, b: *const bloon.Bloon, layer: model.Layer) void {
     if (!destroyed and layer.kind != .Rainbow and layer.kind != .Bfb) return;
     for (world.aircraft, world.data.aircraft) |*wing, setup| {
         const h = setup.hover orelse continue;
-        const dz = b.height(world) - 250;
+        const dz = @import("../../bloons/geometry.zig").height(b, world) - 250;
         if (h.duration == 0 or (h.limited and b.pos.sub(wing.pos).len2() + dz * dz > h.reach * h.reach)) continue;
         const amount = if (destroyed) h.red else if (layer.kind == .Rainbow) h.rainbow else h.bfb;
         wing.hover.boost = @min(h.cap, wing.hover.boost + amount);

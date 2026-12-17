@@ -1,65 +1,17 @@
 //! Lightning.Process and the short-range query used by a storm's interval emitter.
-const std = @import("std");
+const projectile = @import("projectile.zig");
 const model = @import("../catalog/model.zig");
 const World = @import("../sim/world.zig").World;
-const Shot = @import("projectile.zig").Shot;
+const Shot = projectile.Shot;
 const Bloon = @import("../bloons/bloon.zig").Bloon;
 const Vec = @import("../core/track.zig").Vec;
 const Bracket = @import("seeking.zig").Bracket;
 const damage = @import("damage.zig");
 
-pub const Rule = struct {
-    splits: u32,
-    reach: f32,
-    delay: u32,
-    last: bool,
-};
-
-pub const Snapshot = struct {
-    root: u32,
-    wait: u32,
-    reserved: []const u32,
-};
-
-// SingleEmission.Emit (f3e700) ignores the supplied collidedWith list.
-// CreateSplit copies pierce and shares only the lightning reservations.
-pub const Chain = struct {
-    root: u32,
-    reserved: std.ArrayList(u32) = .empty,
-
-    fn contains(self: *const Chain, b: *const Bloon) bool {
-        for (self.reserved.items) |id| {
-            if (b.id == id or std.mem.indexOfScalar(u32, b.ancestors, id) != null) return true;
-        }
-        return false;
-    }
-};
-
-pub const Bolt = struct {
-    chain: *Chain,
-    wait: u32 = 0,
-
-    pub fn save(self: Bolt) Snapshot {
-        return .{ .root = self.chain.root, .wait = self.wait, .reserved = self.chain.reserved.items };
-    }
-
-    fn create(alloc: std.mem.Allocator, root: u32) !Bolt {
-        const chain = try alloc.create(Chain);
-        chain.* = .{ .root = root };
-        return .{ .chain = chain };
-    }
-
-    pub fn restore(alloc: std.mem.Allocator, groups: *std.ArrayList(*Chain), s: Snapshot) !Bolt {
-        for (groups.items) |chain| {
-            if (chain.root == s.root) return .{ .chain = chain, .wait = s.wait };
-        }
-        var result = try create(alloc, s.root);
-        try result.chain.reserved.appendSlice(alloc, s.reserved);
-        try groups.append(alloc, result.chain);
-        result.wait = s.wait;
-        return result;
-    }
-};
+pub const Rule = @import("../catalog/types/projectiles.zig").Lightning.Rule;
+pub const Snapshot = @import("../catalog/types/projectiles.zig").Lightning.Snapshot;
+pub const Chain = @import("../sim/state/lightning.zig").Chain;
+pub const Bolt = @import("../sim/state/lightning.zig").Bolt;
 
 pub fn hitOffset(shot: *const Shot, b: *const Bloon, world: *const World, reach: f32, proxy: Bracket) ?Vec {
     // BloonManager.GetTargets (130b070) supplies the segment test
@@ -105,7 +57,7 @@ fn select(world: *const World, shot: *const Shot, reach: f32, last: bool, dest: 
         const b = &world.bloons.items[i];
         const proxy: Bracket = if (use_saved) saved[i] else .{ .path = b.path, .distance = b.distance };
         if (count == dest.len and !before(world, proxy, best[count - 1], last)) continue;
-        if (!shot.allows(world, b, a)) continue;
+        if (!projectile.allows(shot, world, b, a)) continue;
         if (shot.bolt) |bolt| if (bolt.chain.contains(b)) continue;
         const offset = hitOffset(shot, b, world, reach, proxy) orelse continue;
         count = @min(count + 1, dest.len);
@@ -134,7 +86,7 @@ pub fn advance(world: *World, shot: *Shot, rule: Rule) !void {
         shot.pos = b.pos.add(shot.motion.offset);
         // Lightning.Process (ff06d0) restores the projectile's previous
         // Z on the target position before setting the boxed position.
-        if (shot.allows(world, b, world.attack(shot.attack))) try damage.strike(world, shot, idx);
+        if (projectile.allows(shot, world, b, world.attack(shot.attack))) try damage.strike(world, shot, idx);
         bolt.wait = @max(rule.delay, 1);
         return;
     }

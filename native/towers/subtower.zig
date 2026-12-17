@@ -2,8 +2,8 @@
 //! A child has its own transform and weapon cycles. Credit stays with the
 //! owner, and references to the child definition point into the catalog.
 const std = @import("std");
+const specs = @import("../catalog/types/deployments.zig");
 const graph = @import("../catalog/catalog.zig");
-const air = @import("air/air.zig");
 const model = @import("../catalog/model.zig");
 const place = @import("../maps/placement.zig");
 const Vec = @import("../core/track.zig").Vec;
@@ -46,83 +46,50 @@ pub const Phoenix = struct {
     }
 };
 
-pub const Landing = struct {
-    radius: f32,
-    spacing: f32,
-    search: f32,
-    blocks: bool = true,
-    surfaces: []const place.Surface,
+pub const Landing = specs.Subtower.Landing;
 
-    fn shape(q: *const Landing) place.Shape {
-        return .{ .radius = q.radius };
-    }
+pub fn candidate(q: *const Landing, m: *const Match, pos: Vec) ?Site {
+    const footprint = q.shape();
+    for (m.towers.items) |t| if (footprint.overlaps(pos, m.data().shop[t.shop].shape, t.pos)) return null;
+    if (occupied(m, footprint, pos)) return null;
+    const terrain = place.location(m.data().setup.terrain.areas, q.surfaces, 0, footprint, &.{}, pos, .{ .ice = @import("support.zig").frozen(m, pos) }) orelse return null;
+    return .{ .pos = pos, .height = terrain.height };
+}
 
-    pub fn candidate(q: *const Landing, m: *const Match, pos: Vec) ?Site {
-        const footprint = q.shape();
-        for (m.towers.items) |t| if (footprint.overlaps(pos, m.data().shop[t.shop].shape, t.pos)) return null;
-        if (occupied(m, footprint, pos)) return null;
-        const terrain = place.location(m.data().setup.terrain.areas, q.surfaces, 0, footprint, &.{}, pos, .{ .ice = @import("support.zig").frozen(m, pos) }) orelse return null;
-        return .{ .pos = pos, .height = terrain.height };
-    }
-
-    // FindValidLocation (1166e10) uses equally spaced samples per ring.
-    fn locate(q: *const Landing, m: *const Match, origin: Vec) ?Site {
-        if (q.candidate(m, origin)) |site| return site;
-        const rings: usize = @intFromFloat(@ceil(q.search / q.spacing));
-        if (rings <= 1) return null;
-        for (1..rings) |i| {
-            const ring: f32 = @floatFromInt(i);
-            const n: f32 = @ceil((ring * std.math.tau * q.spacing) / q.spacing);
-            for (0..@as(usize, @intFromFloat(n))) |j| {
-                const angle = @as(f32, @floatFromInt(j)) / n * std.math.tau;
-                const d = Vec{ .x = @sin(angle) * ring * q.spacing, .y = @cos(angle) * ring * q.spacing };
-                if (q.candidate(m, origin.add(d))) |site| return site;
-            }
+// FindValidLocation (1166e10) uses equally spaced samples per ring.
+fn locateLanding(q: *const Landing, m: *const Match, origin: Vec) ?Site {
+    if (candidate(q, m, origin)) |site| return site;
+    const rings: usize = @intFromFloat(@ceil(q.search / q.spacing));
+    if (rings <= 1) return null;
+    for (1..rings) |i| {
+        const ring: f32 = @floatFromInt(i);
+        const n: f32 = @ceil((ring * std.math.tau * q.spacing) / q.spacing);
+        for (0..@as(usize, @intFromFloat(n))) |j| {
+            const angle = @as(f32, @floatFromInt(j)) / n * std.math.tau;
+            const d = Vec{ .x = @sin(angle) * ring * q.spacing, .y = @cos(angle) * ring * q.spacing };
+            if (candidate(q, m, origin.add(d))) |site| return site;
         }
-        return null;
     }
-};
+    return null;
+}
 
 pub const Site = struct { pos: Vec, height: f32 };
 
-pub const Orbit = struct { radius: f32, turn: f32, offset: Vec };
+pub const Orbit = specs.Subtower.Orbit;
+pub const Spec = specs.Subtower.Spec;
 
-pub const Spec = struct {
-    orbit: ?Orbit = null,
-    weapons: []const graph.Weapon,
-    aircraft: ?air.Config,
-    mode: model.Target,
-    duration: u32,
-    delay: u32 = 0,
-    landing: ?Landing = null,
-    height: f32,
-
-    pub fn validate(q: *const Spec, d: *const graph.Definition) !void {
-        if (q.weapons.len == 0 or q.weapons.len > 64 or q.duration > model.max_frames or q.delay > model.max_frames) return error.InvalidChild;
-        if (q.aircraft) |cfg| _ = try cfg.setup(q.mode, .{}, 0, &.{}, 0);
-        if (q.landing) |p| {
-            if (p.radius <= 0 or p.spacing <= 0 or p.search <= 0 or p.search / p.spacing > 64 or
-                p.surfaces.len != d.setup.terrain.areas.len or q.aircraft != null) return error.InvalidLanding;
-        }
-        for (q.weapons) |w| {
-            if (w.attack >= d.setup.attacks.len or w.gate != model.none and w.gate >= d.setup.attacks.len) return error.InvalidWeapon;
-            if (d.setup.attacks[w.attack].airborne and q.aircraft == null) return error.InvalidAircraft;
+pub fn locate(q: *const Spec, m: *const Match, t: *const Tower) ?Site {
+    var origin = t.pos;
+    const landing = q.landing orelse return .{ .pos = origin, .height = t.terrain.height };
+    if (m.world) |*w| {
+        for (w.data.weapons[0..w.data.firing]) |part| {
+            if (part.owner != t.id or part.slot != 0 or part.air == model.none) continue;
+            origin = w.aircraft[part.air].pos;
+            break;
         }
     }
-
-    pub fn locate(q: *const Spec, m: *const Match, t: *const Tower) ?Site {
-        var origin = t.pos;
-        const landing = q.landing orelse return .{ .pos = origin, .height = t.terrain.height };
-        if (m.world) |*w| {
-            for (w.data.weapons[0..w.data.firing]) |part| {
-                if (part.owner != t.id or part.slot != 0 or part.air == model.none) continue;
-                origin = w.aircraft[part.air].pos;
-                break;
-            }
-        }
-        return landing.locate(m, origin);
-    }
-};
+    return locateLanding(&landing, m, origin);
+}
 
 pub const Live = struct {
     spec: *const Spec,
@@ -136,7 +103,7 @@ pub const Live = struct {
 };
 
 pub fn summon(m: *Match, t: *const Tower, spec: *const Spec) !void {
-    const site = spec.locate(m, t) orelse return error.NoDeploymentSite;
+    const site = locate(spec, m, t) orelse return error.NoDeploymentSite;
     const a = &m.abilities;
     const birth = m.clock +| spec.delay;
     try a.children.append(m.storage.allocator(), .{

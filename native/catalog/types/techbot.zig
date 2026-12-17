@@ -1,0 +1,18 @@
+pub const Spec = struct {
+    capacity: u8 = 1,
+    ambush: f32 = 0,
+    radius: bool = false,
+    zone: bool = false,
+    manual: bool = false,
+    sentries: u8 = 0,
+    range: f32 = 0,
+    linked_damage: f32 = 1,
+    all_damage: f32 = 1,
+    lifespan: u32 = 0,
+    cooldown_speed: f32 = 1,
+    echo: bool = false,
+    timer: u32 = 0,
+    chance: f32 = 0,
+    reduction: f32 = 0,
+    skip: f32 = 0,
+};

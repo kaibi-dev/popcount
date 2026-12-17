@@ -5,7 +5,7 @@ const Vec = @import("../core/track.zig").Vec;
 const seeking = @import("../combat/seeking.zig");
 const model = @import("../catalog/model.zig");
 
-pub const Config = struct { count: u32, radius: f32, pierce: f32, projectile: []const u8 = "" };
+pub const Config = @import("../catalog/types/projectiles.zig").Orbit.Config;
 
 pub const State = struct {
     angle: f32 = 0,
@@ -17,7 +17,7 @@ pub const State = struct {
         while (order.next()) |i| {
             const b = &world.bloons.items[i];
             if (b.hp == 0 or b.invulnerable) continue;
-            const d = b.center(world).sub(center).len2();
+            const d = @import("../bloons/geometry.zig").center(b, world).sub(center).len2();
             if (world.cached and !seeking.inBlimpQuery(d, search.range)) continue;
             if (search.contains(d, b.pos, world.collisionAxis(b.layer).*, world.data.layers[b.layer].circles)) return true;
         }

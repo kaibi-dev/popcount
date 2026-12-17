@@ -6,40 +6,11 @@ const sim = @import("match.zig");
 const Match = sim.Match;
 const Tower = sim.Tower;
 const Effects = @import("../towers/variants.zig").Effects;
+pub const Spec = @import("../catalog/types/knowledge.zig").Spec;
 
-pub const Spec = struct {
-    primary_rate: f32 = 1,
-    primary_discount: f32 = 0,
-    paragon_rate: f32 = 1,
-    unique_bonus: f32 = 0,
-    unique_cap: u32 = 0,
-    bird: ?Bird = null,
-    mortar_rate: f32 = 0,
-    mortar_pierce: f32 = 0,
-    ninja_tier: u32 = 0,
-    ninja_count: u32 = 0,
-    coral: [6]f32 = @splat(0),
-    splash: f32 = 0,
-    splash_limit: u32 = 0,
-    splash_tier: u32 = 0,
-    ocean_discount: f32 = 0,
-    ocean_freeze: f32 = 0,
-    ocean_limit: u32 = 0,
-    raptor_rate: f32 = 0,
-    raptor_max: u32 = 0,
-
-    pub const Bird = struct {
-        tower: []const u8,
-        path: u32,
-        tier: u32,
-        discount: f32,
-        charges: u32,
-
-        pub fn applies(b: Bird, m: *const Match, t: *const Tower, path: u32) bool {
-            return m.team.birds_used < b.charges and b.path == path and t.tiers[path] + 1 == b.tier and is(m, t, b.tower);
-        }
-    };
-};
+fn applies(b: Spec.Bird, m: *const Match, t: *const Tower, path: u32) bool {
+    return m.team.birds_used < b.charges and b.path == path and t.tiers[path] + 1 == b.tier and is(m, t, b.tower);
+}
 
 fn is(m: *const Match, t: *const Tower, name: []const u8) bool {
     return std.mem.eql(u8, m.data().shop[t.shop].name, name);
@@ -128,7 +99,7 @@ pub const Team = struct {
         _ = team;
         const q = m.data().knowledge orelse return 0;
         const bird = q.bird orelse return 0;
-        return if (bird.applies(m, t, path)) bird.discount else 0;
+        return if (applies(bird, m, t, path)) bird.discount else 0;
     }
 
     pub fn effects(team: Team, m: *const Match, t: *const Tower, out: *Effects) !void {

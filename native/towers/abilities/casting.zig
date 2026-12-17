@@ -182,22 +182,22 @@ pub const Slot = struct {
         for (s.effects) |*e| switch (e.*) {
             .blade => |q| {
                 for (m.abilities.slots.items) |*other| if (other.owner == t.id and other.blade != null) return false;
-                if (q.passes == 0 and @import("blades.zig").Spec.target(m, t) == null) return false;
+                if (q.passes == 0 and @import("blades.zig").target(m, t) == null) return false;
             },
-            .summon => |*unit| if (unit.locate(m, t) == null) return false,
+            .summon => |*unit| if (@import("../subtower.zig").locate(unit, m, t) == null) return false,
             .loan => if (m.data().setup.economy.multiplier == 0) return false,
             .biohack => |q| {
                 for (m.towers.items) |*other| {
-                    if (other != t and q.accepts(m, other)) break;
+                    if (other != t and @import("../heroes/benjamin.zig").accepts(q, m, other)) break;
                 } else return false;
             },
-            .warcry => |q| if (!q.available(m, t)) return false,
+            .warcry => |q| if (!@import("../heroes/warcry.zig").available(q, m, t)) return false,
             .missile, .flight => {
                 const w = if (m.world) |*world| world else return false;
                 const slot_id = primary(w.data.weapons[0..w.data.firing], slot.owner) orelse return false;
                 const air = w.data.weapons[slot_id].air;
                 if (air == none or w.aircraft[air].jump != null) return false;
-                if (e.* == .missile and !@import("../../combat/missile.zig").Spec.available(w, slot_id, e.missile, t.camo)) return false;
+                if (e.* == .missile and !@import("../../combat/missile.zig").available(w, slot_id, e.missile, t.camo)) return false;
             },
             .barrage => {
                 const w = if (m.world) |*world| world else return false;
@@ -208,7 +208,7 @@ pub const Slot = struct {
             .finalStrike => if (m.world == null or m.world.?.strike != null) return false,
             .singleOut => {
                 const w = if (m.world) |*world| world else return false;
-                if (!@import("../sniper.zig").Charge.available(w)) return false;
+                if (!@import("../sniper.zig").available(w)) return false;
             },
             .metamorphosis, .rebirth => {
                 const w = if (m.world) |*world| world else return false;
@@ -218,7 +218,7 @@ pub const Slot = struct {
             },
             .grapple => |*q| {
                 const w = if (m.world) |*world| world else return false;
-                if (!q.available(w, t.camo)) return false;
+                if (!@import("../grapple.zig").available(q, w, t.camo)) return false;
             },
             .attack => |*q| if (q.require and !slot.hasTarget(m, t, q)) return false,
             .pointer, .artillery => {
@@ -578,7 +578,7 @@ pub const State = struct {
             if (s.supply_due) |due| if (due <= tick) {
                 s.supply_due = null;
                 if (s.effect(.ammo)) |e| {
-                    e.ammo.grant(m, s.owner);
+                    @import("../../economy/resupply.zig").grant(&e.ammo, m, s.owner);
                     needs_refresh = true;
                 }
             };

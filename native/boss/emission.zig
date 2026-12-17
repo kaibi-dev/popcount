@@ -98,7 +98,7 @@ fn child(w: *World, q: Batch) anyerror!bool {
     if (q.origin != .entrance and source == null) return false;
     const index = w.bloons.items.len;
     const layer = w.data.layers[q.layer];
-    var b = Bloon.spawn(w, .{
+    var b = @import("../bloons/bloon.zig").spawn(w, .{
         .frame = w.frame,
         .path = if (q.origin == .entrance) q.path else source.?.path,
         .layer = q.layer,
@@ -113,7 +113,7 @@ fn child(w: *World, q: Batch) anyerror!bool {
         b.landing = w.clock +| q.animation;
     }
     try w.bloons.append(w.alloc, b);
-    try w.onSpawn(index);
+    try @import("../sim/round.zig").onSpawn(w, index);
     const live = &w.bloons.items[index];
     if (live.encounter != model.none) {
         const s = w.boss.actor(live);

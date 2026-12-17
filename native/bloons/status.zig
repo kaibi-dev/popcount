@@ -1,6 +1,9 @@
 //! Active bloon mutations. Effect slices are immutable across a child split.
 //! Clocks belong to the affected bloon, including its inherited layer history.
 const std = @import("std");
+const status_specs = @import("../catalog/types/status.zig");
+const eval = @import("../combat/eval.zig");
+const geometry = @import("geometry.zig");
 const model = @import("../catalog/model.zig");
 const Bloon = @import("bloon.zig").Bloon;
 const World = @import("../sim/world.zig").World;
@@ -8,106 +11,54 @@ const Emission = @import("../combat/projectile.zig").Emission;
 const damage = @import("../combat/damage.zig");
 
 const Scale = struct { speed: f32, frames: u32 };
-pub const Adjustment = struct {
-    tags: u64,
-    invert: bool,
-    reset: bool,
-    prevent: bool,
-    speed: f32,
-    duration: f32,
-    override: u32,
-};
+pub const Adjustment = status_specs.Adjustment;
+pub const Maim = status_specs.Maim;
+pub const Match = status_specs.Match;
+pub const Spec = status_specs.Spec;
 
-pub const Maim = struct { tags: u64, duration: u32 };
-pub const Match = struct { names: []const []const u8, present: bool };
-
-pub const Spec = struct {
-    kind: enum { SlowModel, SlowOnPopModel, SlowForBloonModel, SlowMinusAbilityDurationModel, FreezeModel, AddBehaviorToBloonModel, AddBehaviorToSingleBloonModel, KnockbackModel, BloonSlapModel, SlowMaimMoabModel, AddTagToBloonModel, AddBonusDamagePerHitToBloonModel, RemoveDamageTypeModifierModel, RemoveBloonTypeModifierModel, ChilledModel },
-    no_refresh: bool = false,
-    unique: bool = false,
-    cascade: bool = false,
-    name: []const u8,
-    layers: u32,
-    frames: u32,
-    after: bool,
-    glue: u32,
-    speed: f32,
-    moabs: bool,
-    block_growth: bool,
-    on_collision: u32 = 0,
-    leak_multiplier: f32 = 1,
-    haunt: ?@import("../towers/heroes/corvus.zig").Haunt = null,
-    hex: f32 = 0,
-    adjustments: []const Adjustment,
-    filter: model.Filter,
-    on_damage: bool,
-    dont_copy: bool,
-    knockback: ?[3]f32,
-    maim: []const Maim,
-    bonus: u32,
-    cold_bonus: u32 = 0,
-    strip: u32,
-    tag: u64,
-    chance: f64,
-    retain: bool,
-    stun: bool,
-    mark: f32,
-    dot: u32 = model.none,
-    interval: u32 = 0,
-    delay: u32 = 0,
-    immediate: bool = false,
-    event: enum { none, EmitOnPopModel, EmitOnDestroyModel, CarryProjectileModel, ProjectileOverTimeModel, UnstableConcoctionSplashModel } = .none,
-    payload: u32 = model.none,
-    unstable: []const u32 = &.{},
-    ignore_frame: bool = false,
-    self_hit: bool = false,
-    emit_on_destroy: bool = false,
-    reward: ?[2]f32 = null,
-
-    fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
-        // The maim table shares a catalog entry. The installed mutator
-        // on a BAD is named MaimBad (154b390), not SlowMaimMoab.
-        if (layer.bad and badRejects(if (self.maim.len != 0) "MaimBad" else self.name)) return null;
-        if (self.kind == .SlowForBloonModel and layer.slow_immune) return null;
-        if (self.kind == .FreezeModel and (layer.slow_immune or layer.moab and !self.moabs)) return null;
-        var power = self.speed;
-        var frames = duration;
-        if (self.knockback) |k| {
-            if (layer.slow_immune) return null;
-            power = 1 - k[if (layer.moab) @as(usize, 2) else @intFromBool(layer.heavy)];
-        }
-        if (self.maim.len > 0) {
-            frames = 0;
-            for (self.maim) |m| {
-                if (m.tags & layer.tags != 0) {
-                    frames = m.duration;
-                    break;
-                }
-            }
-            if (frames == 0) return null;
-            if (layer.bad and !self.moabs) power = 1;
-        }
-        for (self.adjustments) |adj| {
-            const matching = adj.tags & layer.tags != 0;
-            if (self.kind == .SlowModel and adj.override > 0 and matching) frames = adj.override;
-            if (matching == adj.invert) continue;
-            if (adj.prevent) return null;
-            if (adj.reset) {
-                if (self.kind == .SlowModel) power = 1 else frames = duration;
+fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
+    // The maim table shares a catalog entry. The installed mutator
+    // on a BAD is named MaimBad (154b390), not SlowMaimMoab.
+    if (layer.bad and badRejects(if (self.maim.len != 0) "MaimBad" else self.name)) return null;
+    if (self.kind == .SlowForBloonModel and layer.slow_immune) return null;
+    if (self.kind == .FreezeModel and (layer.slow_immune or layer.moab and !self.moabs)) return null;
+    var power = self.speed;
+    var frames = duration;
+    if (self.knockback) |k| {
+        if (layer.slow_immune) return null;
+        power = 1 - k[if (layer.moab) @as(usize, 2) else @intFromBool(layer.heavy)];
+    }
+    if (self.maim.len > 0) {
+        frames = 0;
+        for (self.maim) |m| {
+            if (m.tags & layer.tags != 0) {
+                frames = m.duration;
                 break;
             }
-            power *= adj.speed;
-            frames = scaled(frames, adj.duration);
         }
-        if ((self.kind == .SlowModel or self.kind == .SlowOnPopModel or self.kind == .SlowMinusAbilityDurationModel) and layer.slow_immune) power = 1;
-        // ChangeStunResistance (12e5710) lists SlowMaimZomg, etc.
-        // The actual non-BAD IDs are Stun:MaimZomg, Stun:MaimMoab,
-        // Stun:MaimBfb and Stun:MaimDdt (154b480..154b700).
-        if (self.stun and (self.maim.len == 0 or layer.bad) and layer.stun_scale != 1)
-            frames = scaled(frames, layer.stun_scale);
-        return .{ .speed = power, .frames = frames };
+        if (frames == 0) return null;
+        if (layer.bad and !self.moabs) power = 1;
     }
-};
+    for (self.adjustments) |adj| {
+        const matching = adj.tags & layer.tags != 0;
+        if (self.kind == .SlowModel and adj.override > 0 and matching) frames = adj.override;
+        if (matching == adj.invert) continue;
+        if (adj.prevent) return null;
+        if (adj.reset) {
+            if (self.kind == .SlowModel) power = 1 else frames = duration;
+            break;
+        }
+        power *= adj.speed;
+        frames = scaled(frames, adj.duration);
+    }
+    if ((self.kind == .SlowModel or self.kind == .SlowOnPopModel or self.kind == .SlowMinusAbilityDurationModel) and layer.slow_immune) power = 1;
+    // ChangeStunResistance (12e5710) lists SlowMaimZomg, etc.
+    // The actual non-BAD IDs are Stun:MaimZomg, Stun:MaimMoab,
+    // Stun:MaimBfb and Stun:MaimDdt (154b480..154b700).
+    if (self.stun and (self.maim.len == 0 or layer.bad) and layer.stun_scale != 1)
+        frames = scaled(frames, layer.stun_scale);
+    return .{ .speed = power, .frames = frames };
+}
 
 // BadImmunity.FilterMutation (131d2a0) reads the two string lists from
 // BloonMutatorData in the build 27219645 game_data_assets_all bundle.
@@ -128,43 +79,8 @@ fn scaled(frames: u32, factor: f32) u32 {
     return @intFromFloat(@min(2147483648, @as(f32, @floatFromInt(frames)) * factor));
 }
 
-pub const Active = struct {
-    registration: Registration = .{},
-    spec: u32,
-    weapon: u32,
-    expires: u32,
-    layers: u32,
-    due: ?u32,
-    start: u32,
-};
-
-// AddBehaviorToBloonInZone.AddMutator (1007df0) installs an untimed
-// priority-one mutator (153a540). Its position matters when copying even
-// though it contributes no damage and has no firing weapon.
-pub const grow_block = Spec{
-    .kind = .AddBehaviorToBloonModel,
-    .name = "GrowBlock",
-    .layers = 0,
-    .frames = model.none,
-    .after = false,
-    .glue = 0,
-    .speed = 1,
-    .moabs = false,
-    .block_growth = true,
-    .adjustments = &.{},
-    .filter = .{},
-    .on_damage = false,
-    .dont_copy = false,
-    .knockback = null,
-    .maim = &.{},
-    .bonus = 0,
-    .strip = 0,
-    .tag = 0,
-    .chance = 0,
-    .retain = false,
-    .stun = false,
-    .mark = 0,
-};
+pub const Active = status_specs.Active;
+pub const grow_block = status_specs.grow_block;
 
 pub fn growthZone(world: *World, b: *Bloon, inside: bool) !void {
     if (inside == b.zone_blocks_growth) return;
@@ -198,30 +114,14 @@ pub fn growthZone(world: *World, b: *Bloon, inside: bool) !void {
     b.zone_blocks_growth = inside;
 }
 
-// DamageOverTime.Process (1324450) is a separate delegate. A newly
-// affected old bloon can run after a younger bloon's effect. Capture the
-// boundaries of both creation streams when the delegate joins the list.
-const Registration = struct {
-    order: u64 = 0,
-    bloon: u32 = 0,
-    shot: u32 = 0,
+const Registration = status_specs.Registration;
 
-    fn add(world: *World) Registration {
-        world.effect_order += 1;
-        return .{ .order = world.effect_order, .bloon = world.next_bloon, .shot = world.next_shot };
-    }
-};
+fn add(world: *World) Registration {
+    world.effect_order += 1;
+    return .{ .order = world.effect_order, .bloon = world.next_bloon, .shot = world.next_shot };
+}
 
-const Pending = struct {
-    index: usize,
-    registration: Registration,
-
-    fn compare(_: void, left: Pending, right: Pending) std.math.Order {
-        return std.math.order(left.registration.order, right.registration.order);
-    }
-};
-
-pub const Due = std.PriorityQueue(Pending, void, Pending.compare);
+pub const Due = @import("../sim/state/bloons.zig").Status.Due;
 
 test "the older callback runs first even when its host moves last" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -318,7 +218,7 @@ pub fn refresh(b: *Bloon, world: *const World) void {
     b.speed = null;
     for (b.effects) |e| {
         const spec = &world.data.effects[e.spec];
-        const resolved = spec.resolve(layer, spec.frames) orelse continue;
+        const resolved = resolve(spec, layer, spec.frames) orelse continue;
         if (spec.kind == .FreezeModel) b.frozen = true;
         b.strip |= spec.strip;
         b.glue = @max(b.glue, spec.glue);
@@ -377,13 +277,13 @@ fn earlierDot(effects: []const Active, specs: []const Spec, index: usize) ?usize
 pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !void {
     const spec = &world.data.effects[id];
     const layer = world.data.layers[b.layer];
-    if (spec.knockback != null and !b.canPush(world, layer)) return;
+    if (spec.knockback != null and !@import("bloon.zig").canPush(b, world, layer)) return;
     // BloonSlap.Collide (fae230) clears the ordinary stun before reversing motion.
     if (spec.kind == .BloonSlapModel) try clear(world, b, &.{"Stun:Normal"});
     if (spec.no_refresh and has(b, world, spec.name)) return;
-    if (spec.glue != 0 and spec.glue < b.glue or !spec.filter.allows(layer, b, world)) return;
+    if (spec.glue != 0 and spec.glue < b.glue or !eval.allows(spec.filter, layer, b, world)) return;
     if (duration == 0) return;
-    const resolved = spec.resolve(layer, duration) orelse return;
+    const resolved = resolve(spec, layer, duration) orelse return;
     // Hex.Initialise (1352d90) timestamps against simulation time.
     const start = if (spec.hex > 0) world.clock else b.elapsed;
     // Mutable.AddMutator (1275420) resets the first matching timer to
@@ -443,7 +343,7 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
         effects[len] = e;
         len += 1;
     }
-    if (scheduled and registration.order == 0) registration = .add(world);
+    if (scheduled and registration.order == 0) registration = add(world);
     insertMutation(effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = spec.layers, .due = due, .start = start });
     if (periodic) {
         for (effects[0 .. len + 1], 0..) |*e, i| {
@@ -461,7 +361,7 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
             .attack = spec.payload,
             .weapon = slot,
             .pos = b.pos,
-            .height = b.height(world),
+            .height = geometry.height(b, world),
             .previous = &.{b.id},
             .carrier = .{ .host = b.id, .spec = id, .start = b.elapsed },
         };
@@ -472,7 +372,7 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
 // ProjectileOverTime.Process (135e720) samples the host at callback time.
 fn emitTimed(world: *World, b: *const Bloon, e: Active) !void {
     const spec = world.data.effects[e.spec];
-    const request = Emission{ .attack = spec.payload, .weapon = e.weapon, .pos = b.pos, .height = b.height(world), .previous = if (spec.self_hit) &.{} else &.{b.id} };
+    const request = Emission{ .attack = spec.payload, .weapon = e.weapon, .pos = b.pos, .height = geometry.height(b, world), .previous = if (spec.self_hit) &.{} else &.{b.id} };
     try request.release(world);
 }
 
@@ -487,7 +387,7 @@ pub fn popped(world: *World, b: *const Bloon) !void {
         const spec = &world.data.effects[e.spec];
         // EmitOnDestroy.Emit (132b180) and EmitOnPop.PreDegrade (132bef0)
         // read the full transform before the outgoing layer is replaced.
-        var request = Emission{ .attack = spec.payload, .weapon = e.weapon, .pos = b.pos, .height = b.height(world) };
+        var request = Emission{ .attack = spec.payload, .weapon = e.weapon, .pos = b.pos, .height = geometry.height(b, world) };
         switch (spec.event) {
             .ProjectileOverTimeModel => {
                 if (world.data.layers[b.layer].children.len == 0) try finishTimed(world, b, e);
@@ -555,7 +455,7 @@ pub fn publish(world: *World, b: *Bloon, sibling: bool) !void {
                 e.due = null;
                 continue;
             }
-            e.registration = .add(world);
+            e.registration = add(world);
             e.due = if (spec.immediate) world.clock +| 1 else world.clock +| spec.delay +| spec.interval;
         }
         if (projectile or e.due == null) continue;
@@ -671,7 +571,7 @@ pub fn finishRemoved(world: *World, index: usize, outgoing: *const Bloon) anyerr
             if (e.due == null or e.due.? > world.clock) continue;
             if (world.bloons.items[index].hp == 0) return;
             const dot = world.data.effects[e.spec].dot;
-            const points = world.attack(dot).damageAgainst(outgoing, world);
+            const points = eval.damageAgainst(world.attack(dot), outgoing, world);
             if (points != 0) try damage.degrade(world, null, index, dot, e.weapon, points + outgoing.bonus, &.{});
         }
     }
@@ -683,7 +583,7 @@ fn deal(world: *World, index: usize, e: Active) !void {
     const payload = world.attack(spec.dot);
     const layer = world.data.layers[live.layer];
     if (live.properties(layer) & payload.immune != 0) return;
-    const points = if (spec.hex > 0) @import("../towers/heroes/hex.zig").points(layer, spec.hex) else payload.damageAgainst(live, world);
+    const points = if (spec.hex > 0) @import("../towers/heroes/hex.zig").points(layer, spec.hex) else eval.damageAgainst(payload, live, world);
     if (points > 0) try damage.degrade(world, null, index, spec.dot, e.weapon, points + live.bonus, &.{});
 }
 

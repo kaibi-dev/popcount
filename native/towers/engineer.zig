@@ -2,50 +2,32 @@
 //! Pending throws, the type cursor and completed units are copied on fork.
 const std = @import("std");
 const model = @import("../catalog/model.zig");
-const graph = @import("../catalog/catalog.zig");
 const child = @import("subtower.zig");
 const sim = @import("../sim/match.zig");
 const casting = @import("abilities/casting.zig");
 const Vec = @import("../core/track.zig").Vec;
 const deployment = @import("deployment.zig");
 
-pub const Design = struct {
-    unit: child.Spec,
-    explosion: u32,
-};
+pub const Design = @import("../catalog/types/deployments.zig").Engineer.Design;
+pub const Sequence = @import("../catalog/types/deployments.zig").Engineer.Sequence;
 
-pub const Sequence = struct {
-    towers: []const Design,
-    speed: f32,
-    offset: f32,
-    age: u32,
+pub fn site(q: Sequence, m: *const sim.Match, index: u32, pos: Vec) ?child.Site {
+    return child.candidate(&q.towers[index % q.towers.len].unit.landing.?, m, pos);
+}
 
-    pub fn validate(q: *const Sequence, d: *const graph.Definition) !void {
-        if (q.speed <= 0 or q.age == 0 or q.towers.len == 0 or q.towers.len > 32) return error.InvalidSequence;
-        for (q.towers) |*part| {
-            try part.unit.validate(d);
-            if (part.explosion >= d.setup.attacks.len or part.unit.landing == null) return error.InvalidSequence;
-        }
-    }
-
-    pub fn site(q: Sequence, m: *const sim.Match, index: u32, pos: Vec) ?child.Site {
-        return q.towers[index % q.towers.len].unit.landing.?.candidate(m, pos);
-    }
-
-    pub fn launch(q: Sequence, m: *sim.Match, t: *const sim.Tower, s: *casting.Slot, pos: Vec) !void {
-        const site_ = q.site(m, s.sequence, pos) orelse return error.InvalidPlacement;
-        const k = s.sequence % q.towers.len;
-        const distance = pos.sub(t.pos);
-        const angle = distance.rotation();
-        const origin = t.pos.add((Vec{ .x = q.offset }).rotated(angle));
-        const dz = site_.height - t.terrain.height;
-        const seconds = @sqrt(pos.sub(origin).len2() + dz * dz) / q.speed;
-        const delay = @max(1, @min(@as(u32, @intFromFloat(@ceil(seconds * 60))), q.age));
-        s.incoming = .{ .design = &q.towers[k], .site = site_, .due = m.tick +| delay };
-        s.sequence +%= 1;
-        m.next_shot += 1;
-    }
-};
+pub fn launch(q: Sequence, m: *sim.Match, t: *const sim.Tower, s: *casting.Slot, pos: Vec) !void {
+    const site_ = site(q, m, s.sequence, pos) orelse return error.InvalidPlacement;
+    const k = s.sequence % q.towers.len;
+    const distance = pos.sub(t.pos);
+    const angle = distance.rotation();
+    const origin = t.pos.add((Vec{ .x = q.offset }).rotated(angle));
+    const dz = site_.height - t.terrain.height;
+    const seconds = @sqrt(pos.sub(origin).len2() + dz * dz) / q.speed;
+    const delay = @max(1, @min(@as(u32, @intFromFloat(@ceil(seconds * 60))), q.age));
+    s.incoming = .{ .design = &q.towers[k], .site = site_, .due = m.tick +| delay };
+    s.sequence +%= 1;
+    m.next_shot += 1;
+}
 
 pub const Incoming = struct {
     design: *const Design,

@@ -3,6 +3,7 @@
 //! Each leader chooses targets. Two wingmen steer towards offsets from
 //! its last movement destination, even when the leader is still turning.
 const std = @import("std");
+const specs = @import("../../catalog/types/aircraft.zig");
 const air = @import("air.zig");
 const model = @import("../../catalog/model.zig");
 const sim = @import("../../sim/match.zig");
@@ -11,31 +12,8 @@ const World = @import("../../sim/world.zig").World;
 const Bloon = @import("../../bloons/bloon.zig").Bloon;
 const dt: f32 = 1.0 / 60.0;
 
-pub const Config = struct {
-    speed: f32,
-    turn: f32,
-    trigger: f32,
-    flyover: f32,
-    bank: f32,
-    smoothing: f32,
-    delay: f32,
-    adjacent: f32,
-    overshoot: f32,
-    grouping: bool,
-
-    pub fn valid(c: Config) bool {
-        return c.speed > 0 and c.turn > 0 and c.turn <= 1 and c.trigger > 0 and
-            c.flyover > c.trigger and c.delay > 0 and c.bank >= 0 and c.smoothing >= 0 and
-            c.smoothing <= 1 and c.adjacent >= 0 and c.adjacent <= 180 and c.overshoot >= 0;
-    }
-};
-
-pub const Flight = struct {
-    config: Config,
-    order: u64 = 0,
-    leader: u32 = model.none,
-    offset: Vec = .{},
-};
+pub const Config = specs.Wingmonkey.Config;
+pub const Flight = specs.Wingmonkey.Flight;
 
 // OnTowerSetToWingmonkey (126f820) appends in selection order. Leaving
 // removes the entry, so selling a leader promotes its first surviving wingman.
@@ -67,41 +45,33 @@ pub fn group(alloc: std.mem.Allocator, setups: []air.Setup) !void {
     }
 }
 
-pub const Pilot = struct {
-    target: u32 = 0,
-    last_position: ?Vec = null,
-    flyover: ?Vec = null,
-    recheck: bool = false,
-    timer: f32 = 0,
-    random_angle: f32 = 0,
-    bank: f32 = 0,
+pub const Pilot = specs.Wingmonkey.Pilot;
 
-    // OnSwitchedTo (1138c20) looks for an existing target immediately.
-    // Use the preceding world before the next frame can spawn a new bloon.
-    pub fn init(world: ?*const World, config: Config, camo: bool) Pilot {
-        const b = if (world) |w| choose(w, camo, null, config) else null;
-        return .{
-            .target = if (b) |q| q.id else 0,
-            .last_position = if (b) |q| q.pos else null,
-            .recheck = b == null,
-            .timer = config.delay,
-        };
-    }
+// OnSwitchedTo (1138c20) looks for an existing target immediately.
+// Use the preceding world before the next frame can spawn a new bloon.
+pub fn init(world: ?*const World, config: Config, camo: bool) Pilot {
+    const b = if (world) |w| choose(w, camo, null, config) else null;
+    return .{
+        .target = if (b) |q| q.id else 0,
+        .last_position = if (b) |q| q.pos else null,
+        .recheck = b == null,
+        .timer = config.delay,
+    };
+}
 
-    fn find(p: Pilot, world: *const World) ?*const Bloon {
-        if (p.target == 0) return null;
-        return &world.bloons.items[world.indexOf(p.target) orelse return null];
-    }
+fn find(p: Pilot, world: *const World) ?*const Bloon {
+    if (p.target == 0) return null;
+    return &world.bloons.items[world.indexOf(p.target) orelse return null];
+}
 
-    // GetRandomFlyoverPosition (11385b0). Both draws are from the shared
-    // BufferedRandom. The random point lies about the map origin.
-    fn randomDestination(p: *Pilot, world: *World) Vec {
-        const negative = world.rng.between(0, 2) == 0;
-        const increment = world.rng.single() * 130 + 50;
-        p.random_angle += if (negative) -increment else increment;
-        return Vec.forward(p.random_angle).scaled(100);
-    }
-};
+// GetRandomFlyoverPosition (11385b0). Both draws are from the shared
+// BufferedRandom. The random point lies about the map origin.
+fn randomDestination(p: *Pilot, world: *World) Vec {
+    const negative = world.rng.between(0, 2) == 0;
+    const increment = world.rng.single() * 130 + 50;
+    p.random_angle += if (negative) -increment else increment;
+    return Vec.forward(p.random_angle).scaled(100);
+}
 
 // GetBloonTarget (1138330) asks for First with global range. Adjacent
 // reacquisition compares the signed Vector3.AngleBetween (1287190) against
@@ -158,13 +128,13 @@ pub fn advance(s: *air.State, world: *World, flight: Flight, w: model.Weapon) vo
     const camo = world.attack(w.attack).camo;
     const p = &s.wing;
     p.timer -= dt;
-    var target = p.find(world);
+    var target = find(p.*, world);
     if (p.flyover == null) {
         if (target == null) {
             if (p.last_position) |previous| {
                 target = choose(world, camo, s, cfg);
                 if (target == null) p.flyover = previous;
-            } else p.flyover = p.randomDestination(world);
+            } else p.flyover = randomDestination(p, world);
         }
     } else if (p.recheck and p.timer <= 0) {
         if (target != null) {
@@ -200,7 +170,7 @@ pub fn advance(s: *air.State, world: *World, flight: Flight, w: model.Weapon) vo
     } else {
         p.target = 0;
         p.last_position = null;
-        p.flyover = p.randomDestination(world);
+        p.flyover = randomDestination(p, world);
         p.recheck = true;
         p.timer = cfg.delay;
     }

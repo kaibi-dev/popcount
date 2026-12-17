@@ -1,0 +1,107 @@
+const model = @import("../model.zig");
+const std = @import("std");
+
+pub const Momentum = struct {
+    threshold: f32,
+    increase: f32,
+    limit: u32,
+    timeout: u32,
+    cap: f32,
+    amount: f32,
+    pending: f32,
+    quiet: u32,
+    stacks: u32,
+    opening: bool = false,
+
+    pub fn hit(self: *Momentum, amount: u64) void {
+        const value: f32 = @floatFromInt(amount);
+        self.opening = false;
+        self.pending += if (self.cap > 0) @min(self.cap, value) else value;
+    }
+
+    pub fn advance(self: *Momentum) void {
+        if (self.pending > 0) {
+            self.quiet = 0;
+            self.amount += self.pending;
+            self.pending = 0;
+        } else {
+            self.quiet +|= 1;
+        }
+        self.stacks = @intFromFloat(@min(@as(f32, @floatFromInt(self.limit)), self.amount / self.threshold));
+        // DamageBasedAttackSpeed.Process (10457c0) calls UpdateRate
+        // before clearing the accumulated damage at the idle deadline.
+        if (!self.opening and self.quiet >= self.timeout) self.amount = 0;
+    }
+};
+
+pub const Factor = struct {
+    kind: enum { leak, distance, standoff, zone },
+    values: [4]f32,
+};
+
+pub const Critical = struct { lower: u32, upper: u32, payload: u32 };
+
+pub const Rules = struct {
+    heat: ?Heat = null,
+    minimum: f32 = 0,
+    critical: ?Critical = null,
+    life_rate: ?[3]f32 = null,
+    life_pierce: ?[2]f32 = null,
+    factors: []const Factor = &.{},
+    empty_clip: bool = false,
+    crit_roll: ?[4]f32 = null,
+};
+
+pub const Heat = struct { limit: u32, threshold: u32, bonus: f32, reset: u32, burn: u32, area: u32 };
+
+pub const Alternate = struct { interval: u32, priority: i32, attack: u32 };
+
+pub const Combo = struct { maximum: u32, increase: f32, reset: u32 };
+
+pub const State = struct {
+    focused: bool = false,
+    marked: u32 = 0,
+    counts: [4]u32 = @splat(0),
+
+    heat: u32 = 0,
+    last_fire: u32 = 0,
+    initial_lives: f32 = 0,
+    loss_origin: f32 = 0,
+    next_critical: u32 = 0,
+    attempts: u32 = 0,
+    pierce_fraction: f32 = 0,
+    life_fraction: f32 = 0,
+
+    // AlternateProjectile.GetAnimation (f8e240) increments each counter.
+    // GetProjectile (f8e680) defers a lower-priority shot by one volley.
+    pub fn choose(self: *State, options: []const Alternate) u32 {
+        var selected: ?usize = null;
+        for (options, 0..) |q, i| {
+            self.counts[i] = if (self.counts[i] >= q.interval) 1 else self.counts[i] + 1;
+            if (self.counts[i] == q.interval and (selected == null or q.priority >= options[selected.?].priority)) selected = i;
+        }
+        const winner = options[selected orelse return model.none];
+        for (options, 0..) |q, i| {
+            if (q.priority < winner.priority and self.counts[i] == q.interval) self.counts[i] -= 1;
+        }
+        return winner.attack;
+    }
+
+    // Weapon.Emit (f40350) accumulates per projectile. A carry adds a
+    // whole hit without removing the projectile's own fractional pierce.
+    pub fn emittedPierce(self: *State, pierce: f32) f32 {
+        self.pierce_fraction += pierce - @trunc(pierce);
+        if (self.pierce_fraction < 1) return pierce;
+        self.pierce_fraction -= 1;
+        return pierce + 1;
+    }
+
+    pub fn extra(self: *State, life: [2]f32, lives: f64, pierce: f32) f32 {
+        const gained = std.math.clamp(@as(f32, @floatCast(lives)) - self.initial_lives, 0, life[1]);
+        const bonus = gained * life[0] * pierce;
+        self.life_fraction += bonus - @floor(bonus);
+        const carry = self.life_fraction >= 1;
+        if (carry) self.life_fraction -= 1;
+        return @floor(bonus) + @as(f32, @floatFromInt(@intFromBool(carry)));
+    }
+};

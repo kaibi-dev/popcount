@@ -176,7 +176,7 @@ const Slots = struct {
             flight.order = t.wing_order;
             flight.config.speed *= s.m.powers.dart_rate;
             if (previous_order != flight.order) {
-                setup.initial.wing = .init(s.source, flight.config, t.camo);
+                setup.initial.wing = @import("../towers/air/wingmonkey.zig").init(s.source, flight.config, t.camo);
                 setup.initial.destination = setup.initial.pos;
             }
         }
@@ -464,7 +464,7 @@ const Slots = struct {
         var recipient: u32 = none;
         if (s.m.recipes.active() or t.terrain.coating.ammo != 0) {
             recipient = @intCast(s.allies.items.len);
-            var ally = @import("../towers/mixture.zig").Ally.from(s.m, t);
+            var ally = @import("../towers/mixture.zig").from(s.m, t);
             if (s.source) |old| {
                 for (old.data.allies) |q| if (q.owner == t.id) {
                     ally.state = q.state;
@@ -758,7 +758,7 @@ const Slots = struct {
             // A support update can change the base rate without replacing
             // the weapon. Keep the last emission and any pending windup.
             const weapon = world.data.weapons[index];
-            if (weapon.variants == null) c.refreshRate(world, weapon);
+            if (weapon.variants == null) @import("../towers/weapon.zig").refreshRate(c, world, weapon);
             c.spent_ammo = 0;
             c.bird = bird;
             const a = s.alloc;
@@ -853,7 +853,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
                 break;
             } else {
                 actor.slot = @intCast(slots.list.items.len);
-                try slots.list.append(a, .{ .owner = tower.id, .attack = actor.attack(), .mode = .Close, .pos = tower.pos, .height = tower.terrain.height, .income = slots.income, .ready = 0 });
+                try slots.list.append(a, .{ .owner = tower.id, .attack = @import("../maps/map_actor.zig").attack(actor.*), .mode = .Close, .pos = tower.pos, .height = tower.terrain.height, .income = slots.income, .ready = 0 });
             }
         }
     }
@@ -913,7 +913,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
             current.shred_hit = previous.shred_hit;
         }
     }
-    if (data.encounters.len != 0) try w.boss.restore(m, &w, old);
+    if (data.encounters.len != 0) try @import("../boss/state.zig").restore(&w.boss, m, &w, old);
     try @import("../towers/air/door_gunner.zig").bind(m, &w, slots.list.items[0..data.firing]);
     w.map_speed = m.maps.gizmos.speed * m.powers.bloon_speed;
     w.map_counters = m.maps.fire.counters;

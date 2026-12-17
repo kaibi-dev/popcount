@@ -169,7 +169,7 @@ pub const List = struct {
         }
         if (m.corvus) |*c| {
             const owner = towerSlot(m, c.id) orelse return error.MissingSpirit;
-            for (c.book.spells) |*s| if (c.allowed(m, s)) try list.add(.{ .op = @backingInt(sim.Op.spell), .path = s.index }, .{ .slot = owner });
+            for (c.book.spells) |*s| if (@import("../towers/heroes/corvus.zig").allowed(c, m, s)) try list.add(.{ .op = @backingInt(sim.Op.spell), .path = s.index }, .{ .slot = owner });
         }
         if (m.geraldo.hero >= 0) try list.items();
         if (!list.config.controllerOnly and m.data().powers.len > 0) try list.powers();
@@ -198,7 +198,7 @@ pub const List = struct {
                     const w = &(try list.bound()).world.?;
                     for (w.data.graves) |*g| {
                         if (g.owner != t.id) continue;
-                        _ = g.destination(w, q.pos) catch continue;
+                        _ = @import("../towers/necro.zig").destination(g, w, q.pos) catch continue;
                         break;
                     } else continue;
                 }

@@ -258,7 +258,7 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         .hp = q.hp,
         .x = q.pos.x,
         .y = q.pos.y,
-        .z = if (bloon_z) actor.height(world) else 0,
+        .z = if (bloon_z) @import("../bloons/geometry.zig").height(actor, world) else 0,
         .distance = q.distance,
         .leak = q.leak,
     };

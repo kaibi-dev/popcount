@@ -1,6 +1,5 @@
 //! A bite either pulls its victim home or latches to the surviving layer.
 //! GreatWhiteEffect.SetGrabbedBloon 0136AC20, CreateGreatWhiteEffect.Collide 00FC6A30.
-const std = @import("std");
 const model = @import("../catalog/model.zig");
 const Vec = @import("../core/track.zig").Vec;
 const World = @import("../sim/world.zig").World;
@@ -9,86 +8,38 @@ const Emission = @import("../combat/projectile.zig").Emission;
 const Bloon = @import("../bloons/bloon.zig").Bloon;
 const seconds: f32 = 1.0 / 60.0;
 
-pub const Rules = struct {
-    layer: u32,
-    promoted: u32 = 0,
-    max_rbe: u64,
-    scale: f32,
-    max_time: f32,
-    dps: f32,
-    percent: f32,
-    speed: f32,
-    detach: u32,
-    latch_age: u32,
-    rate: u32,
-    interval: u32,
-    post: u32,
-    thrash: u32,
+pub const Rules = @import("../catalog/types/companions.zig").Shark.Rules;
+pub const Drag = @import("../catalog/types/companions.zig").Shark.Drag;
 
-    fn pulls(self: Rules, m: model.Layer) bool {
-        return m.number <= self.layer and !m.unpullable and (!m.rock or self.percent > 0) and
-            m.below + m.hp < self.max_rbe;
-    }
-
-    fn duration(self: Rules, m: model.Layer, hp: u32) f32 {
-        var t: f32 = undefined;
-        if (!m.moab) {
-            const extra: f32 = if (m.lead) 2 else 0;
-            t = (@sqrt(m.leak) + 1 + extra) * 0.25 * self.scale;
-        } else {
-            t = if (self.dps == 0) self.max_time else @as(f32, @floatFromInt(hp)) / self.dps;
-            if (self.percent > 0) t = @min(t, @as(f32, @floatFromInt(m.hp)) * self.percent);
-            if (self.percent == 0 or !m.bad) t = @min(t, self.max_time);
+fn update(self: *Drag, world: *World, slot: u32) !bool {
+    const rules = world.attack(self.bite).shark.?;
+    var pos: Vec = undefined;
+    if (self.victim != 0) {
+        const index = world.indexOf(self.victim);
+        if (world.tick >= self.ends or index == null or !self.matches(world.bloons.items[index.?])) {
+            world.cycles[slot].limited_until = world.tick + rules.detach;
+            return false;
         }
-        return std.math.clamp(t, 1, 30);
+        pos = world.bloons.items[index.?].pos;
+    } else {
+        if (world.tick >= self.ends) return false;
+        const age: f32 = @floatFromInt(world.tick - self.started);
+        const span: f32 = @floatFromInt(self.ends - self.started);
+        pos = self.origin.add(self.destination.sub(self.origin).scaled(age / span));
     }
-};
-
-pub const Drag = struct {
-    wave: u32 = 0,
-    bite: u32,
-    origin: Vec,
-    destination: Vec,
-    started: u32,
-    ends: u32,
-    next: u32,
-    victim: u32 = 0,
-    layer: u32,
-
-    fn matches(self: Drag, b: Bloon) bool {
-        return b.id == self.victim and b.layer == self.layer and b.hp > 0 and !b.invulnerable;
+    if (world.tick >= self.next) {
+        const request = Emission{ .weapon = slot, .attack = rules.thrash, .pos = pos };
+        try request.release(world);
+        self.next = world.tick + if (self.victim == 0) rules.interval else rules.rate;
     }
-
-    fn update(self: *Drag, world: *World, slot: u32) !bool {
-        const rules = world.attack(self.bite).shark.?;
-        var pos: Vec = undefined;
-        if (self.victim != 0) {
-            const index = world.indexOf(self.victim);
-            if (world.tick >= self.ends or index == null or !self.matches(world.bloons.items[index.?])) {
-                world.cycles[slot].limited_until = world.tick + rules.detach;
-                return false;
-            }
-            pos = world.bloons.items[index.?].pos;
-        } else {
-            if (world.tick >= self.ends) return false;
-            const age: f32 = @floatFromInt(world.tick - self.started);
-            const span: f32 = @floatFromInt(self.ends - self.started);
-            pos = self.origin.add(self.destination.sub(self.origin).scaled(age / span));
-        }
-        if (world.tick >= self.next) {
-            const request = Emission{ .weapon = slot, .attack = rules.thrash, .pos = pos };
-            try request.release(world);
-            self.next = world.tick + if (self.victim == 0) rules.interval else rules.rate;
-        }
-        return true;
-    }
-};
+    return true;
+}
 
 pub fn advance(world: *World) !void {
     world.dragging = false;
     for (world.cycles[0..world.data.firing], 0..) |*c, i| {
         if (c.drag) |*d| {
-            if (world.data.weapons[i].muted_until == model.none or !try d.update(world, @intCast(i))) {
+            if (world.data.weapons[i].muted_until == model.none or !try update(d, world, @intCast(i))) {
                 c.drag = null;
             } else world.dragging = true;
         }

@@ -3,8 +3,7 @@
 //! outside the bracket. GetNewTarget (1019de0) retains just the bloon.
 const std = @import("std");
 const Vec = @import("../core/track.zig").Vec;
-
-pub const Bracket = struct { path: u32, distance: f32 };
+pub const Bracket = @import("../catalog/types/projectiles.zig").Seeking.Bracket;
 
 pub fn inBlimpQuery(distance2: f32, range: f32) bool {
     const radius = range + 40;
@@ -38,6 +37,4 @@ pub const Search = struct {
     }
 };
 
-pub fn offset(axis: Vec, circle: [3]f32) Vec {
-    return .{ .x = axis.y * circle[0] + axis.x * circle[1], .y = axis.y * circle[1] - axis.x * circle[0] };
-}
+pub const offset = @import("../catalog/types/projectiles.zig").Seeking.offset;

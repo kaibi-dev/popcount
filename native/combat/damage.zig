@@ -1,12 +1,13 @@
 //! Damage and child emission are one transaction. A child can be seen by the
 //! next shot in the same frame, but never by an earlier hit on its parent.
 const std = @import("std");
+const bloon = @import("../bloons/bloon.zig");
+const eval = @import("eval.zig");
 const status = @import("../bloons/status.zig");
 const model = @import("../catalog/model.zig");
 const World = @import("../sim/world.zig").World;
 const Shot = @import("projectile.zig").Shot;
-
-const Bloon = @import("../bloons/bloon.zig").Bloon;
+const Bloon = bloon.Bloon;
 
 // BloonPropertyHelper.DestroysProjectilesIfImmune (5165e0). The static
 // dictionary maps Frigid to White | Purple. Only that mask adds White
@@ -39,7 +40,7 @@ fn sibling(world: *World, shot: ?*Shot, parent: Bloon, layer: u32) !usize {
     if (shot) |source| {
         if (!source.hasHit(child.id)) try source.remember(world.alloc, child.id);
     }
-    try child.degrade(world, layer, true);
+    try bloon.degrade(&child, world, layer, true);
     const index = world.bloons.items.len;
     try world.bloons.append(world.alloc, child);
     return index;
@@ -60,7 +61,7 @@ pub fn strike(world: *World, shot: *Shot, target: usize) !void {
 
 // MorphBloon.Collide credits non-regrown health before disabling child
 // creation and updating the existing bloon. This is not a paid pop.
-fn morph(world: *World, shot: *const Shot, b: *@import("../bloons/bloon.zig").Bloon, to: u32) !void {
+fn morph(world: *World, shot: *const Shot, b: *bloon.Bloon, to: u32) !void {
     const layer = world.data.layers[b.layer];
     if (!layer.morphable) return;
     if (!b.unpaid and !world.data.weapons[shot.weapon].sold) {
@@ -89,17 +90,17 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     var layer = world.data.layers[b.layer];
     const age = shot.elapsed + 1;
     if (shot.pierce < a.cost(layer, true)) return;
-    if (a.trap) |trap| if (!trap.allows(shot, layer)) return;
+    if (a.trap) |trap| if (!@import("../towers/trap.zig").allows(trap, shot, layer)) return;
     if (b.effects.len > 0) for (b.effects) |e| {
         b.removed |= world.data.effects[e.spec].on_collision;
     };
-    if (world.resistance != null) try b.preCollision(world, shot.id);
+    if (world.resistance != null) try bloon.preCollision(b, world, shot.id);
     try shot.remember(world.alloc, b.id);
     shot.motion.allow_first = false;
     // DamageInRingRadius.Collide (fd7890) uses Vector3Boxed.Distance
     // (1286250), including elevation even for planar collisions.
     if (a.inner_ring > 0) {
-        const dz = shot.height - b.height(world);
+        const dz = shot.height - @import("../bloons/geometry.zig").height(b, world);
         if (@sqrt(shot.pos.sub(b.pos).len2() + dz * dz) < shot.radius * a.inner_ring) {
             shot.consume(a.cost(layer, false));
             return;
@@ -134,7 +135,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         }
     }
     for (a.cleanses) |cleanse| {
-        if (try cleanse.apply(world, b, shot.weapon, base > 0 and b.properties(layer) & a.immune == 0)) {
+        if (try @import("impact.zig").apply(&cleanse, world, b, shot.weapon, base > 0 and b.properties(layer) & a.immune == 0)) {
             try degrade(world, shot, target, cleanse.pop, shot.weapon, b.hp, &.{});
             b = &world.bloons.items[target];
         }
@@ -173,18 +174,18 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         }
     }
     if (a.trap) |trap| {
-        try trap.eat(world, shot, target);
+        try @import("../towers/trap.zig").eat(trap, world, shot, target);
         return;
     }
     if (a.morph != model.none) return morph(world, shot, b, a.morph);
-    var points = a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
-    if (a.triggers.len > 0) try shot.trigger(world, .contact, b.*, points > 0);
-    if (a.rime) |rime| try rime.hit(world, shot, b);
+    var points = eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
+    if (a.triggers.len > 0) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
+    if (a.rime) |rime| try @import("../towers/frost.zig").hit(rime, world, shot, b);
     if (a.detonate > 0 and b.frozen) {
         base +|= try @import("../towers/frost.zig").detonate(world, b, a.detonate);
-        points = a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
+        points = eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
     }
-    if (a.psi) |psi| return psi.apply(world, shot, b);
+    if (a.psi) |psi| return @import("../towers/heroes/psi.zig").apply(psi, world, shot, b);
     if (a.contact_delay != 0) shot.motion.last_contact = world.tick;
     if (a.bounce) |bounce| {
         if (shot.pierce > 0 and shot.motion.bounces < bounce.limit) {
@@ -198,14 +199,14 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     try status.clear(world, b, a.remove);
     const collector = world.data.weapons[shot.weapon].scrapper;
     if (a.capture) |c| {
-        if (!c.storage and collector != model.none) try world.scrappers[collector].attach(world, collector, b);
+        if (!c.storage and collector != model.none) try @import("../towers/scrapper.zig").attach(&world.scrappers[collector], world, collector, b);
     }
     world.after.clearRetainingCapacity();
     for (a.effects) |id| {
         const spec = &world.data.effects[id];
         if (b.shield_hits != 0 and (spec.on_damage or spec.kind == .SlowOnPopModel)) continue;
         if (spec.kind == .SlowOnPopModel and points < b.health()) continue;
-        if (spec.on_damage and a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0) == 0) continue;
+        if (spec.on_damage and eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0) == 0) continue;
         if (spec.kind == .AddBehaviorToSingleBloonModel) {
             // AddBehaviorToSingleBloon.Collide (fa6fe0) clears the old
             // target by mutation id. Bounces cannot transfer this mark.
@@ -218,7 +219,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
             }
         }
         if (spec.chance > 0) {
-            if (!spec.filter.allows(layer, b, world) or world.rng.double() > spec.chance) continue;
+            if (!eval.allows(spec.filter, layer, b, world) or world.rng.double() > spec.chance) continue;
         }
         if (spec.after and base > 0) {
             try world.after.append(world.alloc, id);
@@ -228,12 +229,12 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     if (a.rules) |rules| if (rules.crit_roll) |crit| {
         if (shot.motion.rolled == null) shot.motion.rolled = world.rng.double() <= shot.motion.crit_chance;
         if (shot.motion.rolled.?) {
-            const initial: f32 = @floatFromInt(a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0));
+            const initial: f32 = @floatFromInt(eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0));
             points = @intFromFloat(@max(0, model.roundEven(initial * crit[2] + crit[3])));
         }
     };
     if (b.effects.len > 0) {
-        if (!(shot.motion.rolled orelse false)) points = a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
+        if (!(shot.motion.rolled orelse false)) points = eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
         if (world.data.weapons[shot.weapon].marks) {
             for (b.effects) |effect| {
                 const multiplier = world.data.effects[effect.spec].mark;
@@ -445,7 +446,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             } else if (i != 0) {
                 _ = try sibling(world, shot, original, child_id);
             } else {
-                try world.bloons.items[task.index].degrade(world, child_id, false);
+                try bloon.degrade(&world.bloons.items[task.index], world, child_id, false);
                 if (carry > 0) work.current = .{ .index = task.index, .damage = carry };
             }
         }
@@ -479,11 +480,11 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
         world.bloons.items[target].layer = source_layer;
     if (first_child != world.bloons.items.len) {
         spread(world, target, first_child);
-        for (world.bloons.items[first_child..]) |*child| try child.enterZones(world);
+        for (world.bloons.items[first_child..]) |*child| try bloon.enterZones(child, world);
         const parent = &world.bloons.items[target];
         if (parent.held_by != model.none) {
             for (world.bloons.items[first_child..]) |*child| {
-                if (child.hp > 0) try world.scrappers[parent.held_by].inherit(world, parent.id, child);
+                if (child.hp > 0) try @import("../towers/scrapper.zig").inherit(&world.scrappers[parent.held_by], world, parent.id, child);
             }
         }
     }
@@ -508,7 +509,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     if (world.corvus) |*manager| {
         if (a.mana != null and cycle.damage > dealt) manager.add(@intCast(@min(800, cycle.damage - dealt)));
         if (cycle.pops != before and manager.haunted_mana != null) for (rewards) |e| {
-            if (world.data.effects[e.spec].haunt) |rule| try manager.popped(world, rule, hit_position);
+            if (world.data.effects[e.spec].haunt) |rule| try @import("../towers/heroes/corvus.zig").popped(manager, world, rule, hit_position);
         };
     }
     try world.economy.pop(world, slot, cash * world.data.weapons[slot].income + additive * world.data.economy.multiplier);

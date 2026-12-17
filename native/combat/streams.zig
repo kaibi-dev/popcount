@@ -4,35 +4,29 @@ const track = @import("../core/track.zig");
 const Vec = track.Vec;
 const World = @import("../sim/world.zig").World;
 const Emission = @import("projectile.zig").Emission;
+pub const Spec = @import("../catalog/types/projectiles.zig").Streams.Spec;
 
-pub const Spec = struct {
-    attack: u32,
-    interval: u32,
-    offset: f32,
-    jitter: f32,
-
-    pub fn advance(s: Spec, world: *World) !void {
-        if (world.clock % s.interval != 0) return;
-        const weapons = world.data.weapons[0..world.data.firing];
-        for (weapons, 0..) |*a, i| {
-            if (!a.stream) continue;
-            const first = Segment.get(world, s, i) orelse continue;
-            for (weapons[i + 1 ..], i + 1..) |*b, j| {
-                if (!b.stream or a.owner == b.owner) continue;
-                const second = Segment.get(world, s, j) orelse continue;
-                var pos = first.crossing(second) orelse continue;
-                if (s.jitter > 0) {
-                    const distance: f32 = @floatCast(world.rng.double() * s.jitter);
-                    const angle: f32 = @floatCast(world.rng.double() * 360);
-                    pos = pos.add(Vec.forward(angle).scaled(distance));
-                }
-                const shot = Emission{ .weapon = @intCast(i), .attack = s.attack, .pos = pos, .height = world.data.terrain.elevation(pos) };
-                try shot.release(world);
-                try world.flush();
+pub fn advance(s: Spec, world: *World) !void {
+    if (world.clock % s.interval != 0) return;
+    const weapons = world.data.weapons[0..world.data.firing];
+    for (weapons, 0..) |*a, i| {
+        if (!a.stream) continue;
+        const first = Segment.get(world, s, i) orelse continue;
+        for (weapons[i + 1 ..], i + 1..) |*b, j| {
+            if (!b.stream or a.owner == b.owner) continue;
+            const second = Segment.get(world, s, j) orelse continue;
+            var pos = first.crossing(second) orelse continue;
+            if (s.jitter > 0) {
+                const distance: f32 = @floatCast(world.rng.double() * s.jitter);
+                const angle: f32 = @floatCast(world.rng.double() * 360);
+                pos = pos.add(Vec.forward(angle).scaled(distance));
             }
+            const shot = Emission{ .weapon = @intCast(i), .attack = s.attack, .pos = pos, .height = world.data.terrain.elevation(pos) };
+            try shot.release(world);
+            try world.flush();
         }
     }
-};
+}
 
 const Segment = struct {
     from: Vec,

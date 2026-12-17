@@ -5,41 +5,9 @@ const Match = @import("../../sim/match.zig").Match;
 const World = @import("../../sim/world.zig").World;
 const Layer = @import("../../catalog/model.zig").Layer;
 const Bloon = @import("../../bloons/bloon.zig").Bloon;
-
-pub const Spec = struct {
-    duration: u32,
-    cooldown: u32,
-    scale: f32,
-    rate: f32,
-    range: f32,
-    value: f32,
-    highest: ?u32,
-};
-
-pub const State = struct {
-    last: ?u32 = null,
-    expires: u32 = 0,
-
-    // OnLivesLost (10eb7a0). The two time windows are inclusive.
-    fn trigger(s: *State, now: u32, spec: *const Spec, bonus: f32) bool {
-        if (s.last) |at| {
-            const frames: f32 = @floatFromInt(spec.cooldown);
-            const speed = @max(0.01, 1 + spec.scale + bonus);
-            const delay: u32 = @intFromFloat(@min(1.0e9, (1 / speed) * frames * 0.016666668 * 60));
-            if (now -| at <= spec.duration +| delay) return false;
-        }
-        s.last = now;
-        s.expires = now +| spec.duration +| 1;
-        return true;
-    }
-};
-
-pub const Entry = struct {
-    slot: u32,
-    spec: *const Spec,
-    state: State,
-    bonus: f32,
-};
+pub const Spec = @import("../../catalog/types/heroes.zig").Vigilante.Spec;
+pub const State = @import("../../sim/state/heroes.zig").Vigilante.State;
+pub const Entry = @import("../../sim/state/heroes.zig").Vigilante.Entry;
 
 pub fn bind(w: *World, m: *const Match) !void {
     var entries: std.ArrayList(Entry) = .empty;

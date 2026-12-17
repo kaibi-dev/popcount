@@ -2,7 +2,6 @@
 //! Placement, upgrades and combat still go through the regular match.
 const std = @import("std");
 const Match = @import("../sim/match.zig").Match;
-const Bloon = @import("../bloons/bloon.zig").Bloon;
 const model = @import("../catalog/model.zig");
 
 pub fn prepare(m: *Match) !void {
@@ -35,13 +34,13 @@ pub fn wave(m: *Match, distance: f32, indices: []const u32) !void {
     w.data.paths = paths;
     for (indices, 0..) |index, i| {
         const layer = w.data.layers[index];
-        var b = Bloon.spawn(w, model.Spawn{ .layer = index, .path = id, .frame = 0, .hp = layer.hp });
+        var b = @import("../bloons/bloon.zig").spawn(w, model.Spawn{ .layer = index, .path = id, .frame = 0, .hp = layer.hp });
         b.distance = @max(b.distance, distance - @as(f32, @floatFromInt(4 * i)));
         b.pos = path.point(cache, b.distance);
         if (layer.circles.len > 0) b.orient(path.heading(b.distance));
         b.affect(path, layer);
         try w.bloons.append(w.alloc, b);
-        try w.onSpawn(w.bloons.items.len - 1);
+        try @import("../sim/round.zig").onSpawn(w, w.bloons.items.len - 1);
     }
     m.next_bloon = w.next_bloon;
     m.next_shot = w.next_shot;
@@ -79,7 +78,7 @@ pub fn activateForm(m: *Match, a: std.mem.Allocator, current: bool) ![]const []c
         if (s.effect(.sequence)) |e| {
             var distance = std.math.inf(f32);
             for (m.catalog.grid[m.tower(owner).?.shop]) |site| {
-                if (e.sequence.site(m, s.sequence, site.pos) == null) continue;
+                if (@import("../towers/engineer.zig").site(e.sequence, m, s.sequence, site.pos) == null) continue;
                 const d = site.pos.sub(m.cursor orelse m.tower(owner).?.pos).len2();
                 if (d >= distance) continue;
                 q.pos = site.pos;

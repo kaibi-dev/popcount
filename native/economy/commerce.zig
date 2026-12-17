@@ -1,37 +1,12 @@
 //! Merchant income, trade support and stacked resale modifiers.
-const std = @import("std");
+const specs = @import("../catalog/types/income.zig");
 const sim = @import("../sim/match.zig");
 const model = @import("../catalog/model.zig");
 const variants = @import("../towers/variants.zig");
 const within = @import("../towers/support.zig").within;
-
-pub const Cashback = struct {
-    group: u8,
-    targets: u64,
-    value: f32,
-    limit: u32,
-    cap: f32,
-};
-
-pub const Empire = struct {
-    limit: u32,
-    merchant: f32,
-    favoured: f32,
-    damage: f32,
-    modifiers: [2]model.Modifier,
-};
-
-pub const Config = struct {
-    sell: f32 = 0,
-    cashback: ?Cashback = null,
-    additional: ?Cashback = null,
-    merchant: bool = false,
-    empire: ?Empire = null,
-    market: ?struct { multiplier: f32, limit: u32 } = null,
-    flagship: f32 = 1,
-    naval_paragon: f32 = 1,
-    naval: enum { none, always, water } = .none,
-};
+pub const Cashback = specs.Commerce.Cashback;
+pub const Empire = specs.Commerce.Empire;
+pub const Config = specs.Commerce.Config;
 
 pub const State = struct {
     resale: f32 = 0,

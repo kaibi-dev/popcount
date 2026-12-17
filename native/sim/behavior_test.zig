@@ -1,8 +1,16 @@
 //! Small transitions with no dependency on the game, tapes or exported assets.
 const std = @import("std");
+const projectile = @import("../combat/projectile.zig");
+const flight = @import("../combat/flight.zig");
+const bloon = @import("../bloons/bloon.zig");
+const weapons = @import("../towers/weapon.zig");
+const rounds = @import("round.zig");
+const eval = @import("../combat/eval.zig");
+const line = @import("../combat/line.zig");
+const impact = @import("../combat/impact.zig");
 const model = @import("../catalog/model.zig");
 const World = @import("world.zig").World;
-const Bloon = @import("../bloons/bloon.zig").Bloon;
+const Bloon = bloon.Bloon;
 const status = @import("../bloons/status.zig");
 const damage = @import("../combat/damage.zig");
 const variants = @import("../towers/variants.zig");
@@ -61,7 +69,7 @@ test "a line samples each diameter once and ages without another collision pass"
     var a = attack;
     a.line = .{ .to_target = true, .from_target = 0, .speed = 0, .through = true, .shared = false, .first = model.none, .end = model.none };
     w.data.attacks = &.{a};
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -74,23 +82,23 @@ test "a line samples each diameter once and ages without another collision pass"
         .radius = 5,
         .origin = .{},
     };
-    var beam = @import("../combat/line.zig").State{};
+    var beam = line.State{};
     // The center is nine units off the ray but more than ten from
     // either sample at x = 5 and x = 15.
     w.bloons.items[0].pos = .{ .x = 10, .y = 9 };
     try w.collisions.beginFill(w.alloc, 1);
     w.collisions.add(0, w.bloons.items[0].pos, target.radius);
-    try beam.emit(&w, a.line.?, &shot, .{}, .{ .x = 20 });
+    try line.emit(&beam, &w, a.line.?, &shot, .{}, .{ .x = 20 });
     try equal(0, w.contacts.items.len);
     w.bloons.items[0].pos.x = 5;
-    for (0..3) |_| try shot.checkCollisions(&w);
+    for (0..3) |_| try projectile.checkCollisions(&shot, &w);
     try equal(0, shot.ttl);
     try equal(8, shot.pierce);
     try equal(1, w.bloons.items[0].hp);
     var next = shot;
     next.ttl = 3;
     next.elapsed = 0;
-    try beam.emit(&w, a.line.?, &next, .{}, .{ .x = 20 });
+    try line.emit(&beam, &w, a.line.?, &next, .{}, .{ .x = 20 });
     try equal(1, w.contacts.items.len);
     try equal(0, w.bloons.items[0].hp);
 }
@@ -107,11 +115,11 @@ test "removing fortification credits effective health including descendants" {
     var w = try setup(arena.allocator(), &layers, &.{});
     const b = &w.bloons.items[0];
     b.hp = 6;
-    const clean = @import("../combat/impact.zig").Cleanse{ .layers = &.{ 1, 1 }, .damage = false, .exclude = 0, .require = 0, .lead = 0 };
-    try expect(!try clean.apply(&w, b, 0, false));
+    const clean = impact.Cleanse{ .layers = &.{ 1, 1 }, .damage = false, .exclude = 0, .require = 0, .lead = 0 };
+    try expect(!try impact.apply(&clean, &w, b, 0, false));
     try equal(3, b.hp);
     try equal(43, w.cycles[0].damage);
-    try expect(!try clean.apply(&w, b, 0, false));
+    try expect(!try impact.apply(&clean, &w, b, 0, false));
     try equal(43, w.cycles[0].damage);
 }
 
@@ -124,7 +132,7 @@ test "an attack after movement selects the old segment and aims at the live acto
     w.caches = &.{.{ .count = points.len, .points = &points, .heights = null, .height_count = 0 }};
     w.cached = true;
     w.bloons.items[0].pos.x = 20;
-    const select = @import("../bloons/bloon.zig").select;
+    const select = bloon.select;
     const weapon = w.data.weapons[0];
     try expect(select(&w, weapon, &attack, null, null) == null);
     w.targets.segments = &.{.{ .path = 0, .distance = 6.9 }};
@@ -155,14 +163,14 @@ test "the extra shot shares the alternate projectile and leaves the next trigger
     const cycle = &w.cycles[0];
     cycle.volley = 1;
     cycle.fraction = 1.25;
-    try cycle.advance(&w, 0, .{ .id = host.id });
+    try weapons.advance(cycle, &w, 0, .{ .id = host.id });
     try equal(2, w.shots.items.len);
     try equal(1, w.shots.items[0].attack);
     try equal(1, w.shots.items[1].attack);
     try equal(2, cycle.volley);
     w.tick += attack.period;
     w.clock += attack.period;
-    try cycle.advance(&w, 0, .{ .id = host.id });
+    try weapons.advance(cycle, &w, 0, .{ .id = host.id });
     try equal(3, w.shots.items.len);
     try equal(0, w.shots.items[2].attack);
 }
@@ -173,7 +181,7 @@ test "falling projectiles expire before writing the contact height" {
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
     a.fall = .{ .duration = 2, .offset = 2, .expire = true };
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -186,14 +194,14 @@ test "falling projectiles expire before writing the contact height" {
         .radius = 1,
         .origin = .{},
     };
-    for (0..120) |_| shot.motion.advance(&shot, &w, &a);
+    for (0..120) |_| flight.advance(&shot.motion, &shot, &w, &a);
     const airborne = shot.height;
     try expect(airborne > 2);
-    shot.motion.advance(&shot, &w, &a);
+    flight.advance(&shot.motion, &shot, &w, &a);
     try equal(1, shot.ttl);
     try equal(airborne, shot.height);
     a.fall.?.expire = false;
-    shot.motion.advance(&shot, &w, &a);
+    flight.advance(&shot.motion, &shot, &w, &a);
     try equal(2, shot.height);
 }
 
@@ -203,9 +211,9 @@ test "time scaled damage counts the emission frame and caps the multiplier" {
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
     a.damage_growth = .{ 1, 3, 0.75 };
-    try equal(21, a.damageAt(&host, &w, 16, 26, null, false));
-    try equal(22, a.damageAt(&host, &w, 16, 27, null, false));
-    try equal(48, a.damageAt(&host, &w, 16, 200, null, false));
+    try equal(21, eval.damageAt(&a, &host, &w, 16, 26, null, false));
+    try equal(22, eval.damageAt(&a, &host, &w, 16, 27, null, false));
+    try equal(48, eval.damageAt(&a, &host, &w, 16, 200, null, false));
 }
 
 test "border rebound retains the crossing position until the next step" {
@@ -214,7 +222,7 @@ test "border rebound retains the crossing position until the next step" {
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
     a.border = false;
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -227,18 +235,18 @@ test "border rebound retains the crossing position until the next step" {
         .radius = 1,
         .origin = .{},
     };
-    shot.motion.advance(&shot, &w, &a);
+    flight.advance(&shot.motion, &shot, &w, &a);
     try equal(152, shot.pos.x);
     try equal(-1, shot.dir.x);
-    shot.motion.advance(&shot, &w, &a);
+    flight.advance(&shot.motion, &shot, &w, &a);
     try equal(149, shot.pos.x);
     a.screen_edge = true;
     shot.dir.x = 1;
-    shot.motion.advance(&shot, &w, &a);
+    flight.advance(&shot.motion, &shot, &w, &a);
     try equal(1, shot.ttl);
     try equal(1, shot.dir.x);
     shot.pos.x = 42;
-    shot.motion.advance(&shot, &w, &a);
+    flight.advance(&shot.motion, &shot, &w, &a);
     try equal(42, shot.pos.x);
 }
 
@@ -251,7 +259,7 @@ test "frozen remains require a layer transition and exclude the emitting victim"
     w.data.attacks = &.{ a, attack };
     w.bloons.items[0].hp = 2;
     w.bloons.items[0].pos = .{ .x = 9 };
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 7,
         .weapon = 0,
         .attack = 0,
@@ -289,7 +297,7 @@ test "overlapping lightning rods share a cooldown and exclude their own tower" {
         .interval = 30,
         .expiry = 200,
     });
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 7,
         .weapon = 0,
         .attack = 0,
@@ -373,7 +381,7 @@ test "acid pool targeting fixes the ground point at the start of the windup" {
     w.bloons.items[0].pos = .{ .x = 20 };
     w.bloons.items[0].altitude = 27;
     const cycle = &w.cycles[0];
-    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try weapons.fireAs(cycle, &w, 0, null, w.data.weapons[0]);
     try expect(cycle.pending != null and cycle.pending.?.point != null);
     w.bloons.items[0].pos.x = 25;
     try equal(20, cycle.pending.?.point.?.pos.x);
@@ -392,18 +400,18 @@ test "burst clocks can go negative and the final shot resets the normal reload" 
     w.data.attacks = &.{burst};
     const cycle = &w.cycles[0];
     w.clock = 39;
-    try cycle.fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    try weapons.fireAs(cycle, &w, 0, .{ .id = 1 }, w.data.weapons[0]);
     w.tick += 6;
     w.clock += 6;
-    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try weapons.fireAs(cycle, &w, 0, null, w.data.weapons[0]);
     try equal(-39, w.fires.items[0].last);
     try equal(115, cycle.ready);
     w.tick += 9;
     w.clock += 9;
-    try cycle.fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    try weapons.fireAs(cycle, &w, 0, .{ .id = 1 }, w.data.weapons[0]);
     w.tick += 6;
     w.clock += 6;
-    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try weapons.fireAs(cycle, &w, 0, null, w.data.weapons[0]);
     try equal(54, w.fires.items[1].last);
     try equal(208, cycle.ready);
 }
@@ -415,7 +423,7 @@ test "ring damage uses height and still spends pierce on an excluded contact" {
     var ring = attack;
     ring.inner_ring = 0.5;
     w.data.attacks = &.{ring};
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 1,
         .weapon = 0,
         .attack = 0,
@@ -489,10 +497,10 @@ test "shockwave consumes the application tick before the first movement" {
     w.cycles[0].ready = 1000;
     try status.attach(&w, &w.bloons.items[0], 0, 0, 0);
     for (0..11) |_| {
-        try w.advance();
+        try rounds.advance(&w);
         try equal(20, w.bloons.items[0].distance);
     }
-    try w.advance();
+    try rounds.advance(&w);
     try equal(21, w.bloons.items[0].distance);
     try equal(0, w.bloons.items[0].effects.len);
 }
@@ -578,7 +586,7 @@ test "a split places siblings on their own bend and writes the shared collision 
     path.angles = &.{ 90, 0 };
     w.data.paths = &.{path};
     w.bloons.items[0].orient(30);
-    try w.cycles[0].fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    try weapons.fireAs(&w.cycles[0], &w, 0, .{ .id = 1 }, w.data.weapons[0]);
     try damage.degrade(&w, null, 0, 0, 0, 1, &.{});
     try equal(30, w.bloons.items[0].rotation);
     try equal(90, w.bloons.items[1].rotation);
@@ -609,7 +617,7 @@ test "the last brew charge buffs the projectile and expires before fire observat
     var weapon = w.data.weapons[0];
     weapon.recipient = 0;
     weapon.variants = .{ 0, 0, 1, 1, 1, 1, 0, 1, 1 };
-    try w.cycles[0].fireAs(&w, 0, .{ .id = 1 }, weapon);
+    try weapons.fireAs(&w.cycles[0], &w, 0, .{ .id = 1 }, weapon);
     try equal(2, w.shots.items.len);
     try equal(2, allies[0].state.acid);
     try equal(3, w.shots.items[0].pierce);
@@ -649,19 +657,19 @@ test "a damage stack changes an active reload after this tick's weapon decision"
     c.ready = 116;
     c.last_period = 30;
     shared[0].hit(10);
-    try w.advance();
+    try rounds.advance(&w);
     try equal(0, w.fires.items.len);
     try equal(101, c.ready);
-    try w.advance();
+    try rounds.advance(&w);
     try equal(1, w.fires.items.len);
     try equal(117, c.ready);
     w.lives = 1;
-    try w.advance();
+    try rounds.advance(&w);
     try equal(117, c.ready);
-    try w.advance();
+    try rounds.advance(&w);
     try equal(0, shared[0].amount);
     try equal(1, shared[0].stacks);
-    try w.advance();
+    try rounds.advance(&w);
     try equal(0, shared[0].stacks);
     try equal(117, c.ready);
 }
@@ -680,12 +688,12 @@ test "weapon windup remembers active time and random rate shifts one reload with
     var expected = w.rng;
     const extra: u32 = @intFromFloat(expected.double() * 19);
     const cycle = &w.cycles[0];
-    try cycle.fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    try weapons.fireAs(cycle, &w, 0, .{ .id = 1 }, w.data.weapons[0]);
     try equal(0, w.fires.items.len);
     try equal(8722, cycle.last_emission);
     w.tick += 6;
     w.clock += 6;
-    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try weapons.fireAs(cycle, &w, 0, null, w.data.weapons[0]);
     try equal(1, w.fires.items.len);
     try equal(8722 + extra, w.fires.items[0].last);
     try equal(-1, w.fires.items[0].started);
@@ -700,7 +708,7 @@ test "emission uses the new model offset before a split target has moved" {
     w.bloons.items[0].altitude = 120;
     var weapon = w.data.weapons[0];
     weapon.height = 7;
-    try w.cycles[0].fireAs(&w, 0, .{ .id = 1 }, weapon);
+    try weapons.fireAs(&w.cycles[0], &w, 0, .{ .id = 1 }, weapon);
     try w.flush();
     try equal(1, w.shots.items.len);
     try equal(100, w.shots.items[0].height);
@@ -758,7 +766,7 @@ test "refresh and collision history reset on the projectile turn at the interval
     a.refresh = 6;
     a.clear = 6;
     w.data.attacks = &.{a};
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -773,10 +781,10 @@ test "refresh and collision history reset on the projectile turn at the interval
         .origin = .{},
     };
     try shot.remember(w.alloc, host.id);
-    try shot.travel(&w);
+    try projectile.travel(&shot, &w);
     try equal(24, shot.pierce);
     try expect(shot.hasHit(host.id));
-    try shot.travel(&w);
+    try projectile.travel(&shot, &w);
     try equal(25, shot.pierce);
     try expect(!shot.hasHit(host.id));
 }
@@ -791,7 +799,7 @@ test "Instant wrappers preserve circle offsets and sample fixed targets once" {
     a.at_target = true;
     a.collidable = false;
     a.instant_position = .{ .fixed = false, .expire = false, .ignore_z = false };
-    var missile = @import("../combat/projectile.zig").Shot{
+    var missile = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -808,24 +816,24 @@ test "Instant wrappers preserve circle offsets and sample fixed targets once" {
     };
     var fixed = missile;
     w.bloons.items[0].pos.x = 10;
-    try missile.travel(&w);
+    try projectile.travel(&missile, &w);
     try equal(13, missile.pos.x);
     w.bloons.items[0].pos.x = 11;
-    try missile.travel(&w);
+    try projectile.travel(&missile, &w);
     try equal(14, missile.pos.x);
     a.instant_position = .{ .fixed = true, .expire = true, .ignore_z = true };
-    try fixed.travel(&w);
+    try projectile.travel(&fixed, &w);
     try equal(14, fixed.pos.x);
     try equal(7, fixed.height);
     w.bloons.items[0].pos.x = 15;
-    try fixed.travel(&w);
+    try projectile.travel(&fixed, &w);
     try equal(14, fixed.pos.x);
     w.bloons.items[0].hp = 0;
     a.instant_position = .{ .fixed = false, .expire = false, .ignore_z = false };
-    try missile.travel(&w);
+    try projectile.travel(&missile, &w);
     try equal(14, missile.pos.x);
     a.instant_position.?.expire = true;
-    try missile.travel(&w);
+    try projectile.travel(&missile, &w);
     try equal(0, missile.ttl);
 }
 
@@ -841,7 +849,7 @@ test "delayed Instant retargets after movement and keeps a vanished endpoint" {
     w.data.attacks = &.{a};
     w.bloons.items[0].pos = .{ .x = 20 };
     try w.brackets.append(w.alloc, .{ .path = 0, .distance = 20 });
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -855,16 +863,16 @@ test "delayed Instant retargets after movement and keeps a vanished endpoint" {
         .origin = .{},
         .motion = .{ .bounce_due = w.tick + 1 },
     };
-    try shot.travel(&w);
+    try projectile.travel(&shot, &w);
     try equal(0, shot.target);
     w.tick += 1;
-    try shot.travel(&w);
+    try projectile.travel(&shot, &w);
     try equal(host.id, shot.target);
     try equal(0, shot.pos.x);
     try equal(1, w.bloons.items[0].hp);
     w.bloons.items[0].hp = 0;
     w.bloons.items[0].pos.x = 30;
-    try shot.travel(&w);
+    try projectile.travel(&shot, &w);
     try equal(20, shot.pos.x);
 }
 
@@ -888,7 +896,7 @@ test "an icicle stripped before its first travel turn is absent at frame end" {
         .origin = .{},
         .carrier = .{ .host = host.id, .spec = 0, .start = 0 },
     });
-    try w.advance();
+    try rounds.advance(&w);
     try equal(1, w.bloons.items.len);
     try equal(0, w.shots.items.len);
 }
@@ -902,7 +910,7 @@ test "surplus instant projectiles keep their age and never acquire an unrelated 
     a.only_target = true;
     a.lifetime = 6;
     w.data.attacks = &.{a};
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -915,20 +923,20 @@ test "surplus instant projectiles keep their age and never acquire an unrelated 
         .radius = 1,
         .origin = .{},
     };
-    try expect(!shot.allows(&w, &host, &a));
+    try expect(!projectile.allows(&shot, &w, &host, &a));
     shot.target = host.id;
-    try expect(shot.allows(&w, &host, &a));
+    try expect(projectile.allows(&shot, &w, &host, &a));
     shot.target = 99;
-    try expect(!shot.allows(&w, &host, &a));
+    try expect(!projectile.allows(&shot, &w, &host, &a));
     try w.addShot(shot);
     try w.flush();
     w.cycles[0].ready = 150;
     for (1..6) |elapsed| {
-        try w.advance();
+        try rounds.advance(&w);
         try equal(1, w.shots.items.len);
         try equal(6 - elapsed, w.shots.items[0].ttl);
     }
-    try w.advance();
+    try rounds.advance(&w);
     try equal(0, w.shots.items.len);
     try equal(1, w.bloons.items[0].hp);
 }
@@ -952,7 +960,7 @@ test "contact emission uses the victim transform and falls back to the parent wi
         .target_position = false,
     }};
     w.data.attacks = &.{ parent, attack };
-    var shot = @import("../combat/projectile.zig").Shot{
+    var shot = projectile.Shot{
         .id = 3,
         .weapon = 0,
         .attack = 0,
@@ -967,8 +975,8 @@ test "contact emission uses the victim transform and falls back to the parent wi
     };
     var victim = host;
     victim.altitude = 120;
-    try shot.trigger(&w, .contact, victim, true);
-    try shot.trigger(&w, .contact, null, false);
+    try projectile.trigger(&shot, &w, .contact, victim, true);
+    try projectile.trigger(&shot, &w, .contact, null, false);
     try w.flush();
     try equal(2, w.shots.items.len);
     try equal(victim.pos, w.shots.items[0].pos);
@@ -985,11 +993,11 @@ test "a hit consuming every child leaves the destroyed target on its original mo
     blimp.children = &.{ 1, 1 };
     var w = try setup(arena.allocator(), &.{ blimp, layer }, &.{});
     w.bloons.items[0].altitude = 120;
-    const ref = @import("../combat/flight.zig").EmissionTarget.capture(&w.bloons.items[0], &w);
+    const ref = flight.capture(&w.bloons.items[0], &w);
     try damage.degrade(&w, null, 0, 0, 0, 10, &.{});
     try equal(1, w.bloons.items.len);
     try equal(0, w.bloons.items[0].hp);
-    try equal(0, ref.surface(&w));
+    try equal(0, flight.surface(ref, &w));
 }
 
 test "a copied target keeps its initial height but reads the current model through recycling" {
@@ -1000,23 +1008,23 @@ test "a copied target keeps its initial height but reads the current model throu
     var w = try setup(arena.allocator(), &.{ blimp, layer }, &.{});
     const b = &w.bloons.items[0];
     b.altitude = 124;
-    var ref = @import("../combat/flight.zig").EmissionTarget.capture(b, &w);
-    try equal(4, ref.surface(&w));
+    var ref = flight.capture(b, &w);
+    try equal(4, flight.surface(ref, &w));
     b.layer = 1;
     b.altitude = 23;
-    try equal(3, ref.surface(&w));
+    try equal(3, flight.surface(ref, &w));
     b.hp = 0;
-    try equal(104, ref.surface(&w));
-    ref.beforeCompact(&w);
+    try equal(104, flight.surface(ref, &w));
+    flight.beforeCompact(&ref, &w);
     try equal(@as(?u32, 0), ref.slot);
     ref.recycle(&.{0}, 1);
     b.* = host;
     b.id = 2;
     b.altitude = 128;
-    try equal(8, ref.surface(&w));
+    try equal(8, flight.surface(ref, &w));
     // Reuse between cleanup passes, with no further deaths.
     w.cycles[0].pending_target = ref;
-    try w.flushBloons(true);
+    try rounds.flushBloons(&w, true);
     try equal(2, w.cycles[0].pending_target.id);
     try equal(null, w.cycles[0].pending_target.slot);
     ref.recycle(&.{}, 0);
@@ -1072,10 +1080,10 @@ test "brew takes the last eligible ally tied at the range boundary" {
     allies[1].owner = 3;
     w.data.allies = &allies;
     const brew = mixture.Recipe{ .acid = false, .permanent = false, .charges = 1, .cap = 1, .exclude = 0 };
-    try equal(3, brew.select(&w, w.data.weapons[0], 10).?.point.?.ally);
+    try equal(3, @import("../towers/mixture.zig").select(brew, &w, w.data.weapons[0], 10).?.point.?.ally);
     allies[1].state.block = 1;
-    try equal(2, brew.select(&w, w.data.weapons[0], 10).?.point.?.ally);
-    try expect(brew.select(&w, w.data.weapons[0], 9) == null);
+    try equal(2, @import("../towers/mixture.zig").select(brew, &w, w.data.weapons[0], 10).?.point.?.ally);
+    try expect(@import("../towers/mixture.zig").select(brew, &w, w.data.weapons[0], 9) == null);
 }
 
 test "one accepted hit distributes through a child immune to a new hit" {
@@ -1133,18 +1141,18 @@ test "a fortified override restores the unfortified camo parent and keeps the re
     var w = try setup(arena.allocator(), &layers, &.{});
     var b = host;
     var skipped = host;
-    try skipped.degrade(&w, 2, true);
+    try bloon.degrade(&skipped, &w, 2, true);
     try equal(3, skipped.lost[0]);
-    try expect(try b.move(&w));
-    try b.degrade(&w, 2, true);
+    try expect(try bloon.move(&b, &w));
+    try bloon.degrade(&b, &w, 2, true);
     try equal(1, b.lost[0]);
     b.regrow_in = 7;
-    try b.degrade(&w, 4, false);
+    try bloon.degrade(&b, &w, 4, false);
     try equal(7, b.regrow_in);
     try equal(1, b.lost[1]);
     layers[0].override_child = null;
     var ordinary = host;
-    try ordinary.degrade(&w, 2, false);
+    try bloon.degrade(&ordinary, &w, 2, false);
     try equal(3, ordinary.lost[0]);
 }
 
@@ -1160,11 +1168,11 @@ test "a processed override survives a later parent without an override" {
     layers[3].grow_to = 2;
     var w = try setup(arena.allocator(), &layers, &.{});
     var b = host;
-    try expect(try b.move(&w));
+    try expect(try bloon.move(&b, &w));
     b.changeLayer(&layers, 1, false);
-    try b.degrade(&w, 2, false);
-    try expect(try b.move(&w));
-    try b.degrade(&w, 3, true);
+    try bloon.degrade(&b, &w, 2, false);
+    try expect(try bloon.move(&b, &w));
+    try bloon.degrade(&b, &w, 3, true);
     try equal(0, b.lost[0]);
 }
 
@@ -1248,7 +1256,7 @@ test "unique damage effects keep both timed slots but install one child callback
         if (e.registration.order == 4) try equal(113 + effects[e.spec].interval, e.due.?);
     }
     try expect(!child.zone_blocks_growth and child.growth_blocked);
-    try child.enterZones(&w);
+    try bloon.enterZones(&child, &w);
     try equal(5, child.effects.len);
     try expect(child.zone_blocks_growth);
     try status.growthZone(&w, &child, false);
@@ -1273,11 +1281,11 @@ test "newly generated vine bands activate on the following zone pass" {
     var state = config.initial;
     var w = try setup(arena.allocator(), &.{layer}, &.{dot("forest", 30)});
     w.bloons.items[0].pos.x = 11;
-    try state.update(&w, &config);
+    try @import("../towers/forest.zig").update(&state, &w, &config);
     try equal(12, state.generated);
     try equal(0, w.bloons.items[0].effects.len);
     w.clock += 1;
-    try state.update(&w, &config);
+    try @import("../towers/forest.zig").update(&state, &w, &config);
     try equal(1, w.bloons.items[0].effects.len);
 }
 
@@ -1323,11 +1331,11 @@ test "a grown vine covers offscreen track and checks due damage on zone exit" {
         var w = try setup(arena.allocator(), &.{layer}, &.{dot("forest", 30)});
         w.bloons.items[0].hp = 5;
         w.bloons.items[0].pos.x = 180;
-        try state.update(&w, &config);
+        try @import("../towers/forest.zig").update(&state, &w, &config);
         try equal(1, w.bloons.items[0].effects.len);
         w.clock += elapsed;
         w.bloons.items[0].pos.x = 181;
-        try state.update(&w, &config);
+        try @import("../towers/forest.zig").update(&state, &w, &config);
         try equal(0, w.bloons.items[0].effects.len);
         try equal(@as(u32, if (elapsed == 30) 4 else 5), w.bloons.items[0].hp);
     }
@@ -1381,11 +1389,11 @@ test "acidic mixture reaches nested periodic damage and survives a bank clone" {
     try equal(8, amended.immune);
     var tagged = layer;
     tagged.tags = 1;
-    try equal(2, amended.directDamage(&tagged, 0));
-    try equal(1, amended.directDamage(&layer, 0));
+    try equal(2, eval.directDamage(amended, &tagged, 0));
+    try equal(1, eval.directDamage(amended, &layer, 0));
     const emitted = copy.statuses()[copy.get(&base, id).effects[1]];
-    try equal(5, copy.get(&base, emitted.payload).directDamage(&layer, 0));
-    try equal(6, copy.get(&base, emitted.payload).directDamage(&tagged, 0));
+    try equal(5, eval.directDamage(copy.get(&base, emitted.payload), &layer, 0));
+    try equal(6, eval.directDamage(copy.get(&base, emitted.payload), &tagged, 0));
     try equal(9, base[1].immune);
     try equal(1, copy.statuses()[0].dot);
 }
@@ -1404,7 +1412,7 @@ test "a visible segment can supply sight for an obstructed circle inside the sea
     w.bloons.items[0].pos = .{ .x = 18 };
     w.collisionAxis(0).* = .{ .y = 1 };
     w.data.terrain = .{ .walls = &.{.{ .height = 5, .edges = &.{.{ 5, -1, 5, 1 }} }} };
-    const select = @import("../bloons/bloon.zig").select;
+    const select = bloon.select;
     const weapon = w.data.weapons[0];
     const aim = select(&w, weapon, &attack, null, null) orelse return error.MissedCircle;
     try equal(-5, aim.offset.x);
@@ -1422,7 +1430,7 @@ test "a segment visible from the owner can be obstructed from the rotated eject 
     w.caches = &.{.{ .points = &points, .count = 1, .heights = null, .height_count = 0 }};
     w.cached = true;
     w.data.terrain = .{ .walls = &.{.{ .height = 5, .edges = &.{.{ 5, -3, 5, -0.5 }} }} };
-    const select = @import("../bloons/bloon.zig").select;
+    const select = bloon.select;
     const weapon = w.data.weapons[0];
     var a = attack;
     a.eject = .{ 2, 1, 0 };

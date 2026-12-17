@@ -317,7 +317,7 @@ fn abilityRows(m: *const Match, a: Allocator) ![]const Ability {
         const i = candidates.towerSlot(m, s.owner) orelse return error.MissingAbilityOwner;
         const cfg = s.spec;
         const t = &m.towers.items[i];
-        const scale = s.timer.scale(if (m.world) |*w| w else null);
+        const scale = @import("../towers/abilities/ability.zig").scale(&s.timer, if (m.world) |*w| w else null);
         const index = for (m.profile(t).abilities, 0..) |*known, k| {
             if (known == cfg or std.mem.eql(u8, known.key, cfg.key)) break num(k);
         } else return error.UnknownAbility;
@@ -499,7 +499,7 @@ pub const View = extern struct {
                     .level = num(s.level),
                     .cost = num(s.cost),
                     .active = num(current.left != 0),
-                    .usable = num(c.allowed(m, s)),
+                    .usable = num(@import("../towers/heroes/corvus.zig").allowed(c, m, s)),
                     .cooldown = num(current.cooldown),
                     .remaining = if (current.left == none) -1 else num(current.left),
                 };

@@ -2,7 +2,7 @@
 //! scratch after membership changes so two range providers cannot sustain a
 //! cycle after a third provider disappears.
 const std = @import("std");
-const graph = @import("../catalog/catalog.zig");
+const specs = @import("../catalog/types/support.zig");
 const model = @import("../catalog/model.zig");
 const match = @import("../sim/match.zig");
 const Match = match.Match;
@@ -10,144 +10,45 @@ const Tower = match.Tower;
 const Vec = @import("../core/track.zig").Vec;
 const variants = @import("variants.zig");
 const grants = @import("grants.zig");
-const none = model.none;
-const max_groups = 64;
+const max_groups = specs.max_groups;
 
-pub const Buff = struct {
-    group: u8,
-    kind: variants.Kind,
-    value: f32,
-    additive: f32 = 0,
-    stacks: u32 = 1,
-    bases: u64 = ~@as(u64, 0),
-    sets: []const u32 = &.{},
-    radius: ?f32 = null,
-    own: bool,
-    paragon: bool = false,
-    everywhere: bool,
-    totem: bool = false,
-    requires_totem: bool = false,
-    water: bool = false,
-    highest: ?[2]u32 = null,
-    tiers: ?[3][2]u32 = null,
-    modifier: ?model.Modifier = null,
-    damage: f32 = 0,
-    pierce: f32 = 0,
+pub const Buff = specs.Buff;
 
-    fn applies(b: *const Buff, source: *const Tower, t: *const Tower, category: u32) bool {
-        if (b.paragon != (t.paragon != null)) return false;
-        if ((!b.own and t == source) or !included(b.bases, t.shop)) return false;
-        for (b.sets) |mask| if (category & mask == 0) return false;
-        // FilterHighestTowerTier.FilterTowerModel and FilterInTowerTiers.FilterTowerModel.
-        if (b.highest) |bounds| if (t.tier() < bounds[0] or t.tier() > bounds[1]) return false;
-        if (b.tiers) |tiers| {
-            for (tiers, t.tiers) |bounds, tier| if (tier < bounds[0] or tier > bounds[1]) return false;
-        }
-        if (b.water and !t.terrain.water) return false;
-        if (b.requires_totem and source.totem == null) return false;
-        const center = if (b.totem) source.totem orelse source.pos else source.pos;
-        return b.everywhere or within(center, t.pos, b.radius orelse source.range);
+fn applies(b: *const Buff, source: *const Tower, t: *const Tower, category: u32) bool {
+    if (b.paragon != (t.paragon != null)) return false;
+    if ((!b.own and t == source) or !included(b.bases, t.shop)) return false;
+    for (b.sets) |mask| if (category & mask == 0) return false;
+    // FilterHighestTowerTier.FilterTowerModel and FilterInTowerTiers.FilterTowerModel.
+    if (b.highest) |bounds| if (t.tier() < bounds[0] or t.tier() > bounds[1]) return false;
+    if (b.tiers) |tiers| {
+        for (tiers, t.tiers) |bounds, tier| if (tier < bounds[0] or tier > bounds[1]) return false;
     }
-};
+    if (b.water and !t.terrain.water) return false;
+    if (b.requires_totem and source.totem == null) return false;
+    const center = if (b.totem) source.totem orelse source.pos else source.pos;
+    return b.everywhere or within(center, t.pos, b.radius orelse source.range);
+}
 
-pub const Zone = struct {
-    group: u8,
-    radius: f32,
-    bind: bool,
-    offset: f32,
-    include: u64,
-    exclude: u64,
-    invisible: bool,
-    scale: f32,
-    grow: bool,
-    follow: bool = false,
-};
-pub const Discount = struct {
-    group: u8,
-    amount: f32,
-    limit: u32,
-    low: u32,
-    high: u32,
-    own: bool,
-    everywhere: bool,
-    targets: u64 = ~@as(u64, 0),
-};
-pub const Stack = struct {
-    group: u8,
-    targets: u64,
-    tiers: [3][2]u32,
-    limit: u32,
-    multiplier: f32,
+pub const Zone = specs.Zone;
+pub const Discount = specs.Discount;
+pub const Stack = specs.Stack;
 
-    fn applies(s: Stack, t: *const Tower) bool {
-        if (!included(s.targets, t.shop)) return false;
-        for (s.tiers, t.tiers) |bounds, tier| if (tier < bounds[0] or tier > bounds[1]) return false;
-        return true;
-    }
-};
-pub const Allies = struct {
-    kind: enum { shinobi, poplust },
-    targets: u64,
-    limit: u32,
-    rate: f32,
-    pierce: f32 = 0,
-};
-pub const Link = struct { slot: u32, paired: bool, offset: f32 };
-pub const Opening = struct { factor: f32, duration: u32 };
-pub const Submerge = struct { globalScale: f32, local: f32, xp: f32, paragon: f32 = 0 };
-pub const Nautical = struct { damage: f32, pierce: f32, heroDamage: f32, heroPierce: f32, heroRate: f32, heroXp: f32 };
-pub const Obyn = struct { trees: f32, cooldown: f32, radius: f32, rate: f32, damage: f32, brambles: f32 };
-pub const Absorb = struct { shop: u32, path: u32, amount: f32 };
-pub const Opolis = struct { shop: u32, threshold: u32, base: f32, value: f32, count: u32 };
-pub const City = struct { shop: u32, after: u32, periodic: bool = false };
-pub const Resistance = struct {
-    mask: u32,
-    chance: f32,
-};
-
-pub const Config = struct {
-    aim_totem: bool = false,
-    resistance: ?Resistance = null,
-    category: u32 = 0,
-    buffs: []const Buff = &.{},
-    zones: []const Zone = &.{},
-    discounts: []const Discount = &.{},
-    winter: ?@import("frost.zig").Winter = null,
-    workshop: ?@import("air/jet.zig").Workshop = null,
-    stack: ?Stack = null,
-    allies: ?Allies = null,
-    ice: f32 = 0,
-    pool: f32 = 0,
-    height: f32 = 0,
-    water: f32 = 1,
-    amphibious: bool = false,
-    water_height: f32 = 0,
-    cash: f32 = 0,
-    links: []const Link = &.{},
-    opening: ?Opening = null,
-    submerge: ?Submerge = null,
-    nautical: ?Nautical = null,
-    obyn: ?Obyn = null,
-    absorb: ?Absorb = null,
-    opolis: ?Opolis = null,
-    city: ?City = null,
-    zombies: ?[2]f32 = null,
-    grave: bool = false,
-    detect_camo: bool = false,
-
-    pub fn validate(c: *const Config, count: usize) !void {
-        if (c.resistance) |q| if (q.chance < 0 or q.chance > 1) return error.InvalidChance;
-        for (c.buffs) |b| if (b.group >= max_groups or b.kind == .damageModifier and b.modifier == null) return error.InvalidSupport;
-        for (c.zones) |z| if (z.group >= max_groups or z.radius < 0) return error.InvalidZone;
-        for (c.discounts) |d| if (d.group >= max_groups) return error.InvalidDiscount;
-        if (c.workshop) |w| if (w.stacks) |s| if (s.threshold <= 0 or w.speed < 0 or s.rate < 0) return error.InvalidWorkshop;
-        if (c.stack) |s| if (s.group >= max_groups or s.multiplier <= -1) return error.InvalidSupport;
-        if (c.absorb) |v| if (v.shop != none and v.shop >= count or v.path >= 3) return error.InvalidAbsorption;
-        if (c.opolis) |v| if (v.threshold == 0 or v.count == 0) return error.InvalidAbsorption;
-        if (c.opening) |v| if (v.factor <= 0) return error.InvalidSupport;
-        if (c.city) |v| if (v.shop != none and v.shop >= count) return error.InvalidCity;
-    }
-};
+fn stackApplies(s: Stack, t: *const Tower) bool {
+    if (!included(s.targets, t.shop)) return false;
+    for (s.tiers, t.tiers) |bounds, tier| if (tier < bounds[0] or tier > bounds[1]) return false;
+    return true;
+}
+pub const Allies = specs.Allies;
+pub const Link = specs.Link;
+pub const Opening = specs.Opening;
+pub const Submerge = specs.Submerge;
+pub const Nautical = specs.Nautical;
+pub const Obyn = specs.Obyn;
+pub const Absorb = specs.Absorb;
+pub const Opolis = specs.Opolis;
+pub const City = specs.City;
+pub const Resistance = specs.Resistance;
+pub const Config = specs.Config;
 
 fn included(mask: u64, shop: u32) bool {
     return mask & (@as(u64, 1) << @intCast(shop)) != 0;
@@ -256,7 +157,7 @@ const Selection = struct {
                 if (t != source and (b.kind == .range or b.kind == .visibility)) {
                     if (t.awaiting_zones or source.pending_zones & (@as(u64, 1) << @intCast(b.group)) != 0) continue;
                 }
-                if (!b.applies(source, t, category)) continue;
+                if (!applies(b, source, t, category)) continue;
                 const slot = slots[b.group];
                 if (slot == 0 or counts[b.group] < b.stacks) {
                     if (result.count == max_groups) continue;
@@ -285,7 +186,7 @@ fn baseRange(m: *const Match, t: *const Tower, raw: f32, effects: ?*variants.Eff
     if (effects) |e| if (t.terrain.range_bonus != 0) {
         try e.add(.range, t.terrain.range_bonus);
     };
-    if (effects) |e| try t.area_bonus.effects(e);
+    if (effects) |e| try @import("../maps/maps.zig").effects(t.area_bonus, e);
     if (t.items.potion.level >= 2) reach *= t.items.range(&m.data().geraldo.?);
     if (t.vigilante.expires != 0) if (m.profile(t).vigilante) |v| {
         reach += v.range;
@@ -308,7 +209,7 @@ fn baseRange(m: *const Match, t: *const Tower, raw: f32, effects: ?*variants.Eff
         // SelfStackingSupportCompounding.Attatched (10bc6b0) registers
         // a zone. Its first pass applies to the source too, after setup.
         if (source.pending_stack or t.awaiting_zones) continue;
-        if (count[stack.group] >= stack.limit or !stack.applies(t)) continue;
+        if (count[stack.group] >= stack.limit or !stackApplies(stack, t)) continue;
         const factor = 1 + stack.multiplier;
         reach *= factor;
         count[stack.group] += 1;
@@ -410,7 +311,7 @@ pub fn resolve(m: *Match) void {
         if (!changed) break;
     }
     for (m.towers.items) |*t| {
-        if (m.profile(t).support.workshop) |w| w.refresh(m, t);
+        if (m.profile(t).support.workshop) |w| @import("air/jet.zig").refresh(w, m, t);
         var nearby: f32 = 0;
         t.xp = 1;
         t.round_xp = 1;
@@ -435,7 +336,7 @@ pub fn resolve(m: *Match) void {
         if ((t.mode == .Elite or t.mode == .SniperParagonElite) and std.mem.findScalar(model.Target, targets, t.mode.?) == null)
             t.mode = if (targets.len > 0) targets[0] else null;
     }
-    for (m.towers.items) |*t| if (m.profile(t).support.winter) |w| w.refresh(m, t);
+    for (m.towers.items) |*t| if (m.profile(t).support.winter) |w| @import("frost.zig").refresh(w, m, t);
     for (m.towers.items) |*t| {
         if (t.fragments.len == 0) t.fragment_start = null else if (t.fragment_start == null) {
             t.fragment_start = m.clock;
@@ -492,7 +393,7 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
         try out.add(.pierce, q.pierce);
     };
     try t.trade.effects(m, &out);
-    if (t.heat) |heat| try heat.apply(&out);
+    if (t.heat) |heat| try @import("abilities/heat.zig").apply(heat, &out);
     if (t.magazine) |mag| try out.append(.{ .kind = .ammo, .value = 0, .ammo = mag.spec });
     _ = try baseRange(m, t, m.profile(t).range, &out);
     const chosen = Selection.choose(m, t);

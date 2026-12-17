@@ -7,17 +7,12 @@ const Shot = @import("../combat/projectile.zig").Shot;
 const Vec = @import("../core/track.zig").Vec;
 const place = @import("../maps/placement.zig");
 
-pub const Placement = struct {
-    delay: u32,
-    radius: f32,
-    attack: u32,
-    surfaces: []const place.Surface,
+pub const Placement = @import("../catalog/types/weapons.zig").Mines.Placement;
 
-    pub fn site(self: Placement, m: *const Match, pos: Vec) ?place.Location {
-        // The mock tower ignores overlaps and requires a water surface.
-        return place.location(m.data().setup.terrain.areas, self.surfaces, 0, .{ .radius = self.radius }, &.{}, pos, .{});
-    }
-};
+pub fn site(self: Placement, m: *const Match, pos: Vec) ?place.Location {
+    // The mock tower ignores overlaps and requires a water surface.
+    return place.location(m.data().setup.terrain.areas, self.surfaces, 0, .{ .radius = self.radius }, &.{}, pos, .{});
+}
 
 pub const Pending = struct {
     due: u32,
@@ -43,32 +38,19 @@ pub const Pending = struct {
     }
 };
 
-pub const Chain = struct {
-    duration: u32,
-    multiplier: f32,
-    speed: f32,
-};
+pub const Chain = @import("../catalog/types/weapons.zig").Mines.Chain;
+pub const Blast = @import("../sim/state/abilities.zig").Mines.Blast;
 
-pub const Blast = struct {
-    owner: i64,
-    until: u32,
-    rules: Chain,
-
-    pub fn active(self: Blast, w: *const World, slot: u32) bool {
-        return w.clock < self.until and self.owner == w.data.weapons[slot].owner;
+// BrickellFreezeMinesAbilityBuff.Activate (114c7f0) restarts the
+// lock on existing mines using the shortened interval.
+pub fn apply(self: Blast, w: *World) void {
+    w.blast = self;
+    for (w.shots.items) |*shot| {
+        const delay = w.attack(shot.attack).mine_delay;
+        if (delay != 0 and w.data.weapons[shot.weapon].owner == self.owner)
+            shot.motion.mine_until = w.clock +| interval(w, shot.weapon, delay);
     }
-
-    // BrickellFreezeMinesAbilityBuff.Activate (114c7f0) restarts the
-    // lock on existing mines using the shortened interval.
-    pub fn apply(self: Blast, w: *World) void {
-        w.blast = self;
-        for (w.shots.items) |*shot| {
-            const delay = w.attack(shot.attack).mine_delay;
-            if (delay != 0 and w.data.weapons[shot.weapon].owner == self.owner)
-                shot.motion.mine_until = w.clock +| interval(w, shot.weapon, delay);
-        }
-    }
-};
+}
 
 fn interval(w: *const World, slot: u32, frames: u32) u32 {
     if (w.blast) |b| if (b.active(w, slot)) {

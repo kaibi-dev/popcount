@@ -7,29 +7,7 @@ const Match = @import("../sim/match.zig").Match;
 const Vec = track.Vec;
 const Point = @import("../bloons/bloon.zig").Point;
 const Allocator = std.mem.Allocator;
-
-pub const Layout = struct {
-    start: f32,
-    end: f32,
-    spacing: f32,
-    radius: f32,
-    ideal: f32,
-    surfaces: []const place.Surface,
-
-    // RandomPositionModel.IsEqualAfterReferenceCheck (15c7950). Compare
-    // the supported placement fields, including resolved surface rules.
-    pub fn same(self: Layout, other: Layout) bool {
-        if (self.start != other.start or self.end != other.end or self.spacing != other.spacing or
-            self.radius != other.radius or self.ideal != other.ideal or self.surfaces.len != other.surfaces.len) return false;
-        for (self.surfaces, other.surfaces) |x, y| if (!std.meta.eql(x, y)) return false;
-        return true;
-    }
-
-    pub fn validate(self: Layout, areas: usize) !void {
-        if (self.surfaces.len != areas or self.start < 0 or self.end <= self.start or
-            self.end > 1000 or self.spacing < 0.1 or self.radius < 0) return error.InvalidDeployment;
-    }
-};
+pub const Layout = @import("../catalog/types/deployments.zig").Deployment.Layout;
 
 pub const Candidate = struct {
     location: Point,

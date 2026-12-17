@@ -23,7 +23,7 @@ fn hits(d: *const graph.Definition, id: u32, index: u32, depth: u32) bool {
     if ((layer.camo and !(a.camo and a.sees_camo)) or layer.properties & a.immune != 0) return false;
     if (!a.filter.matches(layer, index, layer.tags, layer.properties) or
         !a.collision.matches(layer, index, layer.tags, layer.properties)) return false;
-    if (a.directDamage(layer, index) > 0) return true;
+    if (@import("../combat/eval.zig").directDamage(a, layer, index) > 0) return true;
     for (a.triggers) |t| if (hits(d, t.child, index, depth + 1)) return true;
     return false;
 }

@@ -1,70 +1,41 @@
 //! The workshop is stationary. Its air unit can jump to a point or pursue
 //! within the workshop's range. Firing range is measured from the air unit.
 const std = @import("std");
+const specs = @import("../../catalog/types/aircraft.zig");
 const air = @import("air.zig");
 const model = @import("../../catalog/model.zig");
 const World = @import("../../sim/world.zig").World;
-const Vec = @import("../../core/track.zig").Vec;
+pub const Duplicate = specs.Jet.Duplicate;
+pub const Config = specs.Jet.Config;
+pub const Setup = specs.Jet.Setup;
+pub const Jump = specs.Jet.Jump;
 
-pub const Duplicate = struct { interval: u32, count: u32, angle: f32 };
-pub const Config = struct {
-    force: f32,
-    end: f32,
-    slow: f32,
-    minimum: f32,
-    idle: f32,
-    decay: f32,
-    lead: f32,
-    up: u32,
-    down: u32,
-    jump: f32,
-
-    pub fn valid(q: Config) bool {
-        return q.force > 0 and q.end > 0 and q.slow > 0 and q.jump > 0 and
-            q.minimum >= 0 and q.minimum <= 1 and q.decay >= 0 and q.decay <= 1;
-    }
-};
-
-pub const Setup = struct {
-    config: Config,
-    range: f32,
-    pursuit: bool = false,
-    alternate: bool = false,
-    boost: bool = false,
-};
-
-pub const Jump = struct {
-    point: Vec,
-    lift: u32,
-    land: ?u32 = null,
-
-    // RosaliaMovement.UpdateJump (10b75f0) uses Simulation.time rather
-    // than roundTime. Travel continues while waiting for the next wave.
-    fn advance(j: *Jump, s: *air.State, q: Config, max: f32) bool {
-        if (j.lift > 0) {
-            j.lift -= 1;
-            return true;
-        }
-        if (j.land) |*remaining| {
-            remaining.* -|= 1;
-            return remaining.* != 0;
-        }
-        const delta = j.point.sub(s.pos);
-        const step = q.jump * max * (@as(f32, 1) / 60);
-        if (delta.len2() <= step * step) {
-            s.pos = j.point;
-            s.velocity = .{};
-            j.land = q.down;
-            return q.down != 0;
-        }
-        s.pos = s.pos.add(delta.scaled(step / @sqrt(delta.len2())));
+// RosaliaMovement.UpdateJump (10b75f0) uses Simulation.time rather
+// than roundTime. Travel continues while waiting for the next wave.
+fn advanceJump(j: *Jump, s: *air.State, q: Config, max: f32) bool {
+    if (j.lift > 0) {
+        j.lift -= 1;
         return true;
     }
-};
+    if (j.land) |*remaining| {
+        remaining.* -|= 1;
+        return remaining.* != 0;
+    }
+    const delta = j.point.sub(s.pos);
+    const step = q.jump * max * (@as(f32, 1) / 60);
+    if (delta.len2() <= step * step) {
+        s.pos = j.point;
+        s.velocity = .{};
+        j.land = q.down;
+        return q.down != 0;
+    }
+    s.pos = s.pos.add(delta.scaled(step / @sqrt(delta.len2())));
+    return true;
+}
 
 pub fn jump(s: *air.State, cfg: air.Setup) void {
     if (s.jump) |*j| {
-        s.parked = j.advance(s, cfg.jet.?.config, cfg.speed);
+        s.parked = advanceJump(j, s, cfg.jet.?.config, cfg.speed);
         if (!s.parked) s.jump = null;
     }
 }
@@ -105,55 +76,24 @@ pub fn advance(s: *air.State, world: *World, cfg: air.Setup, w: model.Weapon) vo
     s.pos.y = std.math.clamp(s.pos.y, -116, 116);
 }
 
-// BuffTowerSellValueInRadius.Calculate (102ef70) sums purchase worth,
-// regardless of the resale percentage applied when an ally is sold.
-pub const Workshop = struct {
-    bases: u64,
-    rules: []const Rule,
-    pierce: f32,
-    discount: f32,
-    speed: f32,
-    stacks: ?struct { threshold: f32, cap: u32, rate: f32, speed: f32, discount: f32 } = null,
+pub const Workshop = specs.Jet.Workshop;
 
-    pub const Rule = struct {
-        bases: u64,
-        tiers: ?[3][2]u32 = null,
-        highest: ?[2]u32 = null,
-    };
-
-    pub fn applies(q: Workshop, shop: u32, tiers: [3]u32) bool {
-        const bit = @as(u64, 1) << @intCast(shop);
-        if (bit & q.bases == 0) return false;
-        for (q.rules) |r| {
-            if (r.bases & bit == 0) continue;
-            if (r.highest) |limit| {
-                const highest = @max(tiers[0], tiers[1], tiers[2]);
-                if (highest < limit[0] or highest > limit[1]) return false;
-            }
-            if (r.tiers) |bounds| for (tiers, bounds) |i, limit| {
-                if (i < limit[0] or i > limit[1]) return false;
-            };
-        }
-        return true;
+pub fn refresh(q: Workshop, m: *@import("../../sim/match.zig").Match, source: *@import("../../sim/match.zig").Tower) void {
+    var worth: f32 = 0;
+    for (m.towers.items) |*t| {
+        if (t == source or !q.applies(t.shop, t.tiers)) continue;
+        if (t.pos.sub(source.pos).len2() > source.range * source.range) continue;
+        worth += t.worth;
+        t.workshop.pierce = @max(t.workshop.pierce, q.pierce);
+        t.workshop.movement = @max(t.workshop.movement, 1 + q.speed);
     }
-
-    pub fn refresh(q: Workshop, m: *@import("../../sim/match.zig").Match, source: *@import("../../sim/match.zig").Tower) void {
-        var worth: f32 = 0;
-        for (m.towers.items) |*t| {
-            if (t == source or !q.applies(t.shop, t.tiers)) continue;
-            if (t.pos.sub(source.pos).len2() > source.range * source.range) continue;
-            worth += t.worth;
-            t.workshop.pierce = @max(t.workshop.pierce, q.pierce);
-            t.workshop.movement = @max(t.workshop.movement, 1 + q.speed);
-        }
-        if (q.stacks) |s| {
-            const n = @min(@as(f32, @floatFromInt(s.cap)), @trunc(worth / s.threshold));
-            source.workshop.movement = 1 + n * s.speed;
-            source.workshop.rate = 1 + n * s.rate;
-            source.workshop.t5 = n * s.discount;
-        }
+    if (q.stacks) |s| {
+        const n = @min(@as(f32, @floatFromInt(s.cap)), @trunc(worth / s.threshold));
+        source.workshop.movement = 1 + n * s.speed;
+        source.workshop.rate = 1 + n * s.rate;
+        source.workshop.t5 = n * s.discount;
     }
-};
+}
 
 pub const Bonuses = struct {
     pierce: f32 = 0,

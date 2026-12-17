@@ -8,24 +8,7 @@ const Slot = @import("../towers/abilities/casting.zig").Slot;
 const Vec = @import("../core/track.zig").Vec;
 const maps = @import("../maps/maps.zig");
 
-pub const Spec = struct {
-    capacity: u8 = 1,
-    ambush: f32 = 0,
-    radius: bool = false,
-    zone: bool = false,
-    manual: bool = false,
-    sentries: u8 = 0,
-    range: f32 = 0,
-    linked_damage: f32 = 1,
-    all_damage: f32 = 1,
-    lifespan: u32 = 0,
-    cooldown_speed: f32 = 1,
-    echo: bool = false,
-    timer: u32 = 0,
-    chance: f32 = 0,
-    reduction: f32 = 0,
-    skip: f32 = 0,
-};
+pub const Spec = @import("../catalog/types/techbot.zig").Spec;
 
 pub const Device = struct {
     linked: i64 = -1,
@@ -217,7 +200,7 @@ fn run(m: *Match, t: *const Tower, direct: bool, end: u32) !u32 {
         }
         if (!d.includes(slot.owner) and !(p.radius and eligible(m, pos, range, slot.owner))) continue;
         if (slot.timer.remaining > 0 and slot.timer.charges == 0 and slot.timer.scrapper == @import("../catalog/model.zig").none) {
-            const ticks: u32 = @intFromFloat(@max(1, @floor(slot.timer.remaining * slot.timer.scale(null))));
+            const ticks: u32 = @intFromFloat(@max(1, @floor(slot.timer.remaining * @import("../towers/abilities/ability.zig").scale(&slot.timer, null))));
             stop = @min(stop, m.tick +| ticks);
             continue;
         }

@@ -1,11 +1,14 @@
 //! Local compiled catalog format. No pointers, compiler padding or executable
 //! content on disk. Lengths are bounded before allocating from a fresh arena.
 const std = @import("std");
+const flight = @import("types/flight.zig");
+const status = @import("types/status.zig");
+const deployments = @import("types/deployments.zig");
 const graph = @import("catalog.zig");
 const track = @import("../core/track.zig");
 const Allocator = std.mem.Allocator;
 const model = @import("model.zig");
-const Active = @import("../bloons/status.zig").Active;
+const Active = status.Active;
 const magic = "PCAT\x74\x00\x00\x00";
 const limit = 512 * 1024 * 1024;
 const heap = std.heap.page_allocator;
@@ -99,27 +102,27 @@ const Reader = struct {
                 } else if (comptime (T == model.Attack and std.mem.eql(u8, name, "check_eject")) or
                     (T == model.ExistingShot and std.mem.eql(u8, name, "last_collision_check")) or
                     (T == model.Layer and std.mem.eql(u8, name, "override_child")) or
-                    (T == @import("../bloons/status.zig").Spec and std.mem.eql(u8, name, "unique")))
+                    (T == status.Spec and std.mem.eql(u8, name, "unique")))
                 {
                     @field(result, name) = if (r.version < 98) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime (T == @import("../bloons/status.zig").Spec and std.mem.eql(u8, name, "cascade")) or
-                    (T == @import("../bloons/bloon.zig").Bloon and std.mem.eql(u8, name, "growth_origin")))
+                } else if (comptime (T == status.Spec and std.mem.eql(u8, name, "cascade")) or
+                    (T == @import("types/bloon.zig").Bloon and std.mem.eql(u8, name, "growth_origin")))
                 {
                     @field(result, name) = if (r.version < 100) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime T == @import("../combat/flight.zig").Motion and std.mem.eql(u8, name, "emission_target")) {
+                } else if (comptime T == flight.Motion and std.mem.eql(u8, name, "emission_target")) {
                     @field(result, name) = if (r.version < 101) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime T == @import("../combat/flight.zig").Arrival and std.mem.eql(u8, name, "heights")) {
+                } else if (comptime T == flight.Arrival and std.mem.eql(u8, name, "heights")) {
                     @field(result, name) = if (r.version < 103) &.{} else try r.read(Field);
                 } else if (comptime (T == model.ExistingShot and std.mem.eql(u8, name, "sentry")) or
-                    (T == @import("../towers/sentry.zig").Design and (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "position_at_target") or std.mem.eql(u8, name, "height"))) or
-                    (T == @import("../towers/sentry.zig").Unit and (std.mem.eql(u8, name, "next_bloon") or std.mem.eql(u8, name, "next_shot") or std.mem.eql(u8, name, "id") or std.mem.eql(u8, name, "damage") or std.mem.eql(u8, name, "pops"))))
+                    (T == deployments.Sentry.Design and (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "position_at_target") or std.mem.eql(u8, name, "height"))) or
+                    (T == deployments.Sentry.Unit and (std.mem.eql(u8, name, "next_bloon") or std.mem.eql(u8, name, "next_shot") or std.mem.eql(u8, name, "id") or std.mem.eql(u8, name, "damage") or std.mem.eql(u8, name, "pops"))))
                 {
                     @field(result, name) = if (r.version < 107) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime (T == @import("../towers/sentry.zig").Design and std.mem.eql(u8, name, "inherit_rotation")) or
-                    (T == @import("../towers/sentry.zig").Unit and std.mem.eql(u8, name, "rotation")) or
-                    (T == @import("../combat/flight.zig").Motion and std.mem.eql(u8, name, "deployment_rotation")) or
-                    (T == @import("../towers/trap.zig").Rules and std.mem.eql(u8, name, "full")) or
-                    (T == @import("../economy/economy.zig").Pickup and std.mem.eql(u8, name, "projectile")))
+                } else if (comptime (T == deployments.Sentry.Design and std.mem.eql(u8, name, "inherit_rotation")) or
+                    (T == deployments.Sentry.Unit and std.mem.eql(u8, name, "rotation")) or
+                    (T == flight.Motion and std.mem.eql(u8, name, "deployment_rotation")) or
+                    (T == @import("types/weapons.zig").Trap.Rules and std.mem.eql(u8, name, "full")) or
+                    (T == @import("types/economy.zig").Pickup and std.mem.eql(u8, name, "projectile")))
                 {
                     @field(result, name) = if (r.version < 111) attrs.defaultValue(Field).? else try r.read(Field);
                 } else if (comptime T == model.Attack and std.mem.eql(u8, name, "aim_at_bloon")) {
@@ -128,24 +131,24 @@ const Reader = struct {
                     @field(result, name) = if (r.version < 116) null else try r.read(Field);
                 } else if (comptime T == model.Attack and std.mem.eql(u8, name, "projectile_fan")) {
                     @field(result, name) = if (r.version < 113) null else try r.read(Field);
-                } else if (comptime T == @import("../combat/flight.zig").Motion and std.mem.eql(u8, name, "pierce_grant")) {
+                } else if (comptime T == flight.Motion and std.mem.eql(u8, name, "pierce_grant")) {
                     @field(result, name) = if (r.version < 114) false else try r.read(Field);
-                } else if (comptime T == @FieldType(@import("../towers/sky.zig").Rule, "chill") and std.mem.eql(u8, name, "slows")) {
+                } else if (comptime T == @FieldType(@import("types/sky.zig").Rule, "chill") and std.mem.eql(u8, name, "slows")) {
                     @field(result, name) = if (r.version < 115) null else try r.read(Field);
-                } else if (comptime T == @import("../combat/line.zig").Line and std.mem.eql(u8, name, "tower_rotation")) {
+                } else if (comptime T == @import("types/projectiles.zig").Beam.Line and std.mem.eql(u8, name, "tower_rotation")) {
                     @field(result, name) = if (r.version < 110) false else try r.read(Field);
-                } else if (comptime T == @import("../combat/flight.zig").Motion and std.mem.eql(u8, name, "rod_ready")) {
+                } else if (comptime T == flight.Motion and std.mem.eql(u8, name, "rod_ready")) {
                     @field(result, name) = if (r.version < 109) 0 else try r.read(Field);
-                } else if (comptime T == @import("../towers/timing.zig").State and std.mem.eql(u8, name, "life_fraction")) {
+                } else if (comptime T == @import("types/timing.zig").State and std.mem.eql(u8, name, "life_fraction")) {
                     @field(result, name) = if (r.version < 109) 0 else try r.read(Field);
-                } else if (comptime T == @FieldType(@import("../towers/sky.zig").Rule, "rod") and std.mem.eql(u8, name, "projectile")) {
+                } else if (comptime T == @FieldType(@import("types/sky.zig").Rule, "rod") and std.mem.eql(u8, name, "projectile")) {
                     @field(result, name) = if (r.version < 109) model.none else try r.read(Field);
                 } else if (comptime T == model.Attack and std.mem.eql(u8, name, "attack_name")) {
                     @field(result, name) = if (r.version < 108) "" else try r.read(Field);
                 } else if (comptime T == model.Attack and std.mem.eql(u8, name, "post_bearing")) {
                     @field(result, name) = if (r.version < 106) null else try r.read(Field);
                 } else if (comptime (T == model.Attack and (std.mem.eql(u8, name, "weapon_name") or std.mem.eql(u8, name, "projectile_name"))) or
-                    (T == @import("../towers/orbit.zig").Config and std.mem.eql(u8, name, "projectile")))
+                    (T == @import("types/projectiles.zig").Orbit.Config and std.mem.eql(u8, name, "projectile")))
                 {
                     @field(result, name) = if (r.version < 105) "" else try r.read(Field);
                 } else if (comptime T == model.Attack and std.mem.eql(u8, name, "orbit_display")) {
@@ -174,7 +177,7 @@ const Reader = struct {
             else => @compileError("Unsupported archive type " ++ @typeName(T)),
         }
         // Earlier saves applied the bloon offset in the rail sampler.
-        if (T == @import("../combat/flight.zig").Rail and r.version < 113) result.offset.y -= 4;
+        if (T == flight.Rail and r.version < 113) result.offset.y -= 4;
         if (T == model.Layer and r.version < 98) {
             // Standard layer colors from the pinned build's GrowModel.
             result.override_child = switch (result.kind) {
@@ -183,7 +186,7 @@ const Reader = struct {
                 else => null,
             };
         }
-        if (T == @import("../bloons/status.zig").Spec and r.version < 98) result.unique = result.glue != 0;
+        if (T == status.Spec and r.version < 98) result.unique = result.glue != 0;
         return result;
     }
     fn pathData(r: *Reader, comptime T: type) ![]T {

@@ -2,6 +2,8 @@
 //! installing the next one. The weapon, projectile and bloon clocks are
 //! deliberately separate so two arrows in one burst can advance one target.
 const std = @import("std");
+const geometry = @import("../bloons/geometry.zig");
+const specs = @import("../catalog/types/sky.zig");
 const model = @import("../catalog/model.zig");
 const World = @import("../sim/world.zig").World;
 const projectile = @import("../combat/projectile.zig");
@@ -10,88 +12,11 @@ const Bloon = @import("../bloons/bloon.zig").Bloon;
 const Vec = @import("../core/track.zig").Vec;
 const status = @import("../bloons/status.zig");
 const none = model.none;
-
-pub const Rule = union(enum) {
-    wind: struct { duration: u32, low: f32, high: f32, interval: u32, speed: f32, moab: bool, arrow: u32, vacuum: u32 },
-    chill: struct { duration: u32, slow: u32, multiplier: f32, radius_multiplier: f32, radius: f32, moab: bool, first: f32, second: f32, reach: f32, count: u32, cost: f32, shard: u32, slows: ?[4]u32 = null },
-    charge: struct { duration: u32, radius: f32, turn: f32, angle: f32, cooldown: u32, stun: u32, damage: u32, bolt: u32, magnet: []const []const u8, types: []const []const u8 },
-    rod: struct { projectile: u32 = none, cooldown: u32, spacing: f32, radius: f32, base: f32, scale: bool, interval: u32, lifespan: u32, bolt: u32 },
-    override: struct { tags: u64, extra: f32 },
-    remains: struct { tags: u64, states: []const []const u8, popped: bool, patch: u32 },
-    explode: struct { fraction: f32, explosion: u32 },
-
-    pub fn validate(r: Rule, n: usize) !void {
-        const valid = switch (r) {
-            .wind => |q| q.arrow < n and q.vacuum < n and q.interval > 0,
-            .charge => |q| q.bolt < n and q.cooldown > 0,
-            .chill => |q| q.shard < n and q.count < 1024,
-            .rod => |q| (q.projectile == none or q.projectile < n) and q.bolt < n and q.base > 0 and q.interval > 0,
-            .remains => |q| q.patch < n,
-            .explode => |q| q.explosion < n,
-            else => true,
-        };
-        if (!valid) return error.InvalidSkyProjectile;
-    }
-};
-
-pub const Config = struct {
-    long: ?u32 = null,
-    pierce: ?struct { states: []const []const u8, duration: u32, factor: f32, add: f32, cap: f32 } = null,
-    range: ?struct { base: f32, step: f32, damage: f32, cap: f32 } = null,
-    winter: ?struct { damage: f32, count: f32, cap: f32, duration: u32 } = null,
-    camo: bool = false,
-    focus: ?struct { range: f32, rate: f32, lifetime: f32 } = null,
-    rods: bool = false,
-};
-
-pub const Stage = struct {
-    until: u32 = 0,
-    level: u8 = 0,
-
-    fn advance(self: *Stage, clock: u32, duration: u32) u8 {
-        const old = if (self.until > clock) self.level else 0;
-        self.level = @min(old + 1, 3);
-        self.until = clock +| duration;
-        return old;
-    }
-};
-
-pub const Ailments = struct {
-    wind: Stage = .{},
-    chill: Stage = .{},
-    charge: Stage = .{},
-    charged_by: u32 = none,
-    cooldown: u32 = 0,
-    stunned: u32 = 0,
-    slow_until: u32 = 0,
-    slow: f32 = 1,
-    gust: u32 = none,
-    repeat: u32 = 0,
-
-    pub fn scale(self: *const Ailments, clock: u32) f32 {
-        if (self.stunned > clock) return 0;
-        return if (self.slow_until > clock) self.slow else 1;
-    }
-
-    pub fn has(self: *const Ailments, clock: u32, name: []const u8) bool {
-        if (std.mem.eql(u8, name, "Chilled")) return self.chill.until > clock;
-        if (std.mem.eql(u8, name, "Galvanized")) return self.charge.until > clock;
-        if (std.mem.eql(u8, name, "SkywardenLash")) return self.wind.until > clock;
-        if (std.mem.eql(u8, name, "Stun")) return self.stunned > clock;
-        return false;
-    }
-};
-
-pub const Rod = struct {
-    visited: bool = false,
-    slot: u32,
-    pos: Vec,
-    bolt: u32,
-    radius: f32,
-    interval: u32,
-    expiry: u32,
-    available: u32 = 0,
-};
+pub const Rule = specs.Rule;
+pub const Config = specs.Config;
+pub const Stage = specs.Stage;
+pub const Ailments = specs.Ailments;
+pub const Rod = @import("../sim/state/towers.zig").Sky.Rod;
 
 fn conditions(b: *Bloon, w: *World) !*Ailments {
     if (b.sky.len == 0) {
@@ -102,7 +27,7 @@ fn conditions(b: *Bloon, w: *World) !*Ailments {
 }
 
 fn emit(w: *World, slot: u32, id: u32, b: *const Bloon, angle: f32) !void {
-    const batch = projectile.Emission{ .weapon = slot, .attack = id, .pos = b.pos, .direction = angle, .height = b.height(w) };
+    const batch = projectile.Emission{ .weapon = slot, .attack = id, .pos = b.pos, .direction = angle, .height = geometry.height(b, w) };
     try batch.release(w);
 }
 
@@ -132,7 +57,7 @@ fn vacuum(w: *World, slot: u32, id: u32, b: *const Bloon) !void {
         }
     }
     if (lane == none) return;
-    const batch = projectile.Emission{ .weapon = slot, .attack = id, .pos = b.pos, .height = b.height(w), .previous = &.{b.id} };
+    const batch = projectile.Emission{ .weapon = slot, .attack = id, .pos = b.pos, .height = geometry.height(b, w), .previous = &.{b.id} };
     const first = w.created.items.len;
     try batch.release(w);
     for (w.created.items[first..]) |*s| {
@@ -149,7 +74,7 @@ pub fn degraded(w: *World, shot: *const Shot, b: *const Bloon, rules: []const Ru
         if (q.popped and layer.children.len != 0 and b.trojan == 0) continue;
         if (q.tags != 0 and q.tags & layer.tags == 0 or !inState(w, b, q.states)) continue;
         // TryEmit (fe1040) uses the struck layer's live position and ID.
-        const batch = projectile.Emission{ .weapon = shot.weapon, .attack = q.patch, .pos = b.pos, .height = b.height(w), .previous = &.{b.id} };
+        const batch = projectile.Emission{ .weapon = shot.weapon, .attack = q.patch, .pos = b.pos, .height = geometry.height(b, w), .previous = &.{b.id} };
         try batch.release(w);
     };
 }
@@ -159,9 +84,9 @@ pub fn degraded(w: *World, shot: *const Shot, b: *const Bloon, rules: []const Ru
 fn gust(w: *World, b: *Bloon, rule: Rule) void {
     const q = rule.wind;
     const layer = w.data.layers[b.layer];
-    if (layer.bad or (layer.moab and !q.moab) or !b.canPush(w, layer) or b.wind_step != 0) return;
+    if (layer.bad or (layer.moab and !q.moab) or !@import("../bloons/bloon.zig").canPush(b, w, layer) or b.wind_step != 0) return;
     const distance = q.low + w.rng.single() * (q.high - q.low);
-    b.altitude = b.height(w);
+    b.altitude = geometry.height(b, w);
     @import("../combat/impact.zig").move(w, b, layer.radius, distance);
     b.wind_step = layer.step * q.speed;
 }
@@ -207,7 +132,7 @@ fn shrapnel(w: *World, shot: *Shot, b: *Bloon, rule: Rule) !void {
     }
     for (targets[0..count]) |target| {
         const first = w.created.items.len;
-        const batch = projectile.Emission{ .weapon = shot.weapon, .attack = q.shard, .pos = b.pos, .height = b.height(w), .previous = &.{b.id} };
+        const batch = projectile.Emission{ .weapon = shot.weapon, .attack = q.shard, .pos = b.pos, .height = geometry.height(b, w), .previous = &.{b.id} };
         try batch.release(w);
         const delta = target.position.sub(b.pos);
         const length = @sqrt(delta.len2());
@@ -247,7 +172,7 @@ fn newRod(w: *World, shot: *Shot, b: *const Bloon, rule: Rule) !void {
     // LightningRodEmit.Collide (fede90) creates an independent projectile
     // at the victim's position as well as registering it with the manager.
     if (q.projectile != none) {
-        const rod = projectile.Emission{ .weapon = shot.weapon, .attack = q.projectile, .pos = b.pos, .height = b.height(w) };
+        const rod = projectile.Emission{ .weapon = shot.weapon, .attack = q.projectile, .pos = b.pos, .height = geometry.height(b, w) };
         try rod.release(w);
     }
 }
@@ -383,7 +308,7 @@ pub fn advance(w: *World) !void {
     }
     w.rods.items.len = keep;
     if (keep > 0) for (w.data.weapons[0..w.data.firing], 0..) |*weapon, i| if (weapon.zap) |q| {
-        try w.cycles[i].zap.advance(w, @intCast(i), q);
+        try advanceChain(&w.cycles[i].zap, w, @intCast(i), q);
     };
     if (w.gust_until <= w.clock and w.charged_until <= w.clock) return;
     for (w.bloons.items) |*b| {
@@ -478,39 +403,33 @@ pub fn modify(w: *World, slot: u32, shot: *Shot) void {
     }
 }
 
-pub const Zap = struct { duration: u32, interval: u32, delay: u32, attack: u32 };
+pub const Zap = specs.Zap;
+pub const Chain = @import("../sim/state/towers.zig").Sky.Chain;
 
-// ActivateLightningRodZap.Process (1140c00) follows placement order,
-// restarting at the owning tower once all of its current rods were visited.
-pub const Chain = struct {
-    ready: u32 = 0,
-    last: ?Vec = null,
-
-    fn advance(chain: *Chain, w: *World, slot: u32, q: Zap) !void {
-        if (w.clock < chain.ready) return;
-        const tower = w.data.weapons[slot];
-        var active = false;
-        for (w.rods.items) |*r| {
-            if (w.data.weapons[r.slot].owner != tower.owner) continue;
-            active = true;
-            if (r.visited) continue;
-            const origin = chain.last orelse tower.pos;
-            const a = w.attack(q.attack);
-            var shot = Shot{ .weapon = slot, .attack = q.attack, .pos = origin, .origin = origin, .height = tower.height, .dir = r.pos.sub(origin), .ttl = a.lifetime, .pierce = a.pierce, .step = a.step, .radius = a.radius, .id = w.next_shot };
-            w.next_shot += 1;
-            var beam: @import("../combat/line.zig").State = .{};
-            try beam.emit(w, .{ .to_target = true, .speed = 0, .from_target = 0, .through = true, .shared = true, .first = none, .end = none }, &shot, origin, r.pos);
-            chain.last = r.pos;
-            r.visited = true;
-            chain.ready = w.clock +| q.delay +| 1;
-            return;
-        }
-        if (active) {
-            for (w.rods.items) |*r| if (w.data.weapons[r.slot].owner == tower.owner) {
-                r.visited = false;
-            };
-            chain.last = null;
-            chain.ready = w.clock +| q.interval +| 1;
-        }
+fn advanceChain(chain: *Chain, w: *World, slot: u32, q: Zap) !void {
+    if (w.clock < chain.ready) return;
+    const tower = w.data.weapons[slot];
+    var active = false;
+    for (w.rods.items) |*r| {
+        if (w.data.weapons[r.slot].owner != tower.owner) continue;
+        active = true;
+        if (r.visited) continue;
+        const origin = chain.last orelse tower.pos;
+        const a = w.attack(q.attack);
+        var shot = Shot{ .weapon = slot, .attack = q.attack, .pos = origin, .origin = origin, .height = tower.height, .dir = r.pos.sub(origin), .ttl = a.lifetime, .pierce = a.pierce, .step = a.step, .radius = a.radius, .id = w.next_shot };
+        w.next_shot += 1;
+        var beam: @import("../combat/line.zig").State = .{};
+        try @import("../combat/line.zig").emit(&beam, w, .{ .to_target = true, .speed = 0, .from_target = 0, .through = true, .shared = true, .first = none, .end = none }, &shot, origin, r.pos);
+        chain.last = r.pos;
+        r.visited = true;
+        chain.ready = w.clock +| q.delay +| 1;
+        return;
     }
-};
+    if (active) {
+        for (w.rods.items) |*r| if (w.data.weapons[r.slot].owner == tower.owner) {
+            r.visited = false;
+        };
+        chain.last = null;
+        chain.ready = w.clock +| q.interval +| 1;
+    }
+}

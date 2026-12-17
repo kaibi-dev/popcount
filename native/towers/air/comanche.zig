@@ -5,20 +5,7 @@ const std = @import("std");
 const World = @import("../../sim/world.zig").World;
 const Vec = @import("../../core/track.zig").Vec;
 const none = @import("../../catalog/model.zig").none;
-const graph = @import("../../catalog/catalog.zig");
-
-pub const Config = struct {
-    unit: @import("../subtower.zig").Spec,
-    duration: u32,
-    cooldown: u32,
-    count: u32,
-    immediate: bool,
-    pub fn validate(c: *const Config, d: *const graph.Definition) !void {
-        if (c.count != 3 or c.duration == 0 or c.cooldown < c.duration or c.unit.aircraft == null or c.unit.aircraft.?.heli == null)
-            return error.InvalidReinforcement;
-        try c.unit.validate(d);
-    }
-};
+pub const Config = @import("../../catalog/types/aircraft.zig").Comanche.Config;
 pub const base: u32 = 0x300000;
 pub const State = struct {
     starts: [3]?Vec = .{ null, null, null },
@@ -100,43 +87,31 @@ pub const Group = struct {
     }
 };
 
-// MoabShoveZone (106bc00, 106b8c0) is a single-target mutation. Mutating
-// the speed of every bloon in a radius would also incorrectly stack helis.
-pub const Shove = struct {
-    radius: f32,
-    moab: f32,
-    bfb: f32,
-    heavy: f32,
-    small: u64,
-    medium: u64,
-    large: u64,
-    exclude: u64,
-    hidden: bool,
+pub const Shove = @import("../../catalog/types/aircraft.zig").Comanche.Shove;
 
-    pub fn apply(q: Shove, w: *World, slot: @import("../../catalog/model.zig").Weapon) bool {
-        const pos = w.aircraft[slot.air].pos;
-        var best: f32 = std.math.inf(f32);
-        var selected: ?usize = null;
-        for (w.bloons.items, 0..) |*b, i| {
-            const l = w.data.layers[b.layer];
-            if (b.hp == 0 or !l.moab or b.invulnerable or l.bad or l.tags & q.exclude != 0 or
-                l.camo and !b.revealed and q.hidden and !slot.detects) continue;
-            if (w.clock < b.shove_until and b.shove_owner != slot.owner) continue;
-            const path = w.data.paths[b.path];
-            const left = path.remaining(b.distance);
-            if (left >= best or path.progress(b.distance) < 0.01) continue;
-            const delta = b.pos.sub(pos);
-            if (delta.len2() > (q.radius + l.radius) * (q.radius + l.radius)) continue;
-            const d = Vec.forward(b.rotation);
-            if (d.x * delta.x + d.y * delta.y > 0) continue;
-            best = left;
-            selected = i;
-        }
-        const b = &w.bloons.items[selected orelse return false];
-        const tags = w.data.layers[b.layer].tags;
-        b.shove_factor = if (tags & q.small != 0) q.moab else if (tags & q.medium != 0) q.bfb else if (tags & q.large != 0) q.heavy else return false;
-        b.shove_owner = slot.owner;
-        b.shove_until = w.clock +| 31;
-        return true;
+pub fn apply(q: Shove, w: *World, slot: @import("../../catalog/model.zig").Weapon) bool {
+    const pos = w.aircraft[slot.air].pos;
+    var best: f32 = std.math.inf(f32);
+    var selected: ?usize = null;
+    for (w.bloons.items, 0..) |*b, i| {
+        const l = w.data.layers[b.layer];
+        if (b.hp == 0 or !l.moab or b.invulnerable or l.bad or l.tags & q.exclude != 0 or
+            l.camo and !b.revealed and q.hidden and !slot.detects) continue;
+        if (w.clock < b.shove_until and b.shove_owner != slot.owner) continue;
+        const path = w.data.paths[b.path];
+        const left = path.remaining(b.distance);
+        if (left >= best or path.progress(b.distance) < 0.01) continue;
+        const delta = b.pos.sub(pos);
+        if (delta.len2() > (q.radius + l.radius) * (q.radius + l.radius)) continue;
+        const d = Vec.forward(b.rotation);
+        if (d.x * delta.x + d.y * delta.y > 0) continue;
+        best = left;
+        selected = i;
     }
-};
+    const b = &w.bloons.items[selected orelse return false];
+    const tags = w.data.layers[b.layer].tags;
+    b.shove_factor = if (tags & q.small != 0) q.moab else if (tags & q.medium != 0) q.bfb else if (tags & q.large != 0) q.heavy else return false;
+    b.shove_owner = slot.owner;
+    b.shove_until = w.clock +| 31;
+    return true;
+}

@@ -126,7 +126,7 @@ pub fn harvest(m: *Match, w: *World) void {
 pub fn idle(w: *World) void {
     for (w.data.weapons[0..w.data.firing]) |slot| {
         if (!slot.controller or slot.air == none or w.data.aircraft[slot.air].delivery == null) continue;
-        w.aircraft[slot.air].advance(w, slot);
+        @import("air.zig").advance(&w.aircraft[slot.air], w, slot);
         if (w.gunners.len != 0) @import("door_gunner.zig").follow(w, slot.air);
         move(w, slot.air);
     }

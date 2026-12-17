@@ -1,12 +1,10 @@
 //! Ezili's Hex follows the source weapon through a rebind. On degradation
 //! the engine pays out the child tree without instantiating any children.
-const std = @import("std");
 const status = @import("../../bloons/status.zig");
 const World = @import("../../sim/world.zig").World;
 const bloon = @import("../../bloons/bloon.zig");
 const Layer = @import("../../catalog/model.zig").Layer;
-
-pub const Jump = struct { slot: u32, spec: u32, frames: u32 };
+pub const Jump = @import("../../sim/state/heroes.zig").Hex.Jump;
 
 // Hex.Process (1353270) truncates the product before adding one.
 pub fn points(layer: Layer, fraction: f32) u32 {

@@ -110,13 +110,7 @@ pub fn arrive(m: *Match, carrier: *Tower, target: *Tower, pos: Vec) void {
     }
 }
 
-// Recreated for every binding, including private forks. These are the
-// round's mutable weapon slots, never pointers into the catalog.
-pub const Binding = struct {
-    air: u32,
-    passenger: ?i64,
-    weapons: []const *model.Weapon,
-};
+pub const Binding = @import("../../sim/state/towers.zig").DoorGunner.Binding;
 
 pub fn bind(m: *Match, w: *World, weapons: []model.Weapon) !void {
     var bindings: std.ArrayList(Binding) = .empty;

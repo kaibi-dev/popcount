@@ -7,26 +7,8 @@ const Match = @import("../sim/match.zig").Match;
 const none = model.none;
 pub const owner: i64 = -2;
 
-pub const Spec = struct {
-    attack: u32,
-    position: [3]f32,
-    direction: f32 = 0,
-    targeted: bool = false,
-    delay: u32 = 0,
-    roundDamage: u32 = 0,
-};
-
-pub const Counter = struct {
-    event: u32,
-    pos: Vec,
-    radius2: f32,
-    threshold: u32,
-    cooldown: u32,
-    after: u32,
-    active: bool,
-    count: u32 = 0,
-    triggered: bool = false,
-};
+pub const Spec = @import("../catalog/types/map_features.zig").Fire.Spec;
+pub const Counter = @import("../sim/state/maps.zig").Fire.Counter;
 
 pub fn popped(world: *@import("../sim/world.zig").World, pos: Vec, count: u32) void {
     // BloonsPoppedTrigger.OnBloonPopped (12ba040). Each threshold is

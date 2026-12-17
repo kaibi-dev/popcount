@@ -1,67 +1,15 @@
 //! Platform and gear motion from authored curves. Keep mutable polygons
 //! and clocks local to the match. Static regions retain the catalog rings.
 const std = @import("std");
+const specs = @import("../catalog/types/map_features.zig");
 const map = @import("maps.zig");
 const track = @import("../core/track.zig");
 const Match = @import("../sim/match.zig").Match;
 const Vec = track.Vec;
 const Allocator = std.mem.Allocator;
-const step: f32 = 1.0 / 60.0;
-
-pub const Key = struct { time: f32, value: f32, inSlope: f32, outSlope: f32 };
-
-pub const Spec = struct {
-    regions: []const u32,
-    // RotateAreaAction
-    pivot: [2]f32 = .{ 0, 0 },
-    rotation: f32 = 0,
-    duration: f32 = 0,
-    // MovingPlatformAction
-    order: []const u32 = &.{},
-    times: []const f32 = &.{},
-    initial: u32 = 0,
-    x: []const Key = &.{},
-    z: []const Key = &.{},
-    yaw: []const Key = &.{},
-
-    pub fn validate(q: Spec, count: usize) !void {
-        if (q.regions.len == 0 or q.regions.len > count) return error.InvalidPlatform;
-        for (q.regions) |id| if (id >= count) return error.InvalidPlatform;
-        if (q.duration != 0) {
-            if (q.duration < step or q.duration > 60 or @abs(q.rotation) > 3600) return error.InvalidPlatform;
-            return;
-        }
-        if (q.initial >= q.times.len or q.order.len == 0) return error.InvalidPlatform;
-        for (q.times) |v| if (v < 0 or v > 300) return error.InvalidPlatform;
-        for (q.order) |id| if (id >= q.times.len) return error.InvalidPlatform;
-        for ([_][]const Key{ q.x, q.z, q.yaw }) |curve| {
-            if (curve.len > 4096) return error.InvalidPlatform;
-            if (curve.len == 0) continue;
-            for (curve[1..], curve[0 .. curve.len - 1]) |b, a| if (a.time >= b.time) return error.InvalidPlatform;
-        }
-    }
-
-    fn pose(q: Spec, t: f32) Pose {
-        return .{ .pivot = .{ .x = evaluate(q.x, t), .y = -evaluate(q.z, t) }, .angle = evaluate(q.yaw, t) };
-    }
-};
-
-// The stock platform clips contain unweighted cubic Hermite keys.
-fn evaluate(keys: []const Key, t: f32) f32 {
-    if (keys.len == 0) return 0;
-    if (t <= keys[0].time) return keys[0].value;
-    for (keys[1..], keys[0 .. keys.len - 1]) |b, a| {
-        if (t > b.time) continue;
-        if (t == b.time) return b.value;
-        const span = b.time - a.time;
-        const u = (t - a.time) / span;
-        const v = 1 - u;
-        return (1 + 2 * u) * v * v * a.value + u * v * v * span * a.outSlope + (1 + 2 * v) * u * u * b.value - v * u * u * span * b.inSlope;
-    }
-    return keys[keys.len - 1].value;
-}
-
-const Pose = struct { pivot: Vec, angle: f32 };
+const step = specs.Motion.step;
+pub const Key = specs.Motion.Key;
+pub const Spec = specs.Motion.Spec;
 
 const Transform = struct {
     pivot: Vec,

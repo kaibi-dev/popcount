@@ -29,12 +29,12 @@ pub fn validate(m: *const Match, t: *const Tower, s: *const Slot, q: match.Actio
         _ = @import("../air/door_gunner.zig").site(m, t, q.pos) orelse return error.InvalidPlacement;
     } else if (s.effect(.sequence)) |e| {
         if (q.points != 1 or q.target != -1) return error.InvalidAbilityTarget;
-        _ = e.sequence.site(m, s.sequence, q.pos) orelse return error.InvalidPlacement;
+        _ = @import("../engineer.zig").site(e.sequence, m, s.sequence, q.pos) orelse return error.InvalidPlacement;
     } else if (s.effect(.carpet)) |e| {
         if (q.points != 2 or q.target != -1 or !e.carpet.accepts(q.pos, q.second)) return error.InvalidAbilityTarget;
     } else if (s.effect(.mine)) |e| {
         if (q.points != 1 or q.target != -1) return error.InvalidAbilityTarget;
-        _ = e.mine.site(m, q.pos) orelse return error.InvalidPlacement;
+        _ = @import("../mines.zig").site(e.mine, m, q.pos) orelse return error.InvalidPlacement;
     } else if (s.effect(.shift)) |e| {
         if (q.points != 1 or q.target != -1) return error.InvalidAbilityTarget;
         if (e.shift.local and !within(t.pos, q.pos, t.range)) return error.OutsideRange;
@@ -46,7 +46,7 @@ pub fn validate(m: *const Match, t: *const Tower, s: *const Slot, q: match.Actio
 pub fn scrapCash(m: *Match, t: *Tower) void {
     const state = @import("../scrapper.zig").forTower(m, t.id) orelse return;
     const spec = if (m.profile(t).scrapper) |*s| s else return;
-    const credit = state.convert(spec) orelse return;
+    const credit = @import("../scrapper.zig").convert(state, spec) orelse return;
     t.earned += credit.earned;
     m.receive(credit.earned * m.data().setup.economy.multiplier);
     m.receive(credit.returned);
@@ -111,15 +111,15 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
             s.timer.until = m.clock +| fleet.unit.duration;
             s.swarm = .{ .fleet = fleet, .expires = s.timer.until };
         },
-        .sequence => |q| try q.launch(m, t, s, point),
+        .sequence => |q| try @import("../engineer.zig").launch(q, m, t, s, point),
         .mine => |p| {
-            const site = p.site(m, point) orelse return error.InvalidPlacement;
+            const site = @import("../mines.zig").site(p, m, point) orelse return error.InvalidPlacement;
             s.mine = .{ .due = m.tick +| @max(1, p.delay), .pos = point, .height = site.height, .attack = p.attack };
         },
         .blast => |p| {
             s.timer.until = m.clock +| p.duration;
             const blast = @import("../mines.zig").Blast{ .owner = t.id, .until = s.timer.until, .rules = p };
-            blast.apply(&m.world.?);
+            @import("../mines.zig").apply(blast, &m.world.?);
         },
         .totem => |p| {
             t.totem = t.pointer.point orelse try @import("../supply.zig").defaultPoint(&m.world.?, t.pos, t.range);
@@ -128,7 +128,7 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
             refresh = true;
         },
         .sacrifice => return @import("../heroes/adora.zig").sacrifice(m, t, target.?, e),
-        .blade => |q| s.blade = try q.start(m, t),
+        .blade => |q| s.blade = try @import("blades.zig").startBlades(q, m, t),
         .redeploy => |p| {
             try @import("../air/redeploy.zig").begin(m, t, target.?, point, p.duration);
             @import("../air/door_gunner.zig").linkCooldown(m, t.id, false);
@@ -183,7 +183,7 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
     const w = &m.world.?;
     const owner = casting.primary(w.data.weapons[0..w.data.firing], t.id);
     for (s.spec.effects) |*e| switch (e.*) {
-        .syphonMana => |q| if (w.corvus) |*manager| manager.syphon(w, t.range, q.percent),
+        .syphonMana => |q| if (w.corvus) |*manager| @import("../heroes/corvus.zig").syphon(manager, w, t.range, q.percent),
         .battlecry => {
             // ActivateNearbyOnLeakAbilitiesOnAbility (1141330) sends
             // loss callbacks without deducting health or shield.
@@ -195,40 +195,40 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
         .spikeageddon => |q| {
             var volley = q;
             volley.attack = try @import("../paragon.zig").payload(m, t, q.attack);
-            try @import("spikeageddon.zig").Volley.start(w, owner orelse return error.MissingAbilityWeapon, volley);
+            try @import("spikeageddon.zig").start(w, owner orelse return error.MissingAbilityWeapon, volley);
         },
         .carpet => |q| {
             var run = q;
             run.attack = try @import("../paragon.zig").payload(m, t, q.attack);
-            w.carpet = @import("../air/carpet.zig").Run.begin(w, owner orelse return error.MissingAbilityWeapon, point, second, run);
+            w.carpet = @import("../air/carpet.zig").begin(w, owner orelse return error.MissingAbilityWeapon, point, second, run);
         },
         .finalStrike => |q| {
             var spec = q;
             spec.attack = try @import("../paragon.zig").payload(m, t, q.attack);
             w.strike = .{ .owner = t.id, .slot = owner orelse return error.MissingAbilityWeapon, .due = w.clock +| q.delay, .spec = spec };
         },
-        .singleOut => |*q| try @import("../sniper.zig").Charge.begin(w, owner orelse return error.MissingAbilityWeapon, q),
+        .singleOut => |*q| try @import("../sniper.zig").begin(w, owner orelse return error.MissingAbilityWeapon, q),
         .metamorphosis => |q| if (w.magus) |*sorcerer| sorcerer.morph(w.clock, q.cost),
         .rebirth => |q| if (w.magus) |*sorcerer| {
             var spec = q;
             spec.zombie = try @import("../paragon.zig").payload(m, t, q.zombie);
             spec.explosion = try @import("../paragon.zig").payload(m, t, q.explosion);
-            try sorcerer.rebirth(w, owner orelse return error.MissingAbilityWeapon, spec, t.range);
+            try @import("../magus.zig").rebirth(sorcerer, w, owner orelse return error.MissingAbilityWeapon, spec, t.range);
         },
         .pulse => |attack| {
             try @import("../frost.zig").emit(w, owner orelse return error.MissingAbilityWeapon, attack, t.pos, t.terrain.height);
             try w.flush();
         },
-        .missile => |id| try @import("../../combat/missile.zig").Spec.fire(w, owner orelse return error.MissingAbilityWeapon, id, t.camo),
-        .barrage => |*p| try p.fire(w, owner orelse return error.MissingAbilityWeapon),
-        .grapple => |*p| try p.fire(w, owner orelse return error.MissingAbilityWeapon, t.camo),
-        .drops => |items| for (items) |drop| try drop.send(w, owner orelse return error.MissingAbilityWeapon),
+        .missile => |id| try @import("../../combat/missile.zig").fire(w, owner orelse return error.MissingAbilityWeapon, id, t.camo),
+        .barrage => |*p| try @import("barrage.zig").fire(p, w, owner orelse return error.MissingAbilityWeapon),
+        .grapple => |*p| try @import("../grapple.zig").fire(p, w, owner orelse return error.MissingAbilityWeapon, t.camo),
+        .drops => |items| for (items) |drop| try @import("../../economy/resupply.zig").send(drop, w, owner orelse return error.MissingAbilityWeapon),
         .lives => |b| money.Economy.addLives(w, b.amount),
         .bounty => |b| {
             const spec = try casting.bounty(m, t, b, w.alloc);
-            spec.pay(w, owner orelse return error.MissingAbilityWeapon);
+            ability.pay(spec, w, owner orelse return error.MissingAbilityWeapon);
         },
-        .damageAll => |p| try p.fire(w, owner orelse return error.MissingAbilityWeapon),
+        .damageAll => |p| try ability.firePulse(p, w, owner orelse return error.MissingAbilityWeapon),
         .attack => |p| if (p.processNow) {
             const count = w.fires.items.len;
             const next_shot = w.next_shot;

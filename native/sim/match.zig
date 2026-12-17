@@ -2,6 +2,7 @@
 //! Installing a new round or applying a structural edit replaces the world
 //! in a second arena. A failed build never releases the current arena.
 const std = @import("std");
+const round = @import("round.zig");
 const graph = @import("../catalog/catalog.zig");
 const model = @import("../catalog/model.zig");
 const Phoenix = @import("../towers/subtower.zig").Phoenix;
@@ -432,7 +433,7 @@ pub const Match = struct {
         t.track_start = starts;
         t.patterns = patterns.items;
         if (p.forest) |spec| if (t.forest == null) {
-            t.forest = try spec.plant(m, t.pos, p.range);
+            t.forest = try @import("../towers/forest.zig").plant(spec, m, t.pos, p.range);
         };
         if (p.handler) |*cfg| try handler.State.configure(m, t, cfg);
     }
@@ -510,7 +511,7 @@ pub const Match = struct {
     pub fn occupied(m: *const Match, shop: u32, pos: Vec, exclude: i64) bool {
         const items = m.data().shop;
         if (redeploy.reserved(m, items[shop].shape, pos, exclude)) return true;
-        if (m.maps.power.due != none and m.maps.power.reserves(m, items[shop].shape, pos)) return true;
+        if (m.maps.power.due != none and @import("../maps/map_towers.zig").reserves(&m.maps.power, m, items[shop].shape, pos)) return true;
         if (@import("../towers/subtower.zig").occupied(m, items[shop].shape, pos)) return true;
         for (m.towers.items) |*t| {
             const other = items[t.shop].shape;
@@ -951,7 +952,7 @@ pub const Match = struct {
                 .grave => {
                     try m.ensureBound();
                     const w = &m.world.?;
-                    for (w.data.graves) |*g| if (g.owner == t.id) return g.aim(w, q.pos);
+                    for (w.data.graves) |*g| if (g.owner == t.id) return @import("../towers/necro.zig").aim(g, w, q.pos);
                     return error.MissingLauncher;
                 },
                 .waypoints => {
@@ -1106,7 +1107,7 @@ pub const Match = struct {
         for (w.squadrons) |group| if (m.tower(group.owner)) |t| {
             t.defence = group.state;
         };
-        for (w.heat.items) |*pulse| pulse.deliver(m);
+        for (w.heat.items) |*pulse| @import("../towers/abilities/heat.zig").deliver(pulse, m);
         w.heat.clearRetainingCapacity();
         if (w.recovery) |q| if (m.tower(q.owner)) |t| {
             t.recovery = q.state;
@@ -1191,7 +1192,7 @@ pub const Match = struct {
             @import("../maps/maps.zig").finish(m);
             // Spawner.CheckForRoundEnd (12b1a70) also flushes when
             // overlapping rounds clear, without resetting the 60-tick clock.
-            try w.flushBloons(true);
+            try round.flushBloons(w, true);
             try w.shot_factory.shots(w.alloc, w.shots.items, w.tick, true);
         }
     }
@@ -1213,7 +1214,7 @@ pub const Match = struct {
             const d = m.data();
             w.data.economy.reward = d.rounds[finished - d.start].reward;
             try @import("../towers/abilities/ability.zig").trigger(w, .end);
-            w.economy.finish(w);
+            @import("../economy/economy.zig").finish(&w.economy, w);
             try m.harvest(w);
             m.abilities.finish();
             try m.passRound(w);
@@ -1256,7 +1257,7 @@ pub const Match = struct {
             if (expired) m.refresh();
             @import("../towers/temple.zig").process(m);
             if (m.maps.events.len != 0) @import("../maps/map_events.zig").before(m);
-            if (m.maps.power.due <= m.tick + 1) try m.maps.power.dispatch(m);
+            if (m.maps.power.due <= m.tick + 1) try @import("../maps/map_towers.zig").dispatch(&m.maps.power, m);
             if (m.maps.gizmos.due <= m.clock + 1) m.maps.gizmos.before(m);
             try m.abilities.before(m, m.tick + 1, m.clock + 1);
             const power_limit = if (m.data().powers.len != 0) try m.powers.tick(m, end) else end;
@@ -1274,7 +1275,7 @@ pub const Match = struct {
             if (limit <= w.tick and !w.rebind) return error.StalledSimulation;
             while (w.active and !w.rebind and w.tick < limit) {
                 if (m.events) |buf| w.events = buf.select(w.tick + 1);
-                try w.advance();
+                try round.advance(w);
             }
             w.events = null;
             try m.harvest(w);
@@ -1282,7 +1283,7 @@ pub const Match = struct {
                 m.activateRateZones();
                 rates_pending = false;
             }
-            if (m.maps.power.pending) m.maps.power.deliver(m);
+            if (m.maps.power.pending) @import("../maps/map_towers.zig").deliver(&m.maps.power, m);
             if (w.map_counters.len != 0 and w.rebind) @import("../maps/map_fire.zig").deliver(m);
             if (!w.active) try m.finish(w) else {
                 if (w.rebind) m.dirty = true;
@@ -1309,7 +1310,7 @@ pub const Match = struct {
             if (trip.stage != .carried) return true;
         };
         for (m.abilities.slots.items) |*s| if (s.blade != null) return true;
-        return m.world != null and m.world.?.hasIdleWork();
+        return m.world != null and round.hasIdleWork(&m.world.?);
     }
 
     // Skip empty spans without ticking the wave, stock income or cooldowns.
@@ -1319,7 +1320,7 @@ pub const Match = struct {
             const start_tick = m.tick;
             if (m.maps.motion.moving) m.maps.motion.advance(m);
             try m.abilities.before(m, m.tick + 1, m.clock);
-            if (m.maps.power.due <= m.tick + 1) try m.maps.power.dispatch(m);
+            if (m.maps.power.due <= m.tick + 1) try @import("../maps/map_towers.zig").dispatch(&m.maps.power, m);
             if (m.maps.fire.next <= m.tick + 1) {
                 try m.ensureBound();
                 try m.maps.fire.dispatch(m);
@@ -1329,7 +1330,7 @@ pub const Match = struct {
             if (m.hasIdleWork()) {
                 try m.ensureBound();
                 const w = &m.world.?;
-                try w.idle(limit);
+                try round.idle(w, limit);
                 try m.harvest(w);
                 if (w.rebind) m.dirty = true;
             } else m.tick = limit;

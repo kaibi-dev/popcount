@@ -1,39 +1,15 @@
 //! Local CreateTowerAction state and the two content-specific triggers.
 const std = @import("std");
+const specs = @import("../catalog/types/map_features.zig");
 const sim = @import("../sim/match.zig");
 const Match = sim.Match;
 const track = @import("../core/track.zig");
 const Vec = track.Vec;
-const actor = @import("map_actor.zig");
 const none = @import("../catalog/model.zig").none;
 const World = @import("../sim/world.zig").World;
-
-pub const Chip = struct { position: [2]f32, radius: f32, required: u32 };
-pub const Crypt = struct { graves: [4]u32, cells: [6]u32 };
-
-pub const Spec = struct {
-    shop: u32,
-    position: [2]f32,
-    reverse: [2]f32,
-    delay: u32,
-    angle: f32,
-    blocked: bool,
-    reach: f32,
-    offsets: []const Vec = &.{},
-    chip: ?Chip = null,
-    crypt: ?Crypt = null,
-    device: ?actor.Spec = null,
-
-    pub fn validate(q: *const Spec, d: *const @import("../catalog/catalog.zig").Definition) !void {
-        if (q.shop >= d.shop.len or d.shop[q.shop].available or d.shop[q.shop].category != 64 or q.delay > 100000 or q.offsets.len > 4096) return error.InvalidMapTower;
-        if (q.chip) |c| if (c.required == 0 or c.radius <= 0 or q.offsets.len == 0) return error.InvalidMapChip;
-        if (q.crypt) |g| {
-            for (g.graves) |i| if (i >= d.maps.regions.len) return error.InvalidGrave;
-            for (g.cells) |i| if (i >= d.maps.regions.len) return error.InvalidGrave;
-        }
-        if (q.device) |*s| try s.validate(d.setup.attacks.len);
-    }
-};
+pub const Chip = specs.Towers.Chip;
+pub const Crypt = specs.Towers.Crypt;
+pub const Spec = specs.Towers.Spec;
 
 fn shuffle(rng: *@import("../core/random.zig").Stream, list: []Vec) void {
     var end: u32 = @intCast(list.len);
@@ -76,69 +52,60 @@ fn destination(m: *Match, q: *const Spec) Vec {
     return origin;
 }
 
-pub const State = struct {
-    due: u32 = none,
-    placed: bool = false,
-    position: Vec = .{},
-    hits: u32 = 0,
-    chip: ?Chip = null,
-    pending: bool = false,
-    graves: u8 = 0,
-    device: ?actor.State = null,
+pub const State = @import("../sim/state/maps.zig").Towers.State;
 
-    pub fn queue(s: *State, m: *Match) void {
-        if (s.placed or s.due != none) return;
-        const q = if (m.data().maps.power) |*q| q else return;
-        s.position = destination(m, q);
-        s.due = m.tick +| q.delay;
-        m.dirty = true;
-    }
+pub fn queue(s: *State, m: *Match) void {
+    if (s.placed or s.due != none) return;
+    const q = if (m.data().maps.power) |*q| q else return;
+    s.position = destination(m, q);
+    s.due = m.tick +| q.delay;
+    m.dirty = true;
+}
 
-    // CreateTowerActionSimBehavior.PerformAction (124ac50) clones
-    // the footprint while the release animation is pending. The clone
-    // is excluded from selection and has no combat behaviors.
-    pub fn reserves(s: *const State, m: *const Match, shape: @import("placement.zig").Shape, pos: Vec) bool {
-        const d = m.data();
-        const item = d.shop[d.maps.power.?.shop].shape;
-        return !item.nonblocking and shape.overlaps(pos, item, s.position);
-    }
+// CreateTowerActionSimBehavior.PerformAction (124ac50) clones
+// the footprint while the release animation is pending. The clone
+// is excluded from selection and has no combat behaviors.
+pub fn reserves(s: *const State, m: *const Match, shape: @import("placement.zig").Shape, pos: Vec) bool {
+    const d = m.data();
+    const item = d.shop[d.maps.power.?.shop].shape;
+    return !item.nonblocking and shape.overlaps(pos, item, s.position);
+}
 
-    pub fn dispatch(s: *State, m: *Match) !void {
-        const q = if (m.catalog.data.maps.power) |*q| q else return;
-        const pos = s.position;
-        // SpawnTower (124b270) removes the placeholder before querying
-        // the released tower's surface.
-        const due = s.due;
-        s.due = none;
-        errdefer s.due = due;
-        const location = m.location(q.shop, pos, -1) orelse @import("placement.zig").Location{ .height = m.data().setup.terrain.elevation(pos) };
-        try m.placePower(q.shop, pos, location);
-        const tower = &m.towers.items[m.towers.items.len - 1];
-        tower.sellable = !m.data().no_sell and !q.blocked;
-        if (q.device) |*spec| s.device = .{ .spec = spec, .owner = tower.id, .angle = q.angle };
-        s.placed = true;
-    }
+pub fn dispatch(s: *State, m: *Match) !void {
+    const q = if (m.catalog.data.maps.power) |*q| q else return;
+    const pos = s.position;
+    // SpawnTower (124b270) removes the placeholder before querying
+    // the released tower's surface.
+    const due = s.due;
+    s.due = none;
+    errdefer s.due = due;
+    const location = m.location(q.shop, pos, -1) orelse @import("placement.zig").Location{ .height = m.data().setup.terrain.elevation(pos) };
+    try m.placePower(q.shop, pos, location);
+    const tower = &m.towers.items[m.towers.items.len - 1];
+    tower.sellable = !m.data().no_sell and !q.blocked;
+    if (q.device) |*spec| s.device = .{ .spec = spec, .owner = tower.id, .angle = q.angle };
+    s.placed = true;
+}
 
-    // MapItemVsProjectileBehavior.FilterProjectile (1252370) only accepts
-    // the matching chip-tagged child projectile, never the enclosing shell.
-    pub fn hit(s: *State, w: *World, p: *const @import("../combat/projectile.zig").Shot) void {
-        const q = s.chip orelse return;
-        if (s.hits >= q.required) return;
-        const distance = p.pos.sub(.{ .x = q.position[0], .y = q.position[1] }).len2();
-        const reach = q.radius + p.radius;
-        if (distance > reach * reach) return;
-        s.hits += 1;
-        if (s.hits == q.required) {
-            s.pending = true;
-            w.rebind = true;
-        }
+// MapItemVsProjectileBehavior.FilterProjectile (1252370) only accepts
+// the matching chip-tagged child projectile, never the enclosing shell.
+pub fn hit(s: *State, w: *World, p: *const @import("../combat/projectile.zig").Shot) void {
+    const q = s.chip orelse return;
+    if (s.hits >= q.required) return;
+    const distance = p.pos.sub(.{ .x = q.position[0], .y = q.position[1] }).len2();
+    const reach = q.radius + p.radius;
+    if (distance > reach * reach) return;
+    s.hits += 1;
+    if (s.hits == q.required) {
+        s.pending = true;
+        w.rebind = true;
     }
+}
 
-    pub fn deliver(s: *State, m: *Match) void {
-        s.pending = false;
-        @import("map_events.zig").notify(m, .{ .kind = .chip, .number = m.number });
-    }
-};
+pub fn deliver(s: *State, m: *Match) void {
+    s.pending = false;
+    @import("map_events.zig").notify(m, .{ .kind = .chip, .number = m.number });
+}
 
 // EncryptedTrigger.CheckStep1 / OnTowerSacrificed / OnTempleCreated
 // (12bc5f0 / 12bd1c0 / 12bcfc0). The outer grave class test is independent
@@ -169,5 +136,5 @@ pub fn temple(m: *Match, tower: *const sim.Tower, consumed: []const i64) !void {
     const id = tower.id;
     @import("map_events.zig").notify(m, .{ .kind = .crypt, .number = m.number });
     m.remove(id, true);
-    if (state.due <= m.tick) try state.dispatch(m);
+    if (state.due <= m.tick) try dispatch(state, m);
 }

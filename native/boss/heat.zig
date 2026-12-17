@@ -176,10 +176,4 @@ pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Fire) !void {
     }
 }
 
-pub fn burn(w: *const World, shot: *@import("../combat/projectile.zig").Shot) void {
-    for (w.boss.actors.items) |*s| {
-        if (s.heat.active_until <= w.clock or s.bloon(w) == null) continue;
-        const q = s.spec(w).behavior.Blastapopoulos;
-        if (shot.step > 0) shot.ttl = @min(shot.ttl, q.burn);
-    }
-}
+pub const burn = @import("../sim/state/boss.zig").burn;

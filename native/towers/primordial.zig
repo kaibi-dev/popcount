@@ -2,18 +2,7 @@
 //! Both the charge timer and the active mutator survive a round boundary.
 const std = @import("std");
 const World = @import("../sim/world.zig").World;
-
-pub const Spec = struct {
-    minimum: f32,
-    maximum: f32,
-    fraction: f32,
-    range: f32,
-    spread: f32,
-
-    pub fn valid(q: Spec) bool {
-        return q.minimum > 0 and q.maximum >= q.minimum and q.fraction > 0 and q.fraction <= 1 and q.range > 0 and q.spread >= 0;
-    }
-};
+pub const Spec = @import("../catalog/types/abilities.zig").Primordial.Spec;
 
 pub const State = struct {
     owner: i64,

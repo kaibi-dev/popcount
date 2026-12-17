@@ -11,44 +11,8 @@ const falcon = @import("falcon.zig");
 const World = @import("../sim/world.zig").World;
 const Allocator = std.mem.Allocator;
 const within = @import("support.zig").within;
-
-pub const Model = struct {
-    path: u32,
-    tier: u32,
-    power: u32,
-    maximum: u32,
-    count: u32,
-    rate: f32,
-    pierce: f32,
-    damage: f32,
-    speed: f32,
-    stun: f32,
-    knockback: f32,
-    enabled: bool,
-};
-
-pub const Config = struct {
-    layouts: [2]?deploy.Layout,
-    reach: f32,
-    pets: []const Model,
-    large: u64,
-    excluded: []const u32,
-
-    pub fn validate(c: *const Config, weapons: usize, areas: usize) !void {
-        if (c.pets.len > weapons or c.pets.len > 2) return error.InvalidHandler;
-        var seen: [3]bool = @splat(false);
-        for (c.pets) |p| {
-            if (p.path >= 3 or seen[p.path] or p.tier == 0 or p.tier > 5 or p.maximum < p.power or p.maximum > 65535) return error.InvalidHandler;
-            seen[p.path] = true;
-        }
-        for (c.layouts) |q| if (q) |layout| try layout.validate(areas);
-    }
-
-    pub fn spec(c: *const Config, path: u32) ?*const Model {
-        for (c.pets) |*p| if (p.path == path) return p;
-        return null;
-    }
-};
+pub const Model = @import("../catalog/types/companions.zig").Handler.Model;
+pub const Config = @import("../catalog/types/companions.zig").Handler.Config;
 
 pub const Pet = struct {
     pos: Vec,

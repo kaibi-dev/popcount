@@ -1,5 +1,5 @@
 //! TranceBloon.Collide (0101A920) and MermonkeyTrance.Process (012FDBB0).
-const std = @import("std");
+const specs = @import("../../catalog/types/heroes.zig");
 const model = @import("../../catalog/model.zig");
 const Vec = @import("../../core/track.zig").Vec;
 const World = @import("../../sim/world.zig").World;
@@ -7,17 +7,8 @@ const Bloon = @import("../../bloons/bloon.zig").Bloon;
 const Shot = @import("../../combat/projectile.zig").Shot;
 const status = @import("../../bloons/status.zig");
 const damage = @import("../../combat/damage.zig");
-const up: Vec = .{ .y = 1 };
-
-pub const Rule = struct {
-    speed: f32,
-    moab: f32,
-    duration: u32,
-    cooldown: u32,
-    radius: f32,
-    cap: u32,
-    immune: u32,
-};
+const up = specs.Trance.up;
+pub const Rule = specs.Trance.Rule;
 
 fn source(world: *const World, owner: i64) ?*const model.Weapon {
     for (world.data.weapons[0..world.data.firing]) |*w| {
@@ -33,56 +24,36 @@ pub fn reposition(world: *const World, shot: *Shot) void {
     }
 }
 
-pub const Orbit = struct {
-    owner: i64,
-    rule: Rule,
-    origin: Vec,
-    rotation: f32,
-    entered: bool = false,
-    age: u32 = 0,
-    ended: ?u32 = null,
+pub const Orbit = specs.Trance.Orbit;
 
-    fn approach(self: Orbit, b: *Bloon, to: Vec, rotate: bool) bool {
-        const v = to.sub(b.pos);
-        const sq = v.len2();
-        const step = self.rule.speed;
-        if (sq <= step * step) return false;
-        const mag = @sqrt(sq);
-        const dir = Vec{ .x = v.x / mag, .y = v.y / mag };
-        b.pos = b.pos.add(dir.scaled(step));
-        if (rotate) b.orient(up.angleTo(dir));
-        return true;
+// A completed sequence leaves the mutation installed during its
+// cooldown. Its owner can be gone while the target returns to the track.
+pub fn move(self: *Orbit, b: *Bloon, world: *World, layer: model.Layer) bool {
+    self.age += 1;
+    if (self.ended) |last| {
+        if (self.age - last > self.rule.cooldown) b.trance = null;
+        return false;
     }
-
-    // A completed sequence leaves the mutation installed during its
-    // cooldown. Its owner can be gone while the target returns to the track.
-    pub fn move(self: *Orbit, b: *Bloon, world: *World, layer: model.Layer) bool {
-        self.age += 1;
-        if (self.ended) |last| {
-            if (self.age - last > self.rule.cooldown) b.trance = null;
-            return false;
+    const rotate = layer.circles.len != 0;
+    if (self.age < self.rule.duration) {
+        if (source(world, self.owner)) |w| {
+            const to = w.pos.add(Vec.forward(self.rotation).scaled(self.rule.radius));
+            if (!self.entered and self.approach(b, to, rotate)) return true;
+            self.entered = true;
+            b.pos = to;
+            b.altitude = w.height + 45;
+            if (rotate) b.orient(self.rotation + 90);
+            self.rotation += if (layer.moab) self.rule.moab else self.rule.speed;
+            return true;
         }
-        const rotate = layer.circles.len != 0;
-        if (self.age < self.rule.duration) {
-            if (source(world, self.owner)) |w| {
-                const to = w.pos.add(Vec.forward(self.rotation).scaled(self.rule.radius));
-                if (!self.entered and self.approach(b, to, rotate)) return true;
-                self.entered = true;
-                b.pos = to;
-                b.altitude = w.height + 45;
-                if (rotate) b.orient(self.rotation + 90);
-                self.rotation += if (layer.moab) self.rule.moab else self.rule.speed;
-                return true;
-            }
-        }
-        if (!self.approach(b, self.origin, rotate)) {
-            self.ended = self.age;
-            b.pos = self.origin;
-            b.altitude = null;
-        }
-        return true;
     }
-};
+    if (!self.approach(b, self.origin, rotate)) {
+        self.ended = self.age;
+        b.pos = self.origin;
+        b.altitude = null;
+    }
+    return true;
+}
 
 fn detonate(world: *World, shot: *Shot, index: usize, cap: u32) !void {
     const initial = world.bloons.items[index].effects;
@@ -96,7 +67,7 @@ fn detonate(world: *World, shot: *Shot, index: usize, cap: u32) !void {
         const elapsed = b.elapsed -| e.start;
         const ticks = ((e.expires -| b.elapsed) +| elapsed % effect.interval) / effect.interval;
         const dot = world.attack(effect.dot);
-        const raw = @as(f32, @floatFromInt(dot.damageAgainst(b, world))) * @as(f32, @floatFromInt(ticks));
+        const raw = @as(f32, @floatFromInt(@import("../../combat/eval.zig").damageAgainst(dot, b, world))) * @as(f32, @floatFromInt(ticks));
         const amount: u32 = @intFromFloat(model.roundEven(@min(@as(f32, @floatFromInt(cap)), raw)));
         try status.clear(world, b, &.{ effect.name, "Glue" });
         if (amount != 0) try damage.degrade(world, shot, index, shot.attack, shot.weapon, amount + b.bonus, &.{});

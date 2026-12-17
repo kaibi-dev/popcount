@@ -1,116 +1,65 @@
 //! Shared graveyard collection and undead emission. Reanimation spends the
 //! oldest credits first. All random choices share the round's buffered stream.
 const std = @import("std");
+const specs = @import("../catalog/types/necro.zig");
 const model = @import("../catalog/model.zig");
 const Vec = @import("../core/track.zig").Vec;
 const World = @import("../sim/world.zig").World;
 const Cycle = @import("weapon.zig").Cycle;
 const supply = @import("supply.zig");
 
-const Lane = struct {
-    path: u32,
-    middle: f32,
-    limit: f32 = 0,
-};
+const Lane = specs.Lane;
+pub const Grave = specs.Grave;
 
-pub const Grave = struct {
-    owner: i64,
-    pos: Vec,
-    reach: f32,
-    prince: bool,
-    capacity: u32,
-    decay: u32,
-    rate_cap: u32,
-    rate_unit: u32,
-    damage_cap: u32,
-    damage_unit: u32,
-    buckets: [4]u32,
-    paths: []const Lane,
-    selected: ?Lane = null,
-    lane: u32,
+pub fn aim(g: *Grave, world: *World, pos: Vec) !void {
+    g.selected = try destination(g, world, pos);
+}
 
-    pub fn aim(g: *Grave, world: *World, pos: Vec) !void {
-        g.selected = try g.destination(world, pos);
-    }
-
-    pub fn destination(g: *const Grave, world: *const World, pos: Vec) !Lane {
-        for (world.data.weapons[0..world.data.firing]) |w| {
-            if (w.owner != g.owner) continue;
-            const a = world.attack(w.attack);
-            const wave = a.undead orelse continue;
-            if (wave.prince) continue;
-            var options = supply.Segments{ .paths = world.data.paths, .caches = world.caches, .origin = w.pos, .reach = a.reach };
-            var result: ?Lane = null;
-            var best: f32 = 100;
-            while (options.visible(world, if (a.through) null else w.height + a.eject[2])) |q| {
-                const dist = pos.sub(q.pos).len2();
-                if (dist > best or dist == best and result != null) continue;
-                best = dist;
-                result = .{ .path = q.path, .middle = q.center };
-            }
-            return result orelse error.InvalidGraveTarget;
+pub fn destination(g: *const Grave, world: *const World, pos: Vec) !Lane {
+    for (world.data.weapons[0..world.data.firing]) |w| {
+        if (w.owner != g.owner) continue;
+        const a = world.attack(w.attack);
+        const wave = a.undead orelse continue;
+        if (wave.prince) continue;
+        var options = supply.Segments{ .paths = world.data.paths, .caches = world.caches, .origin = w.pos, .reach = a.reach };
+        var result: ?Lane = null;
+        var best: f32 = 100;
+        while (options.visible(world, if (a.through) null else w.height + a.eject[2])) |q| {
+            const dist = pos.sub(q.pos).len2();
+            if (dist > best or dist == best and result != null) continue;
+            best = dist;
+            result = .{ .path = q.path, .middle = q.center };
         }
-        return error.MissingLauncher;
+        return result orelse error.InvalidGraveTarget;
     }
+    return error.MissingLauncher;
+}
 
-    pub fn valid(g: Grave, paths: usize) bool {
-        if (g.decay >= g.buckets.len or g.rate_cap > 5 or g.damage_cap > 10 or
-            g.capacity > 1_000_000 or g.rate_unit == 0 or g.damage_unit == 0) return false;
-        for (g.buckets) |n| if (n > g.capacity) return false;
-        for (g.paths) |p| if (p.path >= paths) return false;
-        if (g.selected) |p| if (p.path >= paths) return false;
-        return g.paths.len == 0 or g.lane < g.paths.len;
+fn assign(g: *Grave, world: *World, count: u32) u32 {
+    var amount = count;
+    if (world.data.late_round) {
+        amount = 0;
+        for (0..count) |_| amount += world.rng.between(7, 11);
     }
+    const excess = (g.total() + amount) -| g.capacity;
+    g.buckets[g.decay] += amount - excess;
+    return excess;
+}
 
-    pub fn total(g: *const Grave) u32 {
-        return @reduce(.Add, @as(@Vector(4, u32), g.buckets));
-    }
-
-    pub fn attack(g: *const Grave, levels: []const u32, base: u32) u32 {
-        if (levels.len == 0) return base;
-        return levels[@min(levels.len - 1, g.total() / g.damage_unit)];
-    }
-
-    fn assign(g: *Grave, world: *World, count: u32) u32 {
-        var amount = count;
-        if (world.data.late_round) {
-            amount = 0;
-            for (0..count) |_| amount += world.rng.between(7, 11);
-        }
-        const excess = (g.total() + amount) -| g.capacity;
-        g.buckets[g.decay] += amount - excess;
-        return excess;
-    }
-
-    pub fn deduct(g: *Grave, cost: u32) void {
-        var left = cost;
-        for (&g.buckets) |*stored| {
-            const spend = @min(stored.*, left);
-            stored.* -= spend;
-            left -= spend;
-            if (left == 0) break;
-        }
-    }
-
-    fn target(g: *Grave, world: *const World) ?Lane {
-        if (g.selected) |p| return p;
-        for (0..g.paths.len) |i| {
-            const lane = (g.lane + 1 + i) % g.paths.len;
-            const p = g.paths[lane];
-            for (world.bloons.items) |b| {
-                if (b.hp != 0 and b.path == p.path and b.distance < p.limit) {
-                    g.lane = @intCast(lane);
-                    return p;
-                }
+fn targetLane(g: *Grave, world: *const World) ?Lane {
+    if (g.selected) |p| return p;
+    for (0..g.paths.len) |i| {
+        const lane = (g.lane + 1 + i) % g.paths.len;
+        const p = g.paths[lane];
+        for (world.bloons.items) |b| {
+            if (b.hp != 0 and b.path == p.path and b.distance < p.limit) {
+                g.lane = @intCast(lane);
+                return p;
             }
         }
-        return null;
     }
-
-    fn eligible(g: *const Grave, pos: Vec) bool {
-        return g.total() < g.capacity and g.pos.sub(pos).len2() <= g.reach * g.reach;
-    }
-};
+    return null;
+}
 
 // NecromancerZone.OnBloonDegrade runs once for the entire DamageResult.
 // A capped Prince allows another eligible wizard to receive the event.
@@ -119,7 +68,7 @@ pub fn credit(world: *World, pos: Vec, count: u32) void {
     for (world.data.graves) |*g| {
         if (!g.eligible(pos)) continue;
         if (g.prince) {
-            if (g.assign(world, count) == 0) return;
+            if (assign(g, world, count) == 0) return;
         } else candidates += 1;
     }
     if (candidates == 0) return;
@@ -127,99 +76,79 @@ pub fn credit(world: *World, pos: Vec, count: u32) void {
     for (world.data.graves) |*g| {
         if (g.prince or !g.eligible(pos)) continue;
         if (choice == 0) {
-            _ = g.assign(world, count);
+            _ = assign(g, world, count);
             break;
         }
         choice -= 1;
     }
 }
 
-pub const Wave = struct {
-    prince: bool,
-    scatter: u32,
-    radius: f32,
-    minimum: u32,
-    maximum: u32 = 1,
-    limit: u32 = 1,
-    extra: u32 = 1,
-    capacity: u32 = 0,
-    decay: u32 = 0,
-    rate_unit: u32 = 1,
-    rate_cap: u32 = 0,
-    damage_unit: u32 = 1,
-    damage_cap: u32 = 0,
+pub const Wave = specs.Wave;
 
-    pub fn valid(q: Wave) bool {
-        return q.decay < 4 and q.rate_unit > 0 and q.rate_cap <= 5 and q.damage_cap <= 10 and
-            q.damage_unit > 0 and q.capacity <= 1000000 and q.minimum > 0 and (q.prince or q.maximum >= q.minimum) and q.maximum <= 128 and
-            q.extra > 0 and q.limit > 0 and q.limit <= 1_000_000 and q.scatter < 1_000_000;
+pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !void {
+    const g = &world.data.graves[w.grave];
+    const total = g.total();
+    if (total < q.minimum) return;
+    const target = targetLane(g, world) orelse return;
+    const a = world.attack(w.attack);
+    var payload = w.attack;
+    var count: u32 = 1;
+    var remaining: u32 = 0;
+    var period = a.period;
+    if (q.prince) {
+        if (@as(f32, @floatFromInt(total)) >= @as(f32, @floatFromInt(g.capacity)) * 0.7) payload = a.alternate;
+    } else {
+        const capacity = @min(total, q.limit);
+        count = @min(capacity, q.maximum);
+        if (count > q.minimum) count = world.rng.between(q.minimum, count);
+        remaining = capacity - count;
+        const rate = [_]f32{ 1, 0.9, 0.8, 0.7, 0.6, 0.5 };
+        const level = @min(g.rate_cap, total / g.rate_unit);
+        period = @intFromFloat(@max(1, model.roundEven(a.rate * rate[level] * 60)));
     }
-
-    pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !void {
-        const g = &world.data.graves[w.grave];
-        const total = g.total();
-        if (total < q.minimum) return;
-        const target = g.target(world) orelse return;
-        const a = world.attack(w.attack);
-        var payload = w.attack;
-        var count: u32 = 1;
-        var remaining: u32 = 0;
-        var period = a.period;
-        if (q.prince) {
-            if (@as(f32, @floatFromInt(total)) >= @as(f32, @floatFromInt(g.capacity)) * 0.7) payload = a.alternate;
-        } else {
-            const capacity = @min(total, q.limit);
-            count = @min(capacity, q.maximum);
-            if (count > q.minimum) count = world.rng.between(q.minimum, count);
-            remaining = capacity - count;
-            const rate = [_]f32{ 1, 0.9, 0.8, 0.7, 0.6, 0.5 };
-            const level = @min(g.rate_cap, total / g.rate_unit);
-            period = @intFromFloat(@max(1, model.roundEven(a.rate * rate[level] * 60)));
+    const attack = world.attack(payload);
+    cycle.ready = world.tick +| period;
+    cycle.last_emission = world.clock;
+    try world.fires.append(world.alloc, .{ .owner = w.owner, .attack = w.attack, .rate = period, .offset = 0, .last = cycle.last_emission });
+    const path = world.data.paths[target.path];
+    const cache = world.caches[target.path];
+    for (0..count) |_| {
+        var cost: u32 = 1;
+        if (remaining > 0) {
+            const extra = world.rng.between(1, @min(remaining, q.extra));
+            cost += extra;
+            remaining -= extra;
         }
-        const attack = world.attack(payload);
-        cycle.ready = world.tick +| period;
-        cycle.last_emission = world.clock;
-        try world.fires.append(world.alloc, .{ .owner = w.owner, .attack = w.attack, .rate = period, .offset = 0, .last = cycle.last_emission });
-        const path = world.data.paths[target.path];
-        const cache = world.caches[target.path];
-        for (0..count) |_| {
-            var cost: u32 = 1;
-            if (remaining > 0) {
-                const extra = world.rng.between(1, @min(remaining, q.extra));
-                cost += extra;
-                remaining -= extra;
-            }
-            var distance = target.middle;
-            if (g.selected == null or q.prince) {
-                const back = world.rng.between(0, q.scatter) + q.scatter / 2;
-                distance = @max(0, distance - @as(f32, @floatFromInt(back)));
-            }
-            // NecromancerEmission.Emit (f38ba0) stores the offset on
-            // TravelAlongPath before adding it to the path coordinates.
-            var offset = Vec.randomOffset(&world.rng, q.radius);
-            if (cache.count != 0) offset.y -= 4;
-            const pos = path.pathPoint(cache, distance).add(offset);
-            const pierce = if (q.prince) attack.pierce else attack.pierce + @as(f32, @floatFromInt(cost));
-            try world.addShot(.{
-                .id = world.next_shot,
-                .weapon = slot,
-                .attack = payload,
-                .pos = pos,
-                .origin = pos,
-                .dir = .{ .y = 1 },
-                .ttl = attack.lifetime,
-                .height = cache.height(distance) + 20,
-                .pierce = pierce,
-                .step = attack.step,
-                .radius = attack.radius,
-                .motion = .{ .rail = .{ .path = target.path, .distance = distance, .offset = offset, .dz = 20, .reverse = true } },
-            });
-            world.next_shot += 1;
-            g.deduct(if (q.prince) @intFromFloat(pierce) else cost);
+        var distance = target.middle;
+        if (g.selected == null or q.prince) {
+            const back = world.rng.between(0, q.scatter) + q.scatter / 2;
+            distance = @max(0, distance - @as(f32, @floatFromInt(back)));
         }
-        if (w.variants != null) world.data.allies[w.recipient].state.use();
+        // NecromancerEmission.Emit (f38ba0) stores the offset on
+        // TravelAlongPath before adding it to the path coordinates.
+        var offset = Vec.randomOffset(&world.rng, q.radius);
+        if (cache.count != 0) offset.y -= 4;
+        const pos = path.pathPoint(cache, distance).add(offset);
+        const pierce = if (q.prince) attack.pierce else attack.pierce + @as(f32, @floatFromInt(cost));
+        try world.addShot(.{
+            .id = world.next_shot,
+            .weapon = slot,
+            .attack = payload,
+            .pos = pos,
+            .origin = pos,
+            .dir = .{ .y = 1 },
+            .ttl = attack.lifetime,
+            .height = cache.height(distance) + 20,
+            .pierce = pierce,
+            .step = attack.step,
+            .radius = attack.radius,
+            .motion = .{ .rail = .{ .path = target.path, .distance = distance, .offset = offset, .dz = 20, .reverse = true } },
+        });
+        world.next_shot += 1;
+        g.deduct(if (q.prince) @intFromFloat(pierce) else cost);
     }
-};
+    if (w.variants != null) world.data.allies[w.recipient].state.use();
+}
 
 // Each grave uses the furthest visible seven-unit segment of each lane.
 // Buckets follow the owner across upgrades and changes to local ranges.

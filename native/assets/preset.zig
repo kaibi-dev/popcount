@@ -61,7 +61,7 @@ pub const Setup = struct {
             r.max_lives = @max(r.lives, r.max_lives);
         }
         if (r.first == 0 or r.first > r.last or r.last > 9999) return error.InvalidRound;
-        const event = try calendar.plan(a, options.boss, options.elite, r.first, r.last);
+        const event = try @import("../boss/compile_calendar.zig").plan(a, options.boss, options.elite, r.first, r.last);
         if (event.models.len != 0 and src.eq(r.mode, "Apopalypse")) return error.OverlappingBossMode;
         var k = try knowledge.Selection.load(a, g, &r, options.knowledge, options.hero);
         if (src.eq(r.mode, "Clicks")) k.source = try @import("chimps.zig").apply(a, g);

@@ -121,7 +121,7 @@ pub fn compile(a: Allocator, s: Node, m: Node) !Compiled {
         .layers = table.layers,
         .moab_tag = table.tags.get("Moabs") orelse 0,
         .encounters = table.encounters.items,
-        .boss_stages = try @import("boss/calendar.zig").compile(&table, meta.get("boss")),
+        .boss_stages = try @import("boss/compile_calendar.zig").compile(&table, meta.get("boss")),
         .centers = routes.centers,
         .attacks = &.{},
         .effects = b.effects.items,
@@ -143,7 +143,7 @@ pub fn compile(a: Allocator, s: Node, m: Node) !Compiled {
     setup.attacks = b.attacks.items;
     const play = try layers.freeplay(&table, m, try state.read(u32, "endRound"));
     const waves = try layers.rounds(&table, s, m);
-    try play.fill(a, try state.read(u32, "round"), waves, setup.seed);
+    try @import("sim/freeplay.zig").fill(&play, a, try state.read(u32, "round"), waves, setup.seed);
     const def = graph.Definition{
         .schema = 1,
         .snapshot_hash = hash,

@@ -259,7 +259,7 @@ pub fn state(m: *Match) ![]const u8 {
         .geraldo = try m.geraldo.observe(m, a),
         .powers = try @import("../powers/power_inventory.zig").observe(m, a),
         .magus = if (m.world) |*w| if (w.magus) |*s| s.observation() else null else null,
-        .corvus = if (m.corvus) |*manager| try manager.observe(m, a) else null,
+        .corvus = if (m.corvus) |*manager| try @import("../towers/heroes/corvus.zig").observe(manager, m, a) else null,
         .stock = m.stock,
         .prices = prices,
     }, .{});
@@ -296,7 +296,7 @@ fn abilities(m: *const Match, a: std.mem.Allocator) ![]const Ability {
         const s = slot.spec;
         if (!slot.visible(m)) continue;
         const timer = slot.timer;
-        const factor = timer.scale(if (m.world) |*w| w else null);
+        const factor = @import("../towers/abilities/ability.zig").scale(&timer, if (m.world) |*w| w else null);
         const tapped = slot.needsTower();
         const redeploy = slot.effect(.redeploy) != null;
         const pickup = slot.effect(.doorGunner) != null;

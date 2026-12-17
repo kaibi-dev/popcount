@@ -107,7 +107,7 @@ fn nearest(m: *Match, source: *const Tower, e: *const Effect) !void {
             .club => |q| {
                 if (t.shop != source.shop or t.tiers[1] > 4 or @max(t.tiers[0], t.tiers[2]) > q.maxTier) continue;
             },
-            .biohack => |q| if (!q.accepts(m, t)) continue,
+            .biohack => |q| if (!@import("heroes/benjamin.zig").accepts(q, m, t)) continue,
             .morph => |q| {
                 if (!included(q.towers, t) or t.tier() > q.maxTier or t.worth > q.maxCost or
                     find(m, t.id, .morph) != null or (q.excluded and find(m, t.id, .club) != null)) continue;

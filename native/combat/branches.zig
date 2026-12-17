@@ -2,7 +2,7 @@
 //! keeps each child's descendants together in the final spawn order.
 //! Only a split with damage to carry needs scratch storage.
 const std = @import("std");
-const Bloon = @import("../bloons/bloon.zig").Bloon;
+const Bloon = @import("../catalog/types/bloon.zig").Bloon;
 
 pub const Branch = struct {
     parent: Bloon,

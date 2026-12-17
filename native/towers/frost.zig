@@ -1,148 +1,121 @@
 //! Silas's sustained slow, repeated freezes and shard aiming.
 const std = @import("std");
+const specs = @import("../catalog/types/weapons.zig");
 const model = @import("../catalog/model.zig");
 const projectiles = @import("../combat/projectile.zig");
 const World = @import("../sim/world.zig").World;
 const Bloon = @import("../bloons/bloon.zig").Bloon;
 const Vec = @import("../core/track.zig").Vec;
+pub const Rime = specs.Frost.Rime;
 
-pub const Rime = struct {
-    slow: u32,
-    freeze: u32,
-    burst: u32,
-
-    // SilasApplyRime.Collide (10020b0). The first hit marks, the second
-    // freezes, and each hit on an already frozen mark creates a blast.
-    pub fn hit(q: Rime, w: *World, shot: *projectiles.Shot, b: *Bloon) !void {
-        const status = @import("../bloons/status.zig");
-        const name = w.data.effects[q.slow].name;
-        if (status.has(b, w, name)) {
-            if (b.frozen) {
-                const order = projectiles.Emission{
-                    .attack = q.burst,
-                    .weapon = shot.weapon,
-                    .pos = b.pos,
-                    .height = b.height(w),
-                };
-                try order.release(w);
-            }
-            try status.attach(w, b, q.freeze, shot.weapon, 0);
+// SilasApplyRime.Collide (10020b0). The first hit marks, the second
+// freezes, and each hit on an already frozen mark creates a blast.
+pub fn hit(q: Rime, w: *World, shot: *projectiles.Shot, b: *Bloon) !void {
+    const status = @import("../bloons/status.zig");
+    const name = w.data.effects[q.slow].name;
+    if (status.has(b, w, name)) {
+        if (b.frozen) {
+            const order = projectiles.Emission{
+                .attack = q.burst,
+                .weapon = shot.weapon,
+                .pos = b.pos,
+                .height = @import("../bloons/geometry.zig").height(b, w),
+            };
+            try order.release(w);
         }
-        try status.attach(w, b, q.slow, shot.weapon, 0);
+        try status.attach(w, b, q.freeze, shot.weapon, 0);
     }
-};
+    try status.attach(w, b, q.slow, shot.weapon, 0);
+}
 
-pub const Tracking = struct {
-    minimum: f32,
-    acceleration: f32,
-    delay: u32,
+pub const Tracking = specs.Frost.Tracking;
 
-    // EmitFromSharedTowers.Emit (f2ef30) compares the target distance
-    // against the caster first. Ties keep the earlier emitter.
-    pub fn origin(w: *const World, caster: Vec, target: Vec, mask: u64) ?model.Provider {
-        var best = target.sub(caster).len2();
-        var result: ?model.Provider = null;
-        for (w.data.providers) |t| {
-            if (t.base & mask == 0) continue;
-            const d = target.sub(t.pos).len2();
-            if (d >= best) continue;
-            best = d;
-            result = t;
-        }
-        return result;
+// EmitFromSharedTowers.Emit (f2ef30) compares the target distance
+// against the caster first. Ties keep the earlier emitter.
+pub fn origin(w: *const World, caster: Vec, target: Vec, mask: u64) ?model.Provider {
+    var best = target.sub(caster).len2();
+    var result: ?model.Provider = null;
+    for (w.data.providers) |t| {
+        if (t.base & mask == 0) continue;
+        const d = target.sub(t.pos).len2();
+        if (d >= best) continue;
+        best = d;
+        result = t;
     }
+    return result;
+}
 
-    // SilasTrackTarget.Process and UpdateVelocity (1003150, 10039f0).
-    pub fn advance(q: Tracking, w: *World, p: *projectiles.Shot, a: *const model.Attack) void {
-        if (p.elapsed <= q.delay + 1) return;
-        p.step = @min(a.step, p.step + q.acceleration);
-        if (w.indexOf(p.target)) |index| {
-            const b = &w.bloons.items[index];
-            const point = b.pos.add(p.motion.offset);
-            if (p.allows(w, b, a) and (a.ignore_blockers or w.data.terrain.clear(p.pos, p.height, point))) {
-                const diff = point.sub(p.pos);
-                if (diff.len2() > 0) p.dir = diff.scaled(1 / @sqrt(diff.len2()));
-            } else p.target = 0;
-        }
-        p.pos = p.pos.add(p.dir.scaled(p.step));
+// SilasTrackTarget.Process and UpdateVelocity (1003150, 10039f0).
+pub fn advance(q: Tracking, w: *World, p: *projectiles.Shot, a: *const model.Attack) void {
+    if (p.elapsed <= q.delay + 1) return;
+    p.step = @min(a.step, p.step + q.acceleration);
+    if (w.indexOf(p.target)) |index| {
+        const b = &w.bloons.items[index];
+        const point = b.pos.add(p.motion.offset);
+        if (projectiles.allows(p, w, b, a) and (a.ignore_blockers or w.data.terrain.clear(p.pos, p.height, point))) {
+            const diff = point.sub(p.pos);
+            if (diff.len2() > 0) p.dir = diff.scaled(1 / @sqrt(diff.len2()));
+        } else p.target = 0;
     }
-};
+    p.pos = p.pos.add(p.dir.scaled(p.step));
+}
 
 const Match = @import("../sim/match.zig").Match;
 const Tower = @import("../sim/match.zig").Tower;
+pub const Winter = specs.Frost.Winter;
 
-pub const Winter = struct {
-    ice: u32,
-    duration: f32 = 0,
-    discount: f32 = 0,
-    extra: bool = false,
-    xp: ?struct { towers: u64, tier: u32, rate: f32, cap: f32 } = null,
-    fragments: []const Fragments = &.{},
-
-    pub fn refresh(s: Winter, m: *Match, source: *Tower) void {
-        var count: f32 = 0;
-        for (m.towers.items) |*t| {
-            if (s.xp) |q| if (t.tier() >= q.tier and @import("grants.zig").included(q.towers, t)) {
-                count += 1;
-            };
-            if (t == source) continue;
-            t.freeze_scale = @max(t.freeze_scale, 1 + s.duration);
-            if (t.shop == s.ice and s.fragments.len > 0 and t.pos.sub(source.pos).len2() <= source.range * source.range)
-                t.fragments = s.fragments;
-        }
-        if (s.xp) |q| source.round_xp = 1 + @min(q.cap, q.rate * count);
+pub fn refresh(s: Winter, m: *Match, source: *Tower) void {
+    var count: f32 = 0;
+    for (m.towers.items) |*t| {
+        if (s.xp) |q| if (t.tier() >= q.tier and @import("grants.zig").included(q.towers, t)) {
+            count += 1;
+        };
+        if (t == source) continue;
+        t.freeze_scale = @max(t.freeze_scale, 1 + s.duration);
+        if (t.shop == s.ice and s.fragments.len > 0 and t.pos.sub(source.pos).len2() <= source.range * source.range)
+            t.fragments = s.fragments;
     }
-};
+    if (s.xp) |q| source.round_xp = 1 + @min(q.cap, q.rate * count);
+}
 
-pub const Fragments = struct {
-    attack: u32,
-    levels: u32,
-    minimum: f32,
-    acceleration: f32,
-    rings: [3]struct { limit: u32, tier: u32, speed: f32, radius: f32 },
+pub const Fragments = specs.Frost.Fragments;
 
-    pub fn valid(q: Fragments, count: usize) bool {
-        if (q.attack >= count or q.levels > 3 or q.minimum <= 0 or q.acceleration < 0) return false;
-        for (q.rings) |ring| if (ring.limit == 0 or ring.limit > 16 or ring.radius <= 0) return false;
-        return true;
+// OnProjectilesCreated (10bff90) fills one vacancy per volley,
+// starting with the innermost tier-eligible ring.
+pub fn create(q: *const Fragments, w: *World, slot: u32) !void {
+    const owner = &w.data.weapons[slot];
+    var occupied: u64 = 0;
+    for (w.shots.items) |shot| {
+        const key = shot.motion.shard orelse continue;
+        if (w.data.weapons[shot.weapon].owner == owner.owner)
+            occupied |= @as(u64, 1) << key;
     }
-    // OnProjectilesCreated (10bff90) fills one vacancy per volley,
-    // starting with the innermost tier-eligible ring.
-    pub fn create(q: *const Fragments, w: *World, slot: u32) !void {
-        const owner = &w.data.weapons[slot];
-        var occupied: u64 = 0;
-        for (w.shots.items) |shot| {
-            const key = shot.motion.shard orelse continue;
-            if (w.data.weapons[shot.weapon].owner == owner.owner)
-                occupied |= @as(u64, 1) << key;
-        }
-        for (q.rings[0..q.levels], 0..) |ring, level| {
-            if (ring.tier > owner.fragment_tier) continue;
-            for (0..ring.limit) |index| {
-                const key: u6 = @intCast(level * 16 + index);
-                if (occupied & (@as(u64, 1) << key) != 0) continue;
-                const a = w.attack(q.attack);
-                try w.addShot(.{
-                    .id = w.next_shot,
-                    .attack = q.attack,
-                    .weapon = slot,
-                    .pos = owner.pos,
-                    .origin = owner.pos,
-                    .dir = .{ .y = 1 },
-                    .height = owner.height,
-                    .pierce = a.pierce,
-                    .step = q.minimum,
-                    .ttl = a.lifetime,
-                    .radius = a.radius,
-                    .motion = .{ .shard = key },
-                    .inherit_camo = owner.detects,
-                });
-                w.next_shot += 1;
-                return;
-            }
+    for (q.rings[0..q.levels], 0..) |ring, level| {
+        if (ring.tier > owner.fragment_tier) continue;
+        for (0..ring.limit) |index| {
+            const key: u6 = @intCast(level * 16 + index);
+            if (occupied & (@as(u64, 1) << key) != 0) continue;
+            const a = w.attack(q.attack);
+            try w.addShot(.{
+                .id = w.next_shot,
+                .attack = q.attack,
+                .weapon = slot,
+                .pos = owner.pos,
+                .origin = owner.pos,
+                .dir = .{ .y = 1 },
+                .height = owner.height,
+                .pierce = a.pierce,
+                .step = q.minimum,
+                .ttl = a.lifetime,
+                .radius = a.radius,
+                .motion = .{ .shard = key },
+                .inherit_camo = owner.detects,
+            });
+            w.next_shot += 1;
+            return;
         }
     }
-};
+}
 
 pub fn orbit(w: *World, p: *projectiles.Shot, key: u6) void {
     const source = &w.data.weapons[p.weapon];
@@ -173,19 +146,8 @@ pub fn detonate(world: *World, b: *Bloon, damage: f32) !u32 {
     return 0;
 }
 
-pub const Cascade = struct {
-    attack: u32,
-    targets: u64,
-    limit: u32,
-    speed: f32,
-};
-
-pub const Burial = struct {
-    attack: u32,
-    spacing: u32,
-    delay: u32,
-    period: u32,
-};
+pub const Cascade = specs.Frost.Cascade;
+pub const Burial = specs.Frost.Burial;
 
 const Site = struct {
     distance: f32,
@@ -305,6 +267,6 @@ pub fn emit(w: *World, weapon: u32, attack: u32, point: Vec, height: f32) !void 
     const shot = projectiles.Emission{ .weapon = weapon, .attack = attack, .pos = point, .height = height };
     try shot.release(w);
     if (w.attack(attack).arrival) |arrival| {
-        for (w.created.items[first..]) |*p| arrival.initialize(p, point, height);
+        for (w.created.items[first..]) |*p| @import("../combat/flight.zig").initialize(arrival, p, point, height);
     }
 }

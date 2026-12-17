@@ -1,10 +1,12 @@
 //! Shared, immutable game-model graph. Per-episode state lives in match.zig.
 const std = @import("std");
+const paragon = @import("types/paragon.zig");
+const heroes = @import("types/heroes.zig");
+const aircraft = @import("types/aircraft.zig");
 const model = @import("model.zig");
 const track = @import("../core/track.zig");
-const place = @import("../maps/placement.zig");
-const rounds = @import("../sim/schedule.zig");
-const economy = @import("../economy/economy.zig");
+const place = @import("types/placement.zig");
+const rounds = @import("types/schedule.zig");
 const Allocator = std.mem.Allocator;
 pub const none = model.none;
 pub const max_towers = 1024;
@@ -18,7 +20,7 @@ pub const Shop = struct {
     remaining: ?u32,
     free: u32,
     exclusive: u32 = none,
-    paragon: ?@import("../towers/paragon.zig").Offer = null,
+    paragon: ?paragon.Offer = null,
     fifth: [3]u32 = @splat(1),
     shape: place.Shape,
     sites: []const place.Site,
@@ -51,7 +53,7 @@ pub const Weapon = struct {
 };
 
 pub const Squadron = struct {
-    aircraft: @import("../towers/air/air.zig").Config,
+    aircraft: @import("types/air.zig").Config,
     weapons: []const Weapon,
     mode: model.Target,
     count: u32,
@@ -66,28 +68,28 @@ pub const Squadron = struct {
 
 pub const Profile = struct {
     flanking: f32 = 0,
-    hero: ?@import("../towers/heroes/hero.zig").Spec = null,
-    corvus: ?@import("../towers/heroes/spells.zig").Book = null,
-    heal: ?@import("../bloons/leak.zig").Heal = null,
+    hero: ?@import("types/hero.zig").Spec = null,
+    corvus: ?@import("types/spells.zig").Book = null,
+    heal: ?@import("types/leak.zig").Heal = null,
     blowback: f32 = 0,
-    platforms: []const @import("../maps/placement.zig").Platform = &.{},
+    platforms: []const place.Platform = &.{},
     clear_turbo: [3]i32 = .{ -1, -1, -1 },
     collect_trap: bool = false,
-    streak: ?@import("../towers/timing.zig").Combo = null,
+    streak: ?@import("types/timing.zig").Combo = null,
     round_rate: ?struct { minimum: f32, increase: f32 } = null,
-    magus: ?@import("../towers/magus.zig").Config = null,
-    crates: ?@import("../economy/resupply.zig").Burst = null,
-    hooks: ?@import("../towers/grapple.zig").Pool = null,
+    magus: ?@import("types/weapons.zig").Magus.Config = null,
+    crates: ?@import("types/income.zig").Resupply.Burst = null,
+    hooks: ?@import("types/weapons.zig").Grapple.Pool = null,
     preemptive: u32 = none,
     grants_mark_priority: bool = false,
-    vigilante: ?@import("../towers/heroes/vigilante.zig").Spec = null,
-    commerce: @import("../economy/commerce.zig").Config = .{},
-    sky: ?@import("../towers/sky.zig").Config = null,
-    forest: ?@import("../towers/forest.zig").Config = null,
-    abilities: []const @import("../powers/powers.zig").Spec = &.{},
-    temple: ?@import("../towers/temple.zig").Spec = null,
-    handler: ?@import("../towers/handler.zig").Config = null,
-    support: @import("../towers/support.zig").Config = .{},
+    vigilante: ?heroes.Vigilante.Spec = null,
+    commerce: @import("types/income.zig").Commerce.Config = .{},
+    sky: ?@import("types/sky.zig").Config = null,
+    forest: ?@import("types/forest.zig").Config = null,
+    abilities: []const @import("types/powers.zig").Spec = &.{},
+    temple: ?@import("types/temple.zig").Spec = null,
+    handler: ?@import("types/companions.zig").Handler.Config = null,
+    support: @import("types/support.zig").Config = .{},
     name: []const u8,
     shop: u32,
     upgrades: []const Upgrade,
@@ -102,33 +104,33 @@ pub const Profile = struct {
     through: bool,
     height: f32,
     marks: bool = false,
-    aircraft: ?@import("../towers/air/air.zig").Config = null,
+    aircraft: ?@import("types/air.zig").Config = null,
     terrain_height: bool = false,
     reset_angle: ?u32 = null,
-    shove: ?@import("../towers/air/comanche.zig").Shove = null,
+    shove: ?aircraft.Comanche.Shove = null,
     sync_priority: bool = false,
     restock: bool = false,
     paragon_delay: ?u32 = null,
-    ascension: ?@import("../towers/heroes/adora.zig").Ascension = null,
-    permanent: ?@import("../towers/subtower.zig").Spec = null,
-    reinforcements: ?@import("../towers/air/comanche.zig").Config = null,
+    ascension: ?heroes.Adora.Ascension = null,
+    permanent: ?@import("types/deployments.zig").Subtower.Spec = null,
+    reinforcements: ?aircraft.Comanche.Config = null,
     fleet: []const Squadron = &.{},
-    scrapper: ?@import("../towers/scrapper.zig").Setup = null,
-    momentum: ?@import("../towers/timing.zig").Momentum = null,
+    scrapper: ?@import("types/scrapper.zig").Setup = null,
+    momentum: ?@import("types/timing.zig").Momentum = null,
     farm: ?u32 = null,
     round_cash: f32 = 0,
     cash_per_occupant: f32 = 0,
     ignore_mutators: bool = false,
-    tech: ?@import("../powers/techbot.zig").Spec = null,
+    tech: ?@import("types/techbot.zig").Spec = null,
     beacon: ?struct { per_cast: f32, max: u32 } = null,
     round_lives: f32 = 0,
-    regeneration: ?@import("../towers/heroes/benjamin.zig").Regen = null,
+    regeneration: ?heroes.Benjamin.Regen = null,
     skim: f32 = 0,
     collector: bool = false,
-    collection: @import("../economy/economy.zig").Collector.Rules = .{},
-    farmer: ?@import("../economy/economy.zig").Collector.Farmer = null,
+    collection: @import("types/economy.zig").Collector.Rules = .{},
+    farmer: ?@import("types/economy.zig").Collector.Farmer = null,
     central: f32 = 1,
-    drones: ?@import("../towers/air/drones.zig").Fleet = null,
+    drones: ?aircraft.Drones.Fleet = null,
     aim_ability: bool = false,
     trap: bool = false,
     remaining: []const []const u8 = &.{},
@@ -155,7 +157,7 @@ pub const Initial = struct {
 };
 
 pub const Definition = struct {
-    knowledge: ?@import("../sim/knowledge.zig").Spec = null,
+    knowledge: ?@import("types/knowledge.zig").Spec = null,
     map_difficulty: i32 = 0,
     schema: u32,
     snapshot_hash: []const u8,
@@ -173,16 +175,16 @@ pub const Definition = struct {
     setup: model.Inputs,
     lanes: []const []const u8,
     split: rounds.Splitter,
-    maps: @import("../maps/maps.zig").Spec = .{},
+    maps: @import("types/maps.zig").Spec = .{},
     info: []const rounds.LayerInfo,
     children_first: []const u32,
     super_tag: u64,
     rounds: []const rounds.Round,
-    freeplay: @import("../sim/freeplay.zig").Program = .{},
+    freeplay: @import("types/freeplay.zig").Program = .{},
     profiles: []const Profile,
-    degrees: ?@import("../towers/paragon.zig").Rules = null,
-    geraldo: ?@import("../powers/items.zig").Shop = null,
-    powers: []const @import("../powers/power_inventory.zig").Spec = &.{},
+    degrees: ?paragon.Rules = null,
+    geraldo: ?@import("types/items.zig").Shop = null,
+    powers: []const @import("types/power_inventory.zig").Spec = &.{},
     shop: []const Shop,
     surfaces: []const place.Surface,
     discounts: []const Discount = &.{},
@@ -190,18 +192,18 @@ pub const Definition = struct {
     path_points: []const track.Vec = &.{},
     disconnected: []const []const u8 = &.{},
     excluded: []const []const u8 = &.{},
-    abilities: []const @import("../powers/powers.zig").Captured = &.{},
+    abilities: []const @import("types/powers.zig").Captured = &.{},
 
     pub fn validate(d: *const Definition, a: Allocator, caches: []const track.Cache) !void {
         const base = &d.setup;
         try d.maps.validate(d, a);
-        try @import("../powers/power_inventory.zig").validate(d);
+        try @import("types/power_inventory.zig").validate(d);
         try d.freeplay.validate(d.info.len, d.end);
         if (d.schema != 1 or d.shop.len > 64 or d.start == 0 or d.start > d.end or d.end > 1000000 or d.rounds.len == 0 or
             d.rounds.len > d.end - d.start + 1 or d.initial.len > max_towers or d.setup.terrain.areas.len != d.surfaces.len or
             base.paths.len != d.lanes.len or base.paths.len == 0) return error.InvalidMatch;
         try base.validate(caches);
-        try @import("../towers/paragon.zig").validate(d);
+        try paragon.validate(d);
         if (d.geraldo) |*q| try q.validate(d);
         if (base.tick >= 0x7fffffff or base.frame != 0 or base.firing != 0 or base.lives <= 0 or base.layers.len != d.info.len or
             d.children_first.len != d.info.len or d.split.lanes.len == 0) return error.InvalidMatch;
@@ -299,11 +301,11 @@ pub const Catalog = struct {
     arena: std.heap.ArenaAllocator,
     data: Definition,
     caches: []const track.Cache,
-    grid: []const []const @import("../maps/grid.zig").Point = &.{},
+    grid: []const []const @import("types/grid.zig").Point = &.{},
     route_samples: []const track.Vec = &.{},
     refs: std.atomic.Value(usize) = .init(1),
 
-    const placement_grid = @import("../maps/grid.zig");
+    const placement_grid = @import("types/grid.zig");
     const Point = placement_grid.Point;
 
     pub fn coverage(c: *const Catalog, shop: usize, pos: track.Vec) f32 {
@@ -333,7 +335,7 @@ pub const Catalog = struct {
         for (d.shop, sites, 0..) |item, *out, shop| {
             const points = try a.alloc(Point, item.sites.len);
             for (item.sites, points) |p, *q| {
-                const valid = p.valid and (d.surfaces.len == 0 or @import("../maps/placement.zig").location(d.setup.terrain.areas, d.surfaces, @intCast(shop), item.shape, &.{}, p.pos, .{}) != null);
+                const valid = p.valid and (d.surfaces.len == 0 or place.location(d.setup.terrain.areas, d.surfaces, @intCast(shop), item.shape, &.{}, p.pos, .{}) != null);
                 q.* = .{ .pos = p.pos, .valid = valid, .coverage = coverage(c, shop, p.pos) };
             }
             Point.sort(points);

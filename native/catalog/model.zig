@@ -1,14 +1,22 @@
 //! Immutable, indexed model inputs and initial round state.
 //! Names and the model graph are resolved by the offline asset compiler.
 const std = @import("std");
+const projectiles = @import("types/projectiles.zig");
+const weapons = @import("types/weapons.zig");
+const deployments = @import("types/deployments.zig");
+const abilities = @import("types/abilities.zig");
+const companions = @import("types/companions.zig");
+const timing = @import("types/timing.zig");
+const bloon = @import("types/bloon.zig");
+const ability = @import("types/ability.zig");
+const sky = @import("types/sky.zig");
+const scrapper = @import("types/scrapper.zig");
 const track = @import("../core/track.zig");
 const Vec = track.Vec;
-const flight = @import("../combat/flight.zig");
-const status = @import("../bloons/status.zig");
-const impact = @import("../combat/impact.zig");
-const supply = @import("../towers/supply.zig");
-const Bloon = @import("../bloons/bloon.zig").Bloon;
-const World = @import("../sim/world.zig").World;
+const flight = @import("types/flight.zig");
+const status = @import("types/status.zig");
+const impact = @import("types/impact.zig");
+const supply = @import("types/supply.zig");
 
 pub const none = std.math.maxInt(u32);
 pub const max_entities = 65536;
@@ -38,7 +46,7 @@ pub const Layer = struct {
     unliftable: bool = false,
     total_cash: f32 = 0,
     total_layers: u32 = 1,
-    kind: @import("../towers/sentry.zig").Kind = .other,
+    kind: deployments.Sentry.Kind = .other,
     hp: u32,
     step: f32,
     speed: f32,
@@ -52,7 +60,7 @@ pub const Layer = struct {
     distribute: bool,
     children: []const u32 = &.{},
     grow_to: u32 = none,
-    override_child: ?@import("../towers/sentry.zig").Kind = null,
+    override_child: ?deployments.Sentry.Kind = null,
     grow_frames: u32 = 0,
     shield_hits: u8 = 0,
     revive_frames: u16 = 0,
@@ -101,22 +109,7 @@ pub const Filter = struct {
         for (self.require) |required| if (required & layer.tags == 0) return false;
         return true;
     }
-
-    pub fn allows(self: Filter, layer: Layer, b: *const Bloon, world: *const World) bool {
-        if (self.on_screen) |include_radius| {
-            const margin = if (include_radius) layer.radius else 0;
-            if (@abs(b.pos.x) > 150 + margin or @abs(b.pos.y) > 116 + margin) return false;
-        }
-        if (!self.matches(&layer, b.layer, layer.tags | b.tags, b.properties(layer))) return false;
-        if (self.glue > 0 and b.glue >= self.glue or self.on_track and b.offTrack()) return false;
-        for (self.states) |rule| {
-            for (rule.names) |name| if (status.has(b, world, name) != rule.present) return false;
-        }
-        return true;
-    }
 };
-
-const Hit = struct { b: *const Bloon, world: *World, bounced: bool };
 
 pub const Modifier = struct {
     tags: u64,
@@ -131,26 +124,6 @@ pub const Modifier = struct {
     all_states: bool = false,
     no_tags: bool = false,
     retarget: bool = false,
-
-    fn applies(self: Modifier, layer: *const Layer, index: u32, hit: ?Hit) bool {
-        if (self.retarget and (hit == null or !hit.?.bounced)) return false;
-        if (self.states.len > 0) {
-            const context = hit orelse return false;
-            var ok = self.all_states;
-            for (self.states) |key| {
-                if (status.hasKey(context.b, context.world, key) != self.all_states) {
-                    ok = !self.all_states;
-                    break;
-                }
-            }
-            if (!ok) return false;
-            if (self.no_tags) return true;
-        }
-        if (self.by_id.len != 0 and std.mem.findScalar(u32, self.by_id, index) != null) return true;
-        if (self.exact) return false;
-        const matched = if (self.every) self.tags & layer.tags == self.tags else self.tags & layer.tags != 0;
-        return matched != self.invert;
-    }
 };
 
 pub const Target = enum { First, Last, Close, Strong, Elite, Submerge, Normal, Locked, TargetIndependant, TargetSelectedPoint, Track, CloseTrack, SmartTrack, AutoTrack, Circle, FigureEight, FigureInfinite, Centered, FollowTouch, PatrolPoints, LockInPlace, Pursuit, DivideAndConquer, ZoneDefense, SniperParagonElite, Wingmonkey };
@@ -200,7 +173,7 @@ pub const Trigger = struct {
     cooldown: u32,
     rotation: bool,
     direct_contact: bool = false,
-    rail_split: ?@import("../towers/magus.zig").Split = null,
+    rail_split: ?weapons.Magus.Split = null,
     pierce_fraction: f32,
     duration_fraction: f32,
     target_position: bool,
@@ -236,56 +209,56 @@ pub const Attack = struct {
     attack_name: []const u8 = "",
     weapon_name: []const u8 = "",
     projectile_name: []const u8 = "",
-    orbit_display: ?@import("../towers/orbit.zig").Config = null,
+    orbit_display: ?projectiles.Orbit.Config = null,
     chip_map: bool = false,
     arc_emission: bool = false,
     aim_at_bloon: bool = false,
     use_air_rotation: bool = false,
     remainder: f32 = 0,
     mana: ?u32 = null,
-    sky: []const @import("../towers/sky.zig").Rule = &.{},
+    sky: []const sky.Rule = &.{},
     burst_angles: []const f32 = &.{},
     fixed_range: bool = false,
     lifespan: f32 = 0,
     carry: ?Carry = null,
     rail_bound: bool = false,
-    affliction: ?@import("../towers/abilities/blades.zig").Affliction = null,
+    affliction: ?abilities.Blades.Affliction = null,
     clear_on_exit: bool = false,
     knockback_bonus: u32 = 0,
     angle: f32 = 0,
-    undead: ?@import("../towers/necro.zig").Wave = null,
+    undead: ?@import("types/necro.zig").Wave = null,
     levels: []const u32 = &.{},
-    trance: ?@import("../towers/heroes/trance.zig").Rule = null,
+    trance: ?@import("types/heroes.zig").Trance.Rule = null,
     keep_empty: bool = false,
     pause_others: u32 = 0,
-    falcon: ?@import("../towers/falcon.zig").Rules = null,
-    shark: ?@import("../towers/shark.zig").Rules = null,
+    falcon: ?companions.Falcon.Rules = null,
+    shark: ?companions.Shark.Rules = null,
     shark_launcher: bool = false,
-    ward: ?@import("../towers/abilities/ward.zig").Spec = null,
-    trap: ?@import("../towers/trap.zig").Rules = null,
-    sentries: []const @import("../towers/sentry.zig").Design = &.{},
-    deployment: ?@import("../towers/deployment.zig").Layout = null,
-    mixture: ?@import("../towers/mixture.zig").Recipe = null,
-    capture: ?@import("../towers/scrapper.zig").Capture = null,
-    scrap: ?@import("../towers/scrapper.zig").Scrap = null,
+    ward: ?abilities.Ward.Spec = null,
+    trap: ?weapons.Trap.Rules = null,
+    sentries: []const deployments.Sentry.Design = &.{},
+    deployment: ?deployments.Deployment.Layout = null,
+    mixture: ?@import("types/mixture.zig").Recipe = null,
+    capture: ?scrapper.Capture = null,
+    scrap: ?scrapper.Scrap = null,
     airborne: bool = false,
     continuous: bool = false,
     over_track: bool = false,
     delayed: ?[3]u32 = null,
-    line: ?@import("../combat/line.zig").Line = null,
+    line: ?projectiles.Beam.Line = null,
     moab_damage: ?u32 = null,
-    supply: ?@import("../towers/supply.zig").Rules = null,
+    supply: ?supply.Rules = null,
     turn: f32 = 0,
     aim_height: f32 = 0,
     rate: f32 = 0,
-    rules: ?@import("../towers/timing.zig").Rules = null,
+    rules: ?timing.Rules = null,
     shared: bool = false,
     emitters: ?u64 = null,
     cold: bool = false,
     freeze_scale: f32 = 1,
     detonate: f32 = 0,
-    rime: ?@import("../towers/frost.zig").Rime = null,
-    frost_tracking: ?@import("../towers/frost.zig").Tracking = null,
+    rime: ?weapons.Frost.Rime = null,
+    frost_tracking: ?weapons.Frost.Tracking = null,
     share_sight: bool = false,
     submerged: ?bool = null,
     enables: u32 = 0,
@@ -356,11 +329,11 @@ pub const Attack = struct {
     effects: []const u32 = &.{},
     remove: []const []const u8 = &.{},
     other: u32 = none,
-    duplicates: ?@import("../towers/air/jet.zig").Duplicate = null,
-    alternates: []const @import("../towers/timing.zig").Alternate = &.{},
+    duplicates: ?@import("types/aircraft.zig").Jet.Duplicate = null,
+    alternates: []const timing.Alternate = &.{},
     alternate: u32 = none,
-    bonus_projectile: ?@import("../towers/abilities/heat.zig").Bonus = null,
-    heat_buff: ?@import("../towers/abilities/heat.zig").Buff = null,
+    bonus_projectile: ?abilities.Heat.Bonus = null,
+    heat_buff: ?abilities.Heat.Buff = null,
     swap_every: u32 = 0,
     paired: u32 = none,
     spread: ?Spread = null,
@@ -375,16 +348,16 @@ pub const Attack = struct {
     bounce: ?flight.Bounce = null,
     first_strike: bool = false,
     focus_rate: f32 = 1,
-    magus: @import("../towers/magus.zig").Gate = .any,
+    magus: weapons.Magus.Gate = .any,
     mana_change: i32 = 0,
-    zombie: ?@import("../towers/magus.zig").Zombie = null,
+    zombie: ?weapons.Magus.Zombie = null,
     curve: ?flight.Curve = null,
     acceleration: ?[4]f32 = null,
     deceleration: ?[4]f32 = null,
     curvy: ?[2]f32 = null,
     screen_edge: bool = false,
     border: ?bool = null,
-    missile: ?@import("../combat/missile.zig").Spec = null,
+    missile: ?projectiles.Missile.Spec = null,
     contact_delay: u32 = 0,
     collision_interval: u32 = 0,
     cleanses: []const impact.Cleanse = &.{},
@@ -407,7 +380,7 @@ pub const Attack = struct {
     spin: f32 = 0,
     knock_speed: f32 = 0,
     knock_exclude: u64 = 0,
-    lightning: ?@import("../combat/lightning.zig").Rule = null,
+    lightning: ?projectiles.Lightning.Rule = null,
     morph: u32 = none,
     bound: ?bool = null,
     vine: ?u32 = null,
@@ -415,7 +388,7 @@ pub const Attack = struct {
     elite: ?f32 = null,
     zero_rotation: bool = false,
     closest_marker: bool = false,
-    psi: ?@import("../towers/heroes/psi.zig").Spec = null,
+    psi: ?@import("types/heroes.zig").Psi.Spec = null,
     preference: []const u64 = &.{},
     mine_delay: u32 = 0,
     seeking_mine: bool = false,
@@ -457,60 +430,6 @@ pub const Attack = struct {
         }
         return self.lifetime;
     }
-
-    pub fn damageAgainst(self: *const Attack, b: *const Bloon, world: *World) u32 {
-        return self.damageAt(b, world, self.damage, 0, null, false);
-    }
-
-    pub fn damageAt(self: *const Attack, b: *const Bloon, world: *World, base: u32, age: u32, start: ?f32, bounced: bool) u32 {
-        return self.damageFor(&world.data.layers[b.layer], b.layer, .{ .b = b, .world = world, .bounced = bounced }, base, age, start);
-    }
-
-    pub fn directDamage(self: *const Attack, layer: *const Layer, index: u32) u32 {
-        return self.damageFor(layer, index, null, self.damage, 0, null);
-    }
-
-    fn damageFor(self: *const Attack, layer: *const Layer, index: u32, hit: ?Hit, base: u32, age: u32, start: ?f32) u32 {
-        if (self.remainder == 0 and self.modifiers.len == 0 and self.cap <= 0 and self.damage_growth == null and self.cash_scale.len == 0 and self.per_shield == 0 and self.below_life == null and self.wrath == null and self.primordial == null and self.affliction == null) return base;
-        var before: f32 = self.remainder;
-        var after: f32 = 0;
-        var factor: f32 = 1;
-        for (self.modifiers) |m| {
-            if (!m.applies(layer, index, hit)) continue;
-            if (m.uncapped) after += m.add else before += m.add;
-            if (!self.ignore_multipliers) factor *= m.multiplier;
-        }
-        if (hit) |context| {
-            const world = context.world;
-            if (!self.ignore_multipliers) {
-                // GetDamageMultiplier (fd9eb0, fd9d20).
-                if (self.per_shield != 0) factor *= 1 + @as(f32, @floatCast(world.shield)) * self.per_shield;
-                if (self.below_life) |q| factor *= 1 + @max(0, q[0] - @as(f32, @floatCast(world.lives))) * q[1];
-            }
-            if (self.affliction) |q| before += q.bonus(world, context.b);
-            // DamageModifierPrimordialWrath.GetDamageMultiplier (fdb340).
-            if (self.primordial) |buff| if (self.primordial_active and !self.ignore_multipliers and buff[0] > 0) {
-                factor *= std.math.clamp(1 + @trunc(world.totalRbe() / buff[0]) * buff[1], 1, buff[2]);
-            };
-            if (self.wrath) |buff| before += std.math.clamp(world.totalRbe() / buff[0] * buff[1], 0, buff[2]);
-            if (self.damage_growth) |g| {
-                // ScaleDamageWithTime.GetDamageMultiplier (fff710) includes
-                // both the emission tick and the current simulation tick.
-                if (!self.ignore_multipliers) factor *= @min(g[1], @max(1, (start orelse g[0]) + (@as(f32, @floatFromInt(age +| 1)) * g[2]) / 60));
-            }
-            for (self.cash_scale) |entry| {
-                if (world.cash < entry.threshold) continue;
-                for (entry.modifiers) |m| {
-                    before += m.add;
-                    if (!self.ignore_multipliers) factor *= m.multiplier;
-                }
-                break;
-            }
-        }
-        var result = roundEven((@as(f32, @floatFromInt(base)) + before) * factor);
-        if (self.cap > 0) result = @min(result, self.cap);
-        return @intFromFloat(@min(2_000_000_000, @max(0, result + roundEven(after * factor))));
-    }
 };
 
 pub fn roundEven(value: f32) f32 {
@@ -522,42 +441,42 @@ pub fn roundEven(value: f32) f32 {
 pub const Weapon = struct {
     category: u32 = 0,
     stream: bool = false,
-    fragments: []const @import("../towers/frost.zig").Fragments = &.{},
+    fragments: []const weapons.Frost.Fragments = &.{},
     fragment_tier: u32 = 0,
     fragment_start: u32 = 0,
-    sky: ?@import("../towers/sky.zig").Config = null,
-    zap: ?@import("../towers/sky.zig").Zap = null,
+    sky: ?sky.Config = null,
+    zap: ?sky.Zap = null,
     slot: u32 = 0,
     generation: u32 = 0,
     guidance: u32 = 0,
     grave: u32 = none,
-    nest: ?@import("../towers/falcon.zig").Nest = null,
-    drag: ?@import("../towers/shark.zig").Drag = null,
+    nest: ?companions.Falcon.Nest = null,
+    drag: ?companions.Shark.Drag = null,
     limited_until: u32 = 0,
-    sites: []const @import("../bloons/bloon.zig").Point = &.{},
+    sites: []const bloon.Point = &.{},
     next_site: u32 = 0,
     owner: i64,
     recipient: u32 = none,
     variants: ?[9]u32 = null,
-    activation: ?@import("../towers/abilities/ability.zig").Trigger = null,
+    activation: ?ability.Trigger = null,
     muted_until: u32 = 0,
     air: u32 = none,
     scrapper: u32 = none,
-    delayed: ?@import("../towers/air/air.zig").Burst = null,
+    delayed: ?@import("types/air.zig").Burst = null,
     sold: bool = false,
     momentum: u32 = none,
     controller: bool = false,
-    shove: ?@import("../towers/air/comanche.zig").Shove = null,
+    shove: ?@import("types/aircraft.zig").Comanche.Shove = null,
     detects: bool = false,
     control: u32 = none,
     dispenser: supply.State = .{},
-    beam: @import("../combat/line.zig").State = .{},
+    beam: projectiles.Beam.State = .{},
     marks: bool = false,
     prefer_marked: bool = false,
     follow_cursor: bool = false,
     not_before: u32 = 0,
     supplier: i64 = -1,
-    orbit: ?@import("../towers/subtower.zig").Orbit = null,
+    orbit: ?deployments.Subtower.Orbit = null,
     ammo: u32 = 0,
     peels: u32 = 0,
     preemptive: u32 = none,
@@ -571,12 +490,12 @@ pub const Weapon = struct {
     volley: u32 = 0,
     clip: u32 = 0,
     fraction: f32 = 0,
-    pending: ?@import("../bloons/bloon.zig").Aim = null,
+    pending: ?bloon.Aim = null,
     due: u32 = 0,
     gate: u32 = none,
-    timing: @import("../towers/timing.zig").State = .{},
-    last_point: ?@import("../bloons/bloon.zig").Point = null,
-    signal: ?@import("../towers/weapon.zig").Signal = null,
+    timing: timing.State = .{},
+    last_point: ?bloon.Point = null,
+    signal: ?projectiles.Weapon.Signal = null,
     checked: ?u32 = null,
     visible: bool = false,
 };
@@ -605,19 +524,19 @@ pub const ExistingShot = struct {
     origin: Vec = .{},
     events: []const EventState = &.{},
     motion: flight.Motion = .{},
-    bolt: ?@import("../combat/lightning.zig").Snapshot = null,
+    bolt: ?projectiles.Lightning.Snapshot = null,
 };
 
 pub const EventState = struct { count: u32 = 0, ready: u32 = 0 };
 
 pub const Inputs = struct {
-    streams: ?@import("../combat/streams.zig").Spec = null,
+    streams: ?projectiles.Streams.Spec = null,
     tick: u32,
     frame: u32 = 0,
     leaked: bool = false,
     seed: i32 = 0,
     rng: ?@import("../core/random.zig").Stream = null,
-    bloons: []const @import("../bloons/bloon.zig").Bloon = &.{},
+    bloons: []const bloon.Bloon = &.{},
     lives: f64,
     shield: f64,
     extra_shield: f64 = 0,
@@ -628,35 +547,35 @@ pub const Inputs = struct {
     next_shot: u32,
     paths: []const track.Path,
     terrain: track.Terrain = .{},
-    economy: @import("../economy/economy.zig").Input = .{},
+    economy: @import("types/economy.zig").Input = .{},
     schedule: []const Spawn,
     layers: []const Layer,
     moab_tag: ?u64 = null,
-    encounters: []const @import("../boss/spec.zig").Spec = &.{},
-    boss_stages: []const @import("../boss/calendar.zig").Stage = &.{},
+    encounters: []const @import("types/boss.zig").Spec = &.{},
+    boss_stages: []const @import("types/calendar.zig").Stage = &.{},
     effects: []const status.Spec = &.{},
     attacks: []const Attack,
     weapons: []const Weapon,
-    allies: []@import("../towers/mixture.zig").Ally = &.{},
-    graves: []@import("../towers/necro.zig").Grave = &.{},
+    allies: []@import("types/mixture.zig").Ally = &.{},
+    graves: []@import("types/necro.zig").Grave = &.{},
     late_round: bool = false,
     providers: []const Provider = &.{},
     pointer: Vec = .{},
     controls: []const supply.Pointer = &.{},
-    aircraft: []const @import("../towers/air/air.zig").Setup = &.{},
-    scrappers: []const @import("../towers/scrapper.zig").Setup = &.{},
+    aircraft: []const @import("types/air.zig").Setup = &.{},
+    scrappers: []const scrapper.Setup = &.{},
     centers: []const Vec = &.{},
     zones: []const Zone = &.{},
-    forests: []const @import("../towers/forest.zig").Setup = &.{},
-    momentum: []const @import("../towers/timing.zig").Momentum = &.{},
-    timers: []const @import("../towers/abilities/ability.zig").Timer = &.{},
-    passives: []const @import("../towers/abilities/ability.zig").Passive = &.{},
-    sequences: []const @import("../towers/abilities/ability.zig").Sequence = &.{},
+    forests: []const @import("types/forest.zig").Setup = &.{},
+    momentum: []const timing.Momentum = &.{},
+    timers: []const ability.Timer = &.{},
+    passives: []const ability.Passive = &.{},
+    sequences: []const ability.Sequence = &.{},
     clock: u32 = 0,
     early: u32 = 0,
     firing: u32,
     shots: []const ExistingShot,
-    sentries: []const @import("../towers/sentry.zig").Unit = &.{},
+    sentries: []const deployments.Sentry.Unit = &.{},
 
     pub fn validate(inputs: Inputs, caches: []const track.Cache) !void {
         if (inputs.paths.len != caches.len or caches.len == 0 or inputs.firing > inputs.weapons.len) return error.InvalidInputs;
@@ -692,7 +611,7 @@ pub const Inputs = struct {
             frame = s.frame;
         }
         for (inputs.encounters) |*spec| try spec.validate(inputs.layers.len);
-        if (inputs.boss_stages.len != 0) try @import("../boss/calendar.zig").validate(&inputs);
+        if (inputs.boss_stages.len != 0) try @import("types/calendar.zig").validate(&inputs);
         for (inputs.layers) |layer| {
             if (layer.encounter != none and layer.encounter >= inputs.encounters.len) return error.InvalidBoss;
             if (layer.is_boss and layer.encounter == none) return error.MissingBossBehavior;

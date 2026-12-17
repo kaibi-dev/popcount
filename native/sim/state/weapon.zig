@@ -10,7 +10,7 @@ pub const Fire = struct { owner: i64 = 0, attack: u32 = model.none, rate: u32, o
 pub const Cycle = struct {
     sentry: u32 = model.none,
     sentry_rotation: f32 = 0,
-    child_spawn: ?struct { bloon: u32, shot: u32 } = null,
+    child: enum { absent, paused, ready } = .absent,
     shove_due: u32 = 0,
     bonus: @import("abilities.zig").Heat.Counter = .{},
     orbit: Vec = .{ .y = 1 },

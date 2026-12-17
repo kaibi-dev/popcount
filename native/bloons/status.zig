@@ -116,50 +116,25 @@ pub fn growthZone(world: *World, b: *Bloon, inside: bool) !void {
 
 const Registration = status_specs.Registration;
 
-fn add(world: *World) Registration {
-    world.effect_order += 1;
-    return .{ .order = world.effect_order, .bloon = world.next_bloon, .shot = world.next_shot };
-}
-
-pub const Due = @import("../sim/state/bloons.zig").Status.Due;
-
-test "the older callback runs first even when its host moves last" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    var queue: Due = .empty;
-    try queue.push(arena.allocator(), .{ .index = 0, .registration = .{ .order = 3 } });
-    try queue.push(arena.allocator(), .{ .index = 1, .registration = .{ .order = 1 } });
-    try queue.push(arena.allocator(), .{ .index = 2, .registration = .{ .order = 2 } });
-    for ([_]usize{ 1, 2, 0 }) |index| {
-        try std.testing.expectEqual(index, queue.peek().?.index);
-        _ = queue.pop();
-    }
-}
-
-// Indices stay valid until the movement pass compacts the bloon list.
-// An earlier callback can remove an effect or replace its host's layer.
-pub fn runBefore(world: *World, comptime stream: enum { bloon, shot, end }, id: u32) !void {
-    while (world.due_effects.peek()) |item| {
-        if (stream != .end and @field(item.registration, @tagName(stream)) > id) break;
-        _ = world.due_effects.pop();
-        const b = &world.bloons.items[item.index];
-        if (b.hp == 0) continue;
-        for (b.effects, 0..) |effect, i| {
-            if (effect.registration.order != item.registration.order) continue;
-            const spec = world.data.effects[effect.spec];
-            if (b.invulnerable and spec.event != .ProjectileOverTimeModel) break;
-            // CheckTick (1323da0, 135db00) samples and advances only this
-            // delegate. A preceding hit can have rewritten its clock.
-            const due = effect.due orelse break;
-            if (due > world.clock) break;
-            const updated = try world.alloc.dupe(Active, b.effects);
-            updated[i].due = world.clock +| spec.interval;
-            b.effects = updated;
-            if (spec.event == .ProjectileOverTimeModel) {
-                try emitTimed(world, b, effect);
-            } else try deal(world, item.index, effect);
-            break;
-        }
+// A prior callback can replace the host layer, transfer the timer to
+// another mutator or remove the delegate entirely.
+pub fn runTimed(world: *World, index: usize, order: u64) !void {
+    const b = &world.bloons.items[index];
+    if (b.hp == 0 or b.psi != null or b.knock != null) return;
+    for (b.effects, 0..) |effect, i| {
+        if (effect.registration.order != order) continue;
+        const spec = world.data.effects[effect.spec];
+        if (b.invulnerable and spec.event != .ProjectileOverTimeModel) return;
+        // CheckTick (1323da0, 135db00) samples this delegate's live clock.
+        const due = effect.due orelse return;
+        if (due > world.clock) return;
+        const updated = try world.alloc.dupe(Active, b.effects);
+        updated[i].due = world.clock +| spec.interval;
+        b.effects = updated;
+        if (spec.event == .ProjectileOverTimeModel) {
+            try emitTimed(world, b, effect);
+        } else try deal(world, index, effect);
+        return;
     }
 }
 
@@ -343,7 +318,7 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
         effects[len] = e;
         len += 1;
     }
-    if (scheduled and registration.order == 0) registration = add(world);
+    if (scheduled and registration.order == 0) registration = .{ .order = try world.process_list.registerEffect(b.id) };
     insertMutation(effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = spec.layers, .due = due, .start = start });
     if (periodic) {
         for (effects[0 .. len + 1], 0..) |*e, i| {
@@ -455,7 +430,7 @@ pub fn publish(world: *World, b: *Bloon, sibling: bool) !void {
                 e.due = null;
                 continue;
             }
-            e.registration = add(world);
+            e.registration = .{ .order = try world.process_list.registerEffect(b.id) };
             e.due = if (spec.immediate) world.clock +| 1 else world.clock +| spec.delay +| spec.interval;
         }
         if (projectile or e.due == null) continue;
@@ -498,7 +473,7 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
         const spec = world.data.effects[e.spec];
         if (phaseOf(spec) != phase) continue;
         const now = if (spec.hex > 0) world.clock else elapsed;
-        if (e.expires <= now or (e.due != null and e.due.? <= (if (after_move) world.clock else now))) break;
+        if (e.expires <= now or (!after_move and e.due != null and e.due.? <= now)) break;
     } else return;
     var count: usize = 0;
     const next = try world.alloc.alloc(Active, previous.len);
@@ -514,8 +489,6 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
             if (spec.event == .ProjectileOverTimeModel) try finishTimed(world, b, e);
             continue;
         }
-        if (spec.event == .ProjectileOverTimeModel and e.due != null and e.due.? <= world.clock)
-            try world.due_effects.push(world.alloc, .{ .index = index, .registration = e.registration });
         next[count] = e;
         if (!after_move and e.due != null and e.due.? <= now) next[count].due = now +| spec.interval;
         count += 1;
@@ -538,19 +511,17 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
                 if (!std.mem.eql(u8, world.data.effects[other.spec].name, name)) continue;
                 other.registration = e.registration;
                 other.due = due;
-                if (due <= world.clock) try world.due_effects.push(world.alloc, .{ .index = index, .registration = e.registration });
                 continue :entries;
             }
         }
-        if ((!after_move or expired) and due > (if (after_move) world.clock else now)) continue;
+        if (after_move and !expired) continue;
+        if (due > (if (after_move) world.clock else now)) continue;
         const live = &world.bloons.items[index];
         if (live.hp == 0 or live.invulnerable) break;
         const spec = &world.data.effects[e.spec];
         if (spec.dot == model.none) continue;
         if (spec.hex > 0 and e.expires <= now) continue;
-        if (after_move and !expired) {
-            try world.due_effects.push(world.alloc, .{ .index = index, .registration = e.registration });
-        } else try deal(world, index, e);
+        try deal(world, index, e);
     };
 }
 

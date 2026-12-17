@@ -18,9 +18,6 @@ pub const Contact = struct {
 pub const Shot = struct {
     sentry: u32 = model.none,
     id: u32,
-    // Actors are processed in creation order. Only bloons already present
-    // when this shot joined the process list move before its steering step.
-    next_bloon_at_emit: u32 = model.none,
     factory_slot: u32 = model.none,
     // EmitOnDamage.Collide (fe17a0) adds the struck layerId to every
     // child, separately from inherited hits on the whole lineage.

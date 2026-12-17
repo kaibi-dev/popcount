@@ -60,6 +60,165 @@ fn setup(a: std.mem.Allocator, layers: []const model.Layer, effects: []const sta
     }, &.{.{ .count = 0, .height_count = 0, .heights = null, .points = &.{} }});
 }
 
+test "locked process registrations and their forks drain independently in creation order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var list = @import("process.zig").ProcessList{ .alloc = a };
+    try list.register(.{ .bloon = 9 });
+    list.lock();
+    try list.register(.{ .child_weapon = 1 });
+    try list.register(.{ .shot = 8 });
+    _ = try list.registerEffect(9);
+    try equal(1, list.active.items.len);
+    var fork = try list.clone(a);
+    try expect(fork.locked);
+    for ([_]*@TypeOf(list){ &list, &fork }) |branch| {
+        try branch.register(.{ .sentry = 4 });
+        try branch.unlock();
+        try equal(0, branch.pending.items.len);
+        try equal(5, branch.active.items.len);
+    }
+    try std.testing.expectEqualDeep(list.active.items, fork.active.items);
+    fork.rebind(&.{ 1, 0 }, 2);
+    try equal(0, fork.active.items[1].child_weapon);
+    try equal(1, list.active.items[1].child_weapon);
+    try equal(2, try fork.registerEffect(9));
+    try equal(1, list.effect_order);
+}
+
+test "the 60 tick process flush drops dead handles stably and keeps queued shots" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{dot("acid", 30)});
+    const list = &w.process_list;
+    try list.register(.{ .shot = 99 });
+    try status.attach(&w, &w.bloons.items[0], 0, 0, 0);
+    try list.register(.{ .bloon = 7 });
+    try (projectile.Emission{ .weapon = 0, .attack = 0, .pos = .{} }).release(&w);
+    try list.register(.{ .sentry = 8 });
+    w.tick = 59;
+    try rounds.flushBloons(&w, false);
+    try equal(6, list.active.items.len);
+    w.tick = 60;
+    try rounds.flushBloons(&w, false);
+    try equal(3, list.active.items.len);
+    try equal(host.id, list.active.items[0].bloon);
+    try equal(1, list.active.items[1].timed_effect.order);
+    try equal(1, list.active.items[2].shot);
+    try status.clear(&w, &w.bloons.items[0], &.{"acid"});
+    try rounds.flushBloons(&w, true);
+    try equal(2, list.active.items.len);
+    try equal(1, list.active.items[1].shot);
+}
+
+test "catalog imports honor saved boundaries and give legacy timers independent identities" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const base = try setup(arena.allocator(), &.{layer}, &.{dot("acid", 1)});
+    var data = base.data;
+    var first = host;
+    var second = host;
+    second.id = 2;
+    const timer = status.Active{ .spec = 0, .weapon = 0, .expires = 10, .layers = 1, .due = 101, .start = 0 };
+    var saved = timer;
+    saved.registration = .{ .order = 7, .bloon = 2, .shot = 2 };
+    first.effects = &.{saved};
+    second.effects = &.{timer};
+    data.bloons = &.{ first, second };
+    data.sentries = &.{.{ .id = 4, .next_bloon = 2, .next_shot = 1, .slot = 0, .spawner = 0, .choice = 0, .pos = .{}, .height = 0, .mode = .First, .expires = 110 }};
+    data.shots = &.{.{ .id = 1, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{}, .ttl = 10, .pierce = 1, .height = 0, .elapsed = 1, .rounds = 0, .hits = &.{} }};
+    const w = try World.initPrepared(base.alloc, data, base.caches);
+    const entries = w.process_list.active.items;
+    try equal(6, entries.len);
+    try equal(1, entries[0].bloon);
+    try equal(4, entries[1].sentry);
+    try equal(1, entries[2].shot);
+    try equal(7, entries[3].timed_effect.order);
+    try equal(2, entries[4].bloon);
+    try equal(8, entries[5].timed_effect.order);
+    try equal(8, w.bloons.items[1].effects[0].registration.order);
+    try equal(0, data.bloons[1].effects[0].registration.order);
+}
+
+test "wave, Phoenix, sentry, queued shots and damage delegate take their creation turns" {
+    const events = @import("events.zig");
+    const air = @import("../catalog/types/air.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var parent = layer;
+    parent.children = &.{ 1, 1 };
+    var survivor = layer;
+    survivor.hp = 2;
+    var w = try setup(arena.allocator(), &.{ parent, survivor }, &.{dot("acid", 1)});
+    var dart = attack;
+    dart.reach = 100;
+    dart.collidable = false;
+    var deploy = dart;
+    deploy.sentries = &.{.{ .attack = 0, .lifespan = 10 }};
+    w.data.attacks = &.{ dart, deploy };
+    const cfg = air.Config{ .circle = 20, .speed = 60, .turn = 1 };
+    const wing = try cfg.setup(.First, .{}, 0, &.{}, 0);
+    var aircraft = [_]air.State{wing.initial};
+    w.aircraft = &aircraft;
+    w.data.aircraft = &.{wing};
+    var child = w.data.weapons[0];
+    child.slot = @import("../towers/subtower.zig").Phoenix.slot;
+    child.controller = true;
+    child.air = 0;
+    w.data.weapons = &.{child};
+    w.data.schedule = &.{.{ .frame = 1, .path = 0, .layer = 1, .hp = 1 }};
+    var shot = projectile.Shot{ .id = 1, .weapon = 0, .attack = 1, .pos = .{}, .dir = .{}, .ttl = 1, .pierce = 1, .height = 0, .step = 0, .radius = 1, .origin = .{} };
+    try w.addShot(shot);
+    w.next_shot = 2;
+    try rounds.advance(&w);
+    try equal(0, w.fires.items.len);
+    try equal(0, w.bloons.items[1].distance);
+    try equal(2, w.process_list.active.items[2].bloon);
+    try equal(0, w.process_list.active.items[3].child_weapon);
+    try equal(1, w.process_list.active.items[4].sentry);
+
+    // Register in the opposite order to publication. The factory must
+    // collide 3 before 2, while travel surrounds the periodic split.
+    shot.id = 2;
+    shot.attack = 0;
+    shot.ttl = 5;
+    try w.queueShot(shot);
+    try status.attach(&w, &w.bloons.items[0], 0, 0, 0);
+    shot.id = 3;
+    try w.addShot(shot);
+    w.next_shot = 4;
+    try w.flush();
+    var rows: [64]events.Event = undefined;
+    var log = events.Buffer{ .tick = 102, .last = 102, .rows = &rows };
+    w.events = &log;
+    try rounds.advance(&w);
+    var turns: std.ArrayList(events.Kind) = .empty;
+    var travel: std.ArrayList(u32) = .empty;
+    for (rows[0..log.count]) |event| switch (event.kind) {
+        .collision, .movement, .emitted, .split => try turns.append(w.alloc, event.kind),
+        .travel => {
+            try turns.append(w.alloc, event.kind);
+            try travel.append(w.alloc, event.shot.?);
+        },
+        else => {},
+    };
+    try std.testing.expectEqualSlices(events.Kind, &.{ .collision, .collision, .movement, .movement, .emitted, .emitted, .travel, .split, .travel }, turns.items);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, travel.items);
+    try equal(3, rows[0].shot.?);
+    try equal(2, rows[1].shot.?);
+    try equal(model.none, w.shots.items[2].sentry);
+    try equal(1, w.shots.items[3].sentry);
+    try equal(3, w.bloons.items.len);
+    try equal(1, w.bloons.items[1].distance);
+    const birth_distance = w.bloons.items[2].distance;
+    try equal(2, w.bloons.items[2].hp);
+    try rounds.advance(&w);
+    try equal(3, w.bloons.items.len);
+    try equal(birth_distance + 1, w.bloons.items[2].distance);
+    try equal(1, w.bloons.items[2].hp);
+}
+
 test "a line samples each diameter once and ages without another collision pass" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -591,7 +750,8 @@ test "a split places siblings on their own bend and writes the shared collision 
     try equal(30, w.bloons.items[0].rotation);
     try equal(90, w.bloons.items[1].rotation);
     try equal(w.bloons.items[1].axis, w.collisionAxis(1).*);
-    try equal(w.bloons.items[1].id, w.shots.items[0].next_bloon_at_emit);
+    try equal(w.shots.items[0].id, w.process_list.active.items[1].shot);
+    try equal(w.bloons.items[1].id, w.process_list.active.items[2].bloon);
 }
 
 test "the last brew charge buffs the projectile and expires before fire observation" {
@@ -1202,7 +1362,7 @@ test "cascading applications reset the first duration and keep its damage model 
     try equal(0, b.effects[0].spec);
     try equal(216, b.effects[0].expires);
     try equal(190, b.effects[0].due.?);
-    try equal(1, w.effect_order);
+    try equal(1, w.process_list.effect_order);
 }
 
 test "a later application keeps the original damage callback after the first timer expires" {
@@ -1227,7 +1387,7 @@ test "a later application keeps the original damage callback after the first tim
     try equal(50, b.effects[0].expires);
     try equal(220, b.effects[0].due.?);
     try equal(1, b.effects[0].registration.order);
-    try equal(1, w.effect_order);
+    try equal(1, w.process_list.effect_order);
 }
 
 test "unique damage effects keep both timed slots but install one child callback" {
@@ -1239,14 +1399,14 @@ test "unique damage effects keep both timed slots but install one child callback
     try status.growthZone(&w, &b, true);
     try status.attach(&w, &b, 0, 0, 0);
     try status.attach(&w, &b, 0, 0, 0);
-    try equal(1, w.effect_order);
+    try equal(1, w.process_list.effect_order);
     w.clock += 10;
     try status.attach(&w, &b, 1, 0, 0);
     try equal(4, b.effects.len);
     var child = b;
     w.clock += 3;
     try status.publish(&w, &child, true);
-    try equal(4, w.effect_order);
+    try equal(4, w.process_list.effect_order);
     try equal(1, child.effects[0].spec);
     try equal(3, child.effects[0].registration.order);
     try equal(4, child.effects[2].registration.order);
@@ -1456,14 +1616,14 @@ test "a timed projectile uses round time and samples the live host at its proces
     b.elapsed += 1;
     try status.attachFor(&w, b, 0, 0, 10);
     try equal(102, b.effects[0].due.?);
-    try equal(1, w.effect_order);
+    try equal(1, w.process_list.effect_order);
     w.clock += 1;
     try status.update(&w, 0, 2, .combat);
     try status.update(&w, 0, 2, .after_move);
     try equal(0, w.created.items.len);
     b.pos.x = 42;
     b.altitude = 27;
-    try status.runBefore(&w, .end, 0);
+    try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(104, b.effects[0].due.?);
     try w.flush();
     try equal(1, w.shots.items.len);
@@ -1485,7 +1645,7 @@ test "a timed emission on expiry fires once even if the process deadline coincid
     try status.attachFor(&w, &w.bloons.items[0], 0, 0, 2);
     w.clock += 2;
     try status.update(&w, 0, 2, .after_move);
-    try status.runBefore(&w, .end, 0);
+    try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(0, w.bloons.items[0].effects.len);
     try equal(1, w.created.items.len);
 }
@@ -1504,11 +1664,11 @@ test "a queued damage callback rechecks the current deadline before dealing dama
     var delayed = b.effects[0];
     delayed.due = 131;
     b.effects = &.{delayed};
-    try status.runBefore(&w, .end, 0);
+    try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(3, b.hp);
     w.clock = 131;
     try status.update(&w, 0, 31, .after_move);
-    try status.runBefore(&w, .end, 0);
+    try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(2, b.hp);
     try equal(161, b.effects[0].due.?);
 }

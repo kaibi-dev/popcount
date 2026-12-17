@@ -328,10 +328,7 @@ const Slots = struct {
             if (c.spec.aircraft != null) hidden = true;
         }
         if (!hidden) if (p.permanent) |*unit| {
-            const wing_id = try s.child(t, unit, subtower.Phoenix.slot, t.pos, t.terrain.height, null);
-            // A newly spawned child joins the locked process list next tick.
-            if (subtower.Phoenix.applies(p) and t.phoenix == null)
-                s.wings.items[wing_id].initial.delay = 1;
+            _ = try s.child(t, unit, subtower.Phoenix.slot, t.pos, t.terrain.height, null);
         };
         if (p.reinforcements) |*q| {
             var group = comanche.Group{ .owner = t.id, .camo = t.camo, .state = t.defence, .config = q };
@@ -891,20 +888,20 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     data.effects = m.bank.statuses();
     data.forests = slots.forests.items;
     data.allies = slots.allies.items;
-    var w = try World.initPrepared(a, data, m.catalog.caches);
+    var w = try World.initBound(a, data, m.catalog.caches, if (old) |source| &source.process_list else null);
     w.cursor_active = m.cursor != null;
     for (slots.reordered.items) |group| {
         const start = group.first - data.early;
         for (group.slots, 0..) |slot, j| w.weapon_order.slots[start + j] = group.first + slot;
     }
     if (old) |source| {
+        w.process_list.rebind(slots.map, data.firing);
         w.weapon_order.restore(source.weapon_order, source.data.weapons, data.weapons);
         w.factory = try source.factory.clone(a);
         @memcpy(w.collision_axes, source.collision_axes);
         w.collisions = try source.collisions.clone(a);
         w.shot_factory = try source.shot_factory.clone(a);
         for (w.shots.items, source.shots.items) |*current, previous| {
-            current.next_bloon_at_emit = previous.next_bloon_at_emit;
             current.factory_slot = previous.factory_slot;
             // Orbit projectiles share the damaging slot for ownership.
             // Keep the display index across live rebinds and forks so
@@ -972,7 +969,6 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
             w.single_out.?.slot = try slots.owner(c.slot);
         };
         w.gust_until = source.gust_until;
-        w.effect_order = source.effect_order;
         w.charged_until = source.charged_until;
     }
     try @import("../towers/necro.zig").bind(&w, slots.graves, old);

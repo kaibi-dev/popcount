@@ -112,7 +112,7 @@ fn child(w: *World, q: Batch) anyerror!bool {
         b.invulnerable = true;
         b.landing = w.clock +| q.animation;
     }
-    try w.bloons.append(w.alloc, b);
+    try w.addBloon(b);
     try @import("../sim/round.zig").onSpawn(w, index);
     const live = &w.bloons.items[index];
     if (live.encounter != model.none) {

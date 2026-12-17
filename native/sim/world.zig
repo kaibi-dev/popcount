@@ -11,6 +11,7 @@ const track = @import("../core/track.zig");
 const projectile = @import("state/projectile.zig");
 const Shot = projectile.Shot;
 const Bloon = @import("../catalog/types/bloon.zig").Bloon;
+const ProcessList = @import("process.zig").ProcessList;
 const factory_order = @import("factory.zig");
 const Cycle = @import("state/weapon.zig").Cycle;
 const emission = @import("../combat/emission.zig");
@@ -122,9 +123,8 @@ pub const World = struct {
     extra_shield: f64,
     lives: f64,
     next_bloon: u32,
-    effect_order: u64 = 0,
+    process_list: ProcessList,
     grow_block: u32 = model.none,
-    due_effects: @import("state/bloons.zig").Status.Due = .empty,
     next_shot: u32,
     cursor: usize = 0,
     bloons: std.ArrayList(Bloon) = .empty,
@@ -140,7 +140,6 @@ pub const World = struct {
     contacts: std.ArrayList(projectile.Contact) = .empty,
     spread: std.ArrayList(emission.Roll) = .empty,
     cycles: []Cycle,
-    child_turns: std.ArrayList(u32) = .empty,
     weapon_order: @import("process.zig").Order,
 
     pub fn record(self: *const World, kind: diagnostics.Kind, shot: ?*const Shot, process: ?usize, actor: ?usize, bucket: ?usize, rejected: ?diagnostics.Rejection) void {
@@ -171,7 +170,8 @@ pub const World = struct {
 
     pub fn queueShot(self: *World, shot: Shot) !void {
         if (self.created.items.len >= model.max_entities) return error.TooManyProjectiles;
-        try self.created.append(self.alloc, self.registerShot(shot));
+        try self.process_list.register(.{ .shot = shot.id });
+        try self.created.append(self.alloc, shot);
         self.record(.queued, &shot, null, null, null, null);
     }
 
@@ -183,7 +183,12 @@ pub const World = struct {
     // A catalog has already checked the immutable graph. Match bindings
     // contain only indices constructed in this library.
     pub fn initPrepared(alloc: std.mem.Allocator, data: model.Inputs, caches: []const track.Cache) !World {
+        return initBound(alloc, data, caches, null);
+    }
+
+    pub fn initBound(alloc: std.mem.Allocator, data: model.Inputs, caches: []const track.Cache, prior: ?*const ProcessList) !World {
         var world = World{
+            .process_list = if (prior) |list| try list.clone(alloc) else .{ .alloc = alloc },
             .alloc = alloc,
             .data = data,
             .caches = caches,
@@ -256,14 +261,18 @@ pub const World = struct {
             if (w.preemptive != model.none) world.preemptive = true;
         }
         try world.bloons.appendSlice(alloc, data.bloons);
+        try world.process_list.indexBloons(world.bloons.items);
         for (data.bloons) |b| if (b.psi != null) {
             world.holds += 1;
         };
         var chains: std.ArrayList(*@import("state/lightning.zig").Chain) = .empty;
         for (data.shots) |shot| {
             const p = try Shot.load(alloc, shot, &chains);
-            if (shot.queued) try world.created.append(alloc, p) else try world.addShot(p);
+            const entries = if (shot.queued) &world.created else &world.shots;
+            if (entries.items.len >= model.max_entities) return error.TooManyProjectiles;
+            try entries.append(alloc, p);
         }
+        if (prior == null) try world.process_list.load(&world);
         return world;
     }
 
@@ -273,7 +282,11 @@ pub const World = struct {
     }
 
     pub fn indexOf(self: *const World, id: u32) ?usize {
-        for (self.bloons.items, 0..) |b, i| if (b.id == id and b.hp != 0) return i;
+        const index = &self.process_list.bloons;
+        if (index.get(id)) |i| return if (self.bloons.items[i].hp != 0) i else null;
+        // Damage may still be resolving unpublished siblings at the tail.
+        const first = index.count();
+        for (self.bloons.items[first..], first..) |b, i| if (b.id == id and b.hp != 0) return i;
         return null;
     }
 
@@ -286,18 +299,16 @@ pub const World = struct {
         return self.factory.order(self.bloons.items.len);
     }
 
-    // Simulate visits registered processes in creation order. In particular,
-    // a later split in the same tick must move after this shot steers.
-    fn registerShot(self: *const World, shot: Shot) Shot {
-        var registered = shot;
-        if (shot.elapsed == 0) registered.next_bloon_at_emit = self.next_bloon;
-        return registered;
+    pub fn addBloon(self: *World, b: Bloon) !void {
+        try self.process_list.registerBloon(b.id, self.bloons.items.len);
+        try self.bloons.append(self.alloc, b);
     }
 
     pub fn addShot(self: *World, shot: Shot) !void {
         if (self.shots.items.len >= model.max_entities) return error.TooManyProjectiles;
         if (self.corvus) |*manager| if (self.attack(shot.attack).mana) |amount| manager.add(amount);
-        try self.shots.append(self.alloc, self.registerShot(shot));
+        try self.process_list.register(.{ .shot = shot.id });
+        try self.shots.append(self.alloc, shot);
         self.record(.emitted, &shot, self.shots.items.len - 1, null, null, null);
         if (self.boss.actors.items.len != 0) boss_state.burn(self, &self.shots.items[self.shots.items.len - 1]);
     }

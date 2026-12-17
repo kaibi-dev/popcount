@@ -10,6 +10,7 @@ const model = @import("../catalog/model.zig");
 const projectile = @import("../combat/projectile.zig");
 const Shot = projectile.Shot;
 const Bloon = bloon.Bloon;
+const ProcessList = @import("process.zig").ProcessList;
 const factory_order = @import("factory.zig");
 const ability = @import("../towers/abilities/ability.zig");
 const status = @import("../bloons/status.zig");
@@ -21,9 +22,6 @@ fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
     // CollisionChecker.Process (1271b20) enumerates the projectile
     // factory. Travel delegates still run in creation order.
     try self.shot_factory.shots(self.alloc, self.shots.items, self.tick, false);
-    // Imported shots can lack a process boundary. Freeze their upper
-    // bound before a collision can create a younger sibling.
-    const bloon_limit = self.next_bloon;
     var order = self.shot_factory.order(self.shots.items.len);
     while (order.next()) |index| {
         const shot = &self.shots.items[index];
@@ -40,7 +38,6 @@ fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
             continue;
         }
         if (between_rounds and !self.attack(shot.attack).absolute_age) continue;
-        if (shot.elapsed == 0 and shot.next_bloon_at_emit == model.none) shot.next_bloon_at_emit = bloon_limit;
         self.record(.collision, shot, index, null, null, null);
         try projectile.checkCollisions(shot, self);
     }
@@ -96,6 +93,8 @@ pub fn idle(self: *World, end: u32) !void {
             break;
         }
         self.tick += 1;
+        if (self.tick % 60 == 0) try self.process_list.flush(self);
+        self.process_list.lock();
         self.economy.staging = true;
         defer self.economy.settle(self);
         if (self.recovery) |*q| @import("../bloons/leak.zig").advance(q, self);
@@ -110,13 +109,10 @@ pub fn idle(self: *World, end: u32) !void {
         try flyover(self);
         if (self.shots.items.len != 0) {
             try collisionsPass(self, true);
-            for (self.shots.items, 0..) |*shot, i| {
-                if (!shot.travel_due) continue;
-                try projectile.travel(shot, self);
-                self.record(.travel, shot, i, null, null, null);
-            }
+            try process(self, true);
             try finishTravel(self);
         }
+        try self.process_list.unlock();
     }
 }
 
@@ -130,6 +126,7 @@ fn flyover(self: *World) !void {
 const Scheduled = struct {
     first: usize,
     cursor: usize,
+    child_weapons: bool = false,
 };
 
 // Path.Process (12af4b0) has already published its target proxies.
@@ -145,7 +142,7 @@ fn reserveWave(self: *World) !Scheduled {
         var b = bloon.spawn(self, event);
         b.hp = 0;
         if (self.overlap) |flow| b.wave = flow.spawned;
-        try self.bloons.append(self.alloc, b);
+        try self.addBloon(b);
     }
     return pending;
 }
@@ -186,12 +183,12 @@ fn combat(self: *World) !Scheduled {
     // The first proxy must reflect collision survivors. Otherwise two
     // survivors in one 7-unit bracket can tie behind a destroyed leader.
     if (self.data.firing > 0) self.targets.begin(Bloon, model.Layer, self.bloons.items, self.factoryOrder(), self.data.layers, self.data.paths);
-    const pending = try reserveWave(self);
+    var pending = try reserveWave(self);
     if (self.hooks) |*hooks| try @import("../towers/grapple.zig").advanceManager(hooks, self);
     if (self.map_actor) |actor| try @import("../maps/map_actor.zig").advance(actor, self);
-    self.child_turns.clearRetainingCapacity();
     weapons: for (self.weapon_order.slots) |i| {
         const cycle = &self.cycles[i];
+        if (cycle.child != .absent) cycle.child = .paused;
         const w = &self.data.weapons[i];
         if (w.muted_until > self.clock or self.tick < w.not_before) continue;
         if (self.boss.actors.items.len != 0 and self.boss.stunned(w.owner, self.clock)) continue;
@@ -215,9 +212,9 @@ fn combat(self: *World) !Scheduled {
         if (w.air != model.none and self.data.aircraft[w.air].circle != null and
             @import("../towers/subtower.zig").Phoenix.owns(w.*))
         {
-            if (cycle.child_spawn == null)
-                cycle.child_spawn = .{ .bloon = self.next_bloon, .shot = self.next_shot };
-            try self.child_turns.append(self.alloc, i);
+            if (cycle.child == .absent) try self.process_list.register(.{ .child_weapon = i });
+            cycle.child = .ready;
+            pending.child_weapons = true;
             continue;
         }
         if (w.controller and w.air != model.none and !path_controller) {
@@ -310,11 +307,14 @@ fn compactBloons(world: *World) !factory_order.Remap {
         if (world.attack(shot.attack).arrival) |arc| flight.updateTarget(arc, world, shot, false);
     }
     for (world.cycles) |*cycle| flight.beforeCompact(&cycle.pending_target, world);
-    return world.factory.compact(world.alloc, &world.bloons, first);
+    const remap = try world.factory.compact(world.alloc, &world.bloons, first);
+    try world.process_list.indexBloons(world.bloons.items);
+    return remap;
 }
 
 pub fn flushBloons(world: *World, round_end: bool) !void {
     if (!round_end and world.tick / 60 == world.factory.epoch) return;
+    try world.process_list.flush(world);
     for (world.cycles) |*cycle| flight.beforeFlush(&cycle.pending_target, world);
     for (world.shots.items) |*shot| flight.beforeFlush(&shot.motion.emission_target, world);
     const reuse = if (round_end)
@@ -326,127 +326,97 @@ pub fn flushBloons(world: *World, round_end: bool) !void {
     for (world.shots.items) |*shot| shot.motion.emission_target.recycle(reuse, world.factory.pool_size);
 }
 
-fn moveBefore(self: *World, start: usize, process_end: u32) !usize {
-    var i = start;
-    while (i < self.bloons.items.len) : (i += 1) {
-        // Simulation.Simulate (bf99d0) locks the process list for
-        // the tick. A degraded parent keeps its turn. New siblings
-        // enter the factory now but first move on the next tick.
-        const id = self.bloons.items[i].id;
-        if (id >= process_end) break;
-        try status.runBefore(self, .bloon, id);
-        const b = &self.bloons.items[i];
-        if (b.hp == 0) continue;
-        if (b.knock) |q| {
-            // KnockOutOfBounds.Process (12fc290) tests the current
-            // position before moving, so damage follows the exit tick.
-            if (@abs(b.pos.x) > 150 or @abs(b.pos.y) > 116) {
-                b.knock = null;
-                try @import("../combat/damage.zig").degrade(self, null, i, q.attack, q.slot, 1_000_000_000, &.{});
-            } else b.pos = b.pos.add(q.step);
-            continue;
-        }
-        const elapsed = b.elapsed;
-        if (b.effects.len != 0) try status.update(self, i, elapsed + 1, .before_move);
-        if (!try bloon.move(b, self)) {
-            try leak(self, i);
-        } else if (b.effects.len != 0 and b.psi == null) {
-            // Mutable.ProcessMute (1276ef0) consumes this turn before
-            // the periodic delegate runs. An expired dot cannot get
-            // another full interval on the following turn.
-            try status.update(self, i, elapsed + 1, .after_move);
-        }
-        self.record(.movement, null, i, i, null, null);
+fn moveBloon(self: *World, i: usize) !void {
+    const b = &self.bloons.items[i];
+    if (b.hp == 0) return;
+    if (b.knock) |q| {
+        // KnockOutOfBounds.Process (12fc290) tests the current
+        // position before moving, so damage follows the exit tick.
+        if (@abs(b.pos.x) > 150 or @abs(b.pos.y) > 116) {
+            b.knock = null;
+            try @import("../combat/damage.zig").degrade(self, null, i, q.attack, q.slot, 1_000_000_000, &.{});
+        } else b.pos = b.pos.add(q.step);
+        return;
     }
-    return i;
+    const elapsed = b.elapsed;
+    if (b.effects.len != 0) try status.update(self, i, elapsed + 1, .before_move);
+    if (!try bloon.move(b, self)) {
+        try leak(self, i);
+    } else if (b.effects.len != 0 and b.psi == null) {
+        // Mutable.ProcessMute (1276ef0) consumes this turn before
+        // the periodic delegate runs. An expired dot cannot get
+        // another full interval on the following turn.
+        try status.update(self, i, elapsed + 1, .after_move);
+    }
+    self.record(.movement, null, i, i, null, null);
 }
 
-fn childrenBefore(self: *World, next: *usize, cursor: *usize, process_end: u32, shot_id: u32) !void {
-    while (next.* < self.child_turns.items.len) : (next.* += 1) {
-        const i = self.child_turns.items[next.*];
-        const cycle = &self.cycles[i];
-        const registered = cycle.child_spawn.?;
-        if (registered.shot > shot_id) break;
-        cursor.* = try moveBefore(self, cursor.*, @min(process_end, registered.bloon));
-        const slot = self.data.weapons[i];
-        const wing = &self.aircraft[slot.air];
-        if (slot.controller) air.advance(wing, self, slot);
-        if (!wing.parked) try weapon.advance(cycle, self, i, null);
-    }
-}
-
-// Sentries register during projectile travel. Their first process
-// callback runs next tick, after the actors already present at birth.
-fn sentriesBefore(self: *World, next: *usize, end: usize, cursor: *usize, process_end: u32, shot_id: u32) !void {
-    while (next.* < end) : (next.* += 1) {
-        const unit = &self.sentries.items[next.*];
-        if (unit.next_shot > shot_id) break;
-        cursor.* = try moveBefore(self, cursor.*, @min(process_end, unit.next_bloon));
-        try @import("../towers/sentry.zig").advance(unit, self);
-    }
-}
-
-fn move(self: *World, process_end: u32, pending: Scheduled) !void {
-    const sentry_end = self.sentries.items.len;
+fn process(self: *World, comptime between_rounds: bool) !void {
+    const list = &self.process_list;
+    try list.indexShots(self.shots.items);
     var next_sentry: usize = 0;
-    // Merge the two creation-ordered streams. Earlier bloons have
-    // already moved when a seeker filters and turns. Keep the old
-    // path brackets only on ticks that actually require a search.
-    var cursor: usize = 0;
-    var next_child: usize = 0;
-    {
-        self.brackets.clearRetainingCapacity();
-        const late_attacks = sentry_end != 0 or self.child_turns.items.len != 0;
-        const needs_segments = late_attacks or for (self.shots.items) |*shot| {
-            if (shot.pierce <= 0) continue;
-            const a = self.attack(shot.attack);
-            // A collision can query this segment list before the
-            // following tick's Path.Process rebuilds it.
-            if (a.sky.len != 0) break true;
-            if (!shot.travel_due) continue;
-            if (a.lightning == null and shot.motion.bounce_due == null) {
-                const seek = a.seek orelse continue;
-                if (shot.elapsed + 1 < shot.motion.search_at or seek.delay != 0) continue;
-            }
-            break true;
-        } else false;
-        if (needs_segments) {
-            try self.brackets.resize(self.alloc, self.bloons.items.len);
-            for (self.brackets.items, self.bloons.items) |*q, *b| q.* = .{ .path = b.path, .distance = b.distance };
-            if (late_attacks) self.targets.segments = self.brackets.items;
-        }
-        const end = self.shots.items.len;
-        for (0..end) |i| {
-            const shot = &self.shots.items[i];
-            if (!shot.travel_due) continue;
-            const id = shot.id;
-            const limit = shot.next_bloon_at_emit;
-            if (next_child < self.child_turns.items.len)
-                try childrenBefore(self, &next_child, &cursor, process_end, id);
-            if (next_sentry < sentry_end)
-                try sentriesBefore(self, &next_sentry, sentry_end, &cursor, process_end, id);
-            cursor = try moveBefore(self, cursor, @min(process_end, limit));
-            try status.runBefore(self, .shot, id);
-            // ArriveAtTarget.OnBloonDestroyEvent (facb50) can
-            // replace the endpoint during an older damage callback.
-            // Process travel only after those callbacks have run.
-            const current = &self.shots.items[i];
-            try projectile.travel(current, self);
-            self.record(.travel, current, i, null, null, null);
-            if (current.pierce <= 0 or current.ttl == 0) continue;
-            const seek = self.attack(current.attack).seek orelse continue;
-            if (flight.deferred(seek)) flight.process(seek, self, current, self.brackets.items);
+    const sentry_end = self.sentries.items.len;
+    for (list.active.items) |entry| {
+        if (between_rounds and entry != .shot) continue;
+        switch (entry) {
+            .bloon => |id| try moveBloon(self, list.bloons.get(id) orelse continue),
+            .shot => |id| {
+                const i = list.shots.get(id) orelse continue;
+                const shot = &self.shots.items[i];
+                if (!shot.travel_due) continue;
+                // An older damage callback can replace the endpoint.
+                try projectile.travel(shot, self);
+                self.record(.travel, shot, i, null, null, null);
+                if (between_rounds or shot.pierce <= 0 or shot.ttl == 0) continue;
+                const seek = self.attack(shot.attack).seek orelse continue;
+                if (flight.deferred(seek)) flight.process(seek, self, shot, self.brackets.items);
+            },
+            .sentry => |id| {
+                const i = ProcessList.sentryIndex(self.sentries.items[0..sentry_end], &next_sentry, id) orelse continue;
+                try @import("../towers/sentry.zig").advance(&self.sentries.items[i], self);
+            },
+            .child_weapon => |i| {
+                if (i == model.none or self.cycles[i].child != .ready) continue;
+                const slot = self.data.weapons[i];
+                const wing = &self.aircraft[slot.air];
+                if (slot.controller) air.advance(wing, self, slot);
+                if (!wing.parked) try weapon.advance(&self.cycles[i], self, i, null);
+            },
+            .timed_effect => |timer| {
+                const i = list.bloons.get(timer.bloon) orelse continue;
+                try status.runTimed(self, i, timer.order);
+            },
         }
     }
-    if (next_child < self.child_turns.items.len)
-        try childrenBefore(self, &next_child, &cursor, process_end, model.none);
-    if (next_sentry < sentry_end)
-        try sentriesBefore(self, &next_sentry, sentry_end, &cursor, process_end, model.none);
-    if (sentry_end > 0) @import("../towers/sentry.zig").compact(self);
+    if (!between_rounds and sentry_end > 0) @import("../towers/sentry.zig").compact(self);
+}
+
+fn move(self: *World, pending: Scheduled) !void {
+    const late_attacks = self.sentries.items.len != 0 or pending.child_weapons;
+    // Seekers and late attacks use the old segment and the live transform.
+    self.brackets.clearRetainingCapacity();
+    const needs_segments = late_attacks or for (self.shots.items) |*shot| {
+        if (shot.pierce <= 0) continue;
+        const a = self.attack(shot.attack);
+        // A collision can query this segment list before the
+        // following tick's Path.Process rebuilds it.
+        if (a.sky.len != 0) break true;
+        if (!shot.travel_due) continue;
+        if (a.lightning == null and shot.motion.bounce_due == null) {
+            const seek = a.seek orelse continue;
+            if (shot.elapsed + 1 < shot.motion.search_at or seek.delay != 0) continue;
+        }
+        break true;
+    } else false;
+    if (needs_segments) {
+        try self.brackets.resize(self.alloc, self.bloons.items.len);
+        for (self.brackets.items, self.bloons.items) |*q, *b| q.* = .{ .path = b.path, .distance = b.distance };
+        if (late_attacks) self.targets.segments = self.brackets.items;
+    }
+
+    try process(self, false);
     self.targets.segments = &.{};
     self.targets.count = null;
-    _ = try moveBefore(self, cursor, process_end);
-    try status.runBefore(self, .end, 0);
     // LayersExhaused can emit a projectile even when the last
     // existing projectile has already moved. Publish it this tick.
     try finishTravel(self);
@@ -523,7 +493,8 @@ pub fn advance(self: *World) !void {
     self.economy.staging = true;
     self.fires.clearRetainingCapacity();
     try flushBloons(self, false);
-    const process_end = self.next_bloon;
+    // Lock before any delegate can spawn a sibling or reserve a wave.
+    self.process_list.lock();
     for (self.data.allies) |*ally| ally.advance();
     // Active simulation time advances even with no active abilities.
     // A Temple's launch delay and grants share this clock.
@@ -540,7 +511,8 @@ pub fn advance(self: *World) !void {
     if (self.supplies.items.len != 0) try @import("../economy/resupply.zig").advance(self);
     for (self.squadrons) |*s| s.advance(self);
     const pending = try combat(self);
-    try move(self, process_end, pending);
+    try move(self, pending);
+    try self.process_list.unlock();
     self.fire_count += self.fires.items.len;
     self.economy.settle(self);
     if (self.lives > 0) {
@@ -556,6 +528,7 @@ pub fn advance(self: *World) !void {
         };
     }
     self.active = false;
+    try self.process_list.flush(self);
     if (self.lives > 0) {
         try ability.trigger(self, .end);
         economy.finish(&self.economy, self);

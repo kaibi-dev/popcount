@@ -39,7 +39,7 @@ pub fn start(m: *Match, stage: Stage) !void {
     const path = m.data().split.bossLane(w.data.paths, layer.moab);
     var b = @import("../bloons/bloon.zig").spawn(w, .{ .frame = w.frame, .path = path, .layer = stage.layer, .hp = layer.hp });
     b.wave = model.none;
-    try w.bloons.append(w.alloc, b);
+    try w.addBloon(b);
     try @import("../sim/round.zig").onSpawn(w, index);
     w.boss.event.current = w.bloons.items[index].encounter;
     w.boss.event.deadline = stage.deadline;

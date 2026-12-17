@@ -466,6 +466,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
         for (world.bloons.items[first_child..], first_child..) |*child, i| {
             if (child.hp == 0) continue;
             if (regrown_origin) child.unpaid = true;
+            try world.process_list.registerBloon(child.id, end);
             try status.publish(world, child, true);
             if (end != i) world.bloons.items[end] = child.*;
             world.record(.split, shot, end, end, null, null);

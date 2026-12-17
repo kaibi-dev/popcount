@@ -74,6 +74,7 @@ pub fn create(world: *World, shot: *const Shot) !void {
     const target = design.position_at_target and attack.arrival != null;
     const pos = if (target) shot.motion.end else shot.pos;
     const height = if (attack.sentries.len == 4) world.data.terrain.elevation(pos) else if (target) shot.motion.end_z else shot.height + design.height;
+    try world.process_list.register(.{ .sentry = shot.id });
     try world.sentries.append(world.alloc, .{
         .id = shot.id,
         .next_bloon = world.next_bloon,

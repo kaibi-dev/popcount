@@ -39,7 +39,7 @@ pub fn wave(m: *Match, distance: f32, indices: []const u32) !void {
         b.pos = path.point(cache, b.distance);
         if (layer.circles.len > 0) b.orient(path.heading(b.distance));
         b.affect(path, layer);
-        try w.bloons.append(w.alloc, b);
+        try w.addBloon(b);
         try @import("../sim/round.zig").onSpawn(w, w.bloons.items.len - 1);
     }
     m.next_bloon = w.next_bloon;

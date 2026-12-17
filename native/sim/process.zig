@@ -4,6 +4,196 @@
 //! attack on a different tower even when its owner's slot comes first.
 const std = @import("std");
 
+const Allocator = std.mem.Allocator;
+const none = std.math.maxInt(u32);
+
+pub const Entry = union(enum) {
+    bloon: u32,
+    shot: u32,
+    sentry: u32,
+    child_weapon: u32,
+    timed_effect: struct { bloon: u32, order: u64 },
+};
+
+pub const ProcessList = struct {
+    alloc: Allocator,
+    active: std.ArrayList(Entry) = .empty,
+    pending: std.ArrayList(Entry) = .empty,
+    locked: bool = false,
+    effect_order: u64 = 0,
+    // Dense indices are derived from each world's own storage. Bloons
+    // only move at compaction. Storm pulses and queued emissions can
+    // move shots independently, so refresh those just before dispatch.
+    bloons: Index = .empty,
+    shots: Index = .empty,
+
+    const Index = std.AutoHashMapUnmanaged(u32, u32);
+
+    pub fn clone(list: *const ProcessList, a: Allocator) !ProcessList {
+        return .{
+            .alloc = a,
+            .active = try list.active.clone(a),
+            .pending = try list.pending.clone(a),
+            .locked = list.locked,
+            .effect_order = list.effect_order,
+        };
+    }
+
+    pub fn lock(list: *ProcessList) void {
+        std.debug.assert(!list.locked);
+        list.locked = true;
+    }
+
+    pub fn register(list: *ProcessList, entry: Entry) !void {
+        const entries = if (list.locked) &list.pending else &list.active;
+        try entries.append(list.alloc, entry);
+    }
+
+    pub fn unlock(list: *ProcessList) !void {
+        std.debug.assert(list.locked);
+        try list.active.appendSlice(list.alloc, list.pending.items);
+        list.pending.clearRetainingCapacity();
+        list.locked = false;
+    }
+
+    pub fn registerEffect(list: *ProcessList, id: u32) !u64 {
+        if (list.effect_order == std.math.maxInt(u64)) return error.TooManyEffects;
+        list.effect_order += 1;
+        try list.register(.{ .timed_effect = .{ .bloon = id, .order = list.effect_order } });
+        return list.effect_order;
+    }
+
+    pub fn rebind(list: *ProcessList, slots: []const u32, firing: u32) void {
+        for ([_][]Entry{ list.active.items, list.pending.items }) |entries| {
+            for (entries) |*entry| {
+                if (entry.* != .child_weapon) continue;
+                const old = entry.child_weapon;
+                const slot = if (old < slots.len) slots[old] else none;
+                // A sold owner's credit-only slot has no weapon turn.
+                entry.child_weapon = if (slot < firing) slot else none;
+            }
+        }
+    }
+
+    fn indexItems(a: Allocator, index: *Index, items: anytype) !void {
+        index.clearRetainingCapacity();
+        try index.ensureTotalCapacity(a, @intCast(items.len));
+        for (items, 0..) |*item, i| index.putAssumeCapacity(item.id, @intCast(i));
+    }
+
+    pub fn registerBloon(list: *ProcessList, id: u32, index: usize) !void {
+        try list.bloons.put(list.alloc, id, @intCast(index));
+        try list.register(.{ .bloon = id });
+    }
+
+    pub fn indexBloons(list: *ProcessList, items: anytype) !void {
+        try indexItems(list.alloc, &list.bloons, items);
+    }
+
+    pub fn indexShots(list: *ProcessList, items: anytype) !void {
+        try indexItems(list.alloc, &list.shots, items);
+    }
+
+    // Sentry storage is always a stable subsequence. Before PCAT 107
+    // multiple units can share the default id, so consume each only once.
+    pub fn sentryIndex(items: anytype, next: *usize, id: u32) ?usize {
+        const i = next.*;
+        if (i == items.len or items[i].id != id) return null;
+        next.* += 1;
+        return i;
+    }
+
+    pub fn flush(list: *ProcessList, world: anytype) !void {
+        std.debug.assert(!list.locked);
+        try list.indexShots(world.shots.items);
+        for (world.created.items) |*shot| try list.shots.put(list.alloc, shot.id, none);
+        var kept: usize = 0;
+        var sentry: usize = 0;
+        for (list.active.items) |entry| {
+            switch (entry) {
+                .bloon => |id| if (!list.bloons.contains(id)) continue,
+                .shot => |id| if (!list.shots.contains(id)) continue,
+                .sentry => |id| _ = sentryIndex(world.sentries.items, &sentry, id) orelse continue,
+                .child_weapon => |slot| if (slot == none) continue,
+                .timed_effect => |timer| {
+                    const i = list.bloons.get(timer.bloon) orelse continue;
+                    for (world.bloons.items[i].effects) |e| {
+                        if (e.registration.order == timer.order) break;
+                    } else continue;
+                },
+            }
+            list.active.items[kept] = entry;
+            kept += 1;
+        }
+        list.active.items.len = kept;
+    }
+
+    // Only imports lack a live list. Saved sentries and delegates delimit
+    // runs of older bloons and shots. Within an undelimited run the legacy
+    // simulation moved imported bloons before imported projectiles.
+    const Boundary = struct {
+        bloon: u32,
+        shot: u32,
+        entry: Entry,
+
+        fn less(_: void, a: Boundary, b: Boundary) bool {
+            if (a.shot != b.shot) return a.shot < b.shot;
+            if (a.bloon != b.bloon) return a.bloon < b.bloon;
+            if (a.entry == .sentry) return b.entry != .sentry;
+            return b.entry != .sentry and a.entry.timed_effect.order < b.entry.timed_effect.order;
+        }
+    };
+
+    pub fn load(list: *ProcessList, world: anytype) !void {
+        var bounds: std.ArrayList(Boundary) = .empty;
+        defer bounds.deinit(list.alloc);
+        for (world.sentries.items) |unit| try bounds.append(list.alloc, .{
+            .bloon = unit.next_bloon,
+            .shot = unit.next_shot,
+            .entry = .{ .sentry = unit.id },
+        });
+        for (world.bloons.items) |*b| {
+            for (b.effects) |e| {
+                const r = e.registration;
+                if (r.order == 0) continue;
+                list.effect_order = @max(list.effect_order, r.order);
+                try bounds.append(list.alloc, .{
+                    .bloon = if (r.bloon == 0) none else @max(r.bloon, b.id +| 1),
+                    .shot = if (r.shot == 0) none else r.shot,
+                    .entry = .{ .timed_effect = .{ .bloon = b.id, .order = r.order } },
+                });
+            }
+        }
+        std.mem.sort(Boundary, bounds.items, {}, Boundary.less);
+        var bi: usize = 0;
+        var si: usize = 0;
+        const bloons = world.bloons.items;
+        const shots = world.data.shots;
+        for (bounds.items) |bound| {
+            while (bi < bloons.len and bloons[bi].id < bound.bloon) : (bi += 1)
+                try list.register(.{ .bloon = bloons[bi].id });
+            while (si < shots.len and shots[si].id < bound.shot) : (si += 1)
+                try list.register(.{ .shot = shots[si].id });
+            try list.register(bound.entry);
+        }
+        for (bloons[bi..]) |*b| try list.register(.{ .bloon = b.id });
+        for (shots[si..]) |*shot| try list.register(.{ .shot = shot.id });
+        // PCAT 96 has deadlines but no delegate identity. Give each live
+        // timer a private identity without mutating the shared catalog.
+        for (bloons) |*b| {
+            var copy: ?[]@import("../catalog/types/status.zig").Active = null;
+            for (b.effects, 0..) |e, i| {
+                if (e.due == null or e.registration.order != 0) continue;
+                const spec = world.data.effects[e.spec];
+                if (spec.event != .ProjectileOverTimeModel and (spec.dot == none or spec.hex != 0)) continue;
+                if (copy == null) copy = try list.alloc.dupe(@TypeOf(e), b.effects);
+                copy.?[i].registration.order = try list.registerEffect(b.id);
+            }
+            if (copy) |effects| b.effects = effects;
+        }
+    }
+};
+
 // Model updates reuse existing behaviors before appending new ones.
 // Preserve their registration order even when setup has no live World yet.
 // A weapon name is local to its attack. Use occurrence order for

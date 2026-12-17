@@ -29,7 +29,7 @@ PC_REL = ROOT / "zig-out" / "popcount.exe"
 BUDGETS = {
     "world_scc": 13,
     "attack_fields": 191,
-    "world_fields": 96,
+    "world_fields": 94,
 }
 
 SUITES = {

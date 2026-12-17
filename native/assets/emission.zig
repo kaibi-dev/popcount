@@ -148,6 +148,7 @@ pub fn sequence(c: *const Compiler, w: Record, model: ?Record) !Node {
         } else if (q.is("EmissionArcRotationOffTowerDirectionModel")) {
             try out.put(a, &result, "postBearing", q.value("offsetRotation"));
         } else if (q.any(&.{ "EmissionRotationOffTowerDirectionModel", "EmissionArcRotationOffDisplayDirectionModel", "EmissionRotationOffDisplayModel", "EmissionRotationOffDisplayOnEmitModel" })) {
+            if (q.is("EmissionRotationOffDisplayOnEmitModel")) try out.put(a, &result, "displayOnEmit", true);
             try out.put(a, &result, "bearing", q.value("offsetRotation"));
         } else if (q.is("AcidPoolEmissionModel")) {
             try out.put(a, &result, "poolEvery", @max(1, try q.int("alwaysPoolOnCount")));

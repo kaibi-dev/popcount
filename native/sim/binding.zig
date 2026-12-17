@@ -701,6 +701,40 @@ const Slots = struct {
         }
     }
 
+    // Only previously launched fighters survive a rebind. Keep their
+    // process registrations and remap shots before creating credit slots.
+    fn fighters(s: *Slots) !void {
+        const w = s.source orelse return;
+        const bound = s.list.items.len;
+        for (w.cycles[w.data.firing..], w.data.weapons[w.data.firing..], w.data.firing..) |*cycle, *slot, i| {
+            const plane = cycle.plane orelse continue;
+            if (!slot.controller) continue;
+            // TowerExpireOnParentUpgraded.TowerUpgraded (10e3360)
+            // removes the whole child, including its movement turn.
+            const parent = for (s.list.items[0..bound]) |weapon| {
+                if (weapon.owner == plane.parent and weapon.slot == slot.slot) break weapon;
+            } else continue;
+            if (plane.reset and parent.generation != slot.generation) continue;
+            const cfg = s.m.bank.get(s.m.data().setup.attacks, parent.attack).getPtr(.carrier) orelse continue;
+            const t = s.m.tower(plane.parent) orelse continue;
+            const wing_id = try s.wing(t, cfg.config(), cfg.mode, 0, @intCast(i));
+            for (cfg.weapons, i..) |part, j| {
+                if (j >= w.cycles.len or w.cycles[j].plane != plane) return error.InvalidAircraft;
+                var weapon = w.data.weapons[j];
+                weapon.air = wing_id;
+                weapon.pos = parent.pos;
+                weapon.generation = parent.generation;
+                weapon.mode = part.priority orelse if (cfg.sync_priority) parent.mode else cfg.mode;
+                weapon.income = parent.income;
+                weapon.attack = part.attack;
+                weapon.gate = part.gate;
+                s.map[j] = @intCast(s.list.items.len);
+                try s.prior.append(s.alloc, @intCast(j));
+                try s.list.append(s.alloc, weapon);
+            }
+        }
+    }
+
     // A live shot or debuff may outlive an upgrade, a transformation or sale.
     fn owner(s: *Slots, index: u32) !u32 {
         if (s.map[index] != none) return s.map[index];
@@ -792,6 +826,12 @@ const Slots = struct {
             const c = &world.cycles[index];
             const bird = c.bird;
             c.* = source.cycles[id];
+            if (c.plane) |previous_plane| {
+                if (world.data.weapons[index].controller) {
+                    c.plane = try s.alloc.create(@TypeOf(previous_plane.*));
+                    c.plane.?.* = previous_plane.*;
+                } else c.plane = world.cycles[index - 1].plane;
+            }
             // A support update can change the base rate without replacing
             // the weapon. Keep the last emission and any pending windup.
             const weapon = world.data.weapons[index];
@@ -863,10 +903,11 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     for (m.towers.items) |*t| try slots.add(t);
     for (m.towers.items) |*t| try slots.squadron(t);
     if (m.wing_sequence != 0) try @import("../towers/air/wingmonkey.zig").group(a, slots.wings.items);
-    data.aircraft = slots.wings.items;
     data.scrappers = slots.machines.items;
     data.firing = @intCast(slots.list.items.len);
     try @import("../towers/abilities/casting.zig").timers(m, a, &data, slots.list.items);
+    try slots.fighters();
+    data.aircraft = slots.wings.items;
     var rods: std.ArrayList(@import("../towers/sky.zig").Rod) = .empty;
     if (old) |source| for (source.rods.items) |item| {
         var rod = item;
@@ -935,7 +976,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         for (group.slots, 0..) |slot, j| w.weapon_order.slots[start + j] = group.first + slot;
     }
     if (old) |source| {
-        w.process_list.rebind(slots.map, data.firing);
+        w.process_list.rebind(slots.map, @intCast(slots.prior.items.len));
         w.weapon_order.restore(source.weapon_order, source.data.weapons, data.weapons);
         w.factory = try source.factory.clone(a);
         @memcpy(w.collision_axes, source.collision_axes);

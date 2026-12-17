@@ -212,6 +212,23 @@ pub const Builder = struct {
         const shark = r.get("shark");
         if (shark.exists()) slots.shark = try shark.record(b.a, @import("../towers/shark.zig").Rules, .{ .thrash = try b.register(shark.get("thrash"), .payload) });
         if (r.get("deployment").exists()) slots.deployment = try b.deployment(r.get("deployment"));
+        const carrier = r.get("carrier");
+        if (carrier.exists()) {
+            const unit = try @import("units.zig").squadron(b, carrier);
+            slots.carrier = .{
+                .name = try b.a.dupe(u8, try carrier.str("name")),
+                .height = try carrier.read(f32, "height"),
+                .count = unit.count,
+                .range = try carrier.read(f32, "range"),
+                .reset = unit.reset,
+                .sync_priority = try r.flag("syncPriority"),
+                .mode = unit.mode,
+                .weapons = unit.weapons,
+                .speed = unit.aircraft.speed,
+                .turn = unit.aircraft.turn,
+                .fighter = unit.aircraft.fighter orelse return error.InvalidAircraft,
+            };
+        }
         const sentry = r.get("sentry");
         if (sentry.exists()) {
             slots.deployment = try b.deployment(sentry);

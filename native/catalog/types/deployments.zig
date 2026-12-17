@@ -51,6 +51,26 @@ pub const Engineer = struct {
     };
 };
 
+pub const Carrier = struct {
+    const air = @import("air.zig");
+    const model = @import("../model.zig");
+    name: []const u8,
+    height: f32,
+    count: u32,
+    range: f32,
+    reset: bool,
+    sync_priority: bool = false,
+    speed: f32,
+    turn: f32,
+    fighter: air.Fighter,
+    mode: model.Target,
+    weapons: []const @import("../catalog.zig").Weapon,
+
+    pub fn config(c: Carrier) air.Config {
+        return .{ .speed = c.speed, .turn = c.turn, .fighter = c.fighter };
+    }
+};
+
 pub const Sentry = struct {
     const Vec = @import("../../core/track.zig").Vec;
     const model = @import("../model.zig");

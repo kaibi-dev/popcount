@@ -398,8 +398,13 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                 if (i == model.none or self.cycles[i].child != .ready) continue;
                 const slot = self.data.weapons[i];
                 const wing = &self.aircraft[slot.air];
-                if (slot.controller) air.advance(wing, self, slot);
+                if (slot.controller and self.cycles[i].plane == null) air.advance(wing, self, slot);
                 if (!wing.parked) try weapon.advance(&self.cycles[i], self, i, null);
+            },
+            .fighter_movement => |i| {
+                if (i == model.none) continue;
+                const slot = self.data.weapons[i];
+                air.fighter(&self.aircraft[slot.air], self, slot);
             },
             .suction => |id| {
                 const i = list.bloons.get(id) orelse continue;
@@ -420,7 +425,10 @@ fn process(self: *World, comptime between_rounds: bool) !void {
 }
 
 fn move(self: *World, pending: Scheduled) !void {
-    const late_attacks = self.sentries.items.len != 0 or pending.child_weapons;
+    const late_attacks = self.sentries.items.len != 0 or pending.child_weapons or
+        for (self.cycles[self.data.firing..]) |*c| {
+            if (c.plane != null) break true;
+        } else false;
     // Seekers and late attacks use the old segment and the live transform.
     self.brackets.clearRetainingCapacity();
     const needs_segments = late_attacks or for (self.shots.items) |*shot| {

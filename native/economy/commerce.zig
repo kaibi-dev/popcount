@@ -40,7 +40,9 @@ pub fn resolve(m: *sim.Match) void {
         }
         if (cfg.merchant and (t.tiers[2] == 3 or t.tiers[2] == 4)) count[t.tiers[2] - 3] += 1;
         has_cashback = has_cashback or cfg.cashback != null;
-        rate = @min(rate, cfg.flagship);
+        // Like other rate zones the flagship mutator first runs after
+        // weapons already registered on the source tower.
+        if (!t.pending_flagship) rate = @min(rate, cfg.flagship);
     }
     // TradeEmpireBuff.UpdateMutators (10e5f60) ranks tier four ships ahead
     // of tier three, then takes cap * active empires. The empire is not a merchant.

@@ -88,6 +88,7 @@ pub const Bank = struct {
             var slots = Behavior.edit(v.behaviors);
             slots.levels = try alloc.dupe(u32, slots.levels);
             slots.winds = try alloc.dupe(@import("../combat/impact.zig").Wind, slots.winds);
+            if (slots.carrier) |*c| c.weapons = try alloc.dupe(@import("../catalog/catalog.zig").Weapon, c.weapons);
             slots.alternates = try alloc.dupe(@import("timing.zig").Alternate, slots.alternates);
             v.behaviors = try Behavior.build(&slots, alloc);
         }
@@ -359,6 +360,11 @@ pub const Bank = struct {
                 try bank.specs.append(alloc, spec);
             }
             if (ids) |derived| v.effects = derived;
+        }
+        if (slots.carrier) |*carrier| {
+            const parts = try alloc.dupe(@import("../catalog/catalog.zig").Weapon, carrier.weapons);
+            for (parts) |*part| part.attack = try bank.derive(alloc, base, part.attack, .{}, effects);
+            carrier.weapons = parts;
         }
         if (slots.zombie) |*zombie| zombie.shot = try bank.derive(alloc, base, zombie.shot, child, effects);
         if (v.triggers.len != 0) {

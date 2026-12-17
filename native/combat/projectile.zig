@@ -582,6 +582,7 @@ pub fn travel(self: *Shot, world: *World) !void {
     if (a.get(.ward)) |ward| {
         if (self.ttl == 0 or self.pierce == 0) try @import("../towers/abilities/ward.zig").place(ward, world, world.data.weapons[self.weapon].owner, self.pos);
     }
+    if (self.ttl == 0 and a.has(.carrier)) try @import("../towers/air/carrier.zig").create(world, self);
     if (self.ttl == 0 and a.value(.sentries).len != 0) try @import("../towers/sentry.zig").create(world, self);
     if (a.get(.pool)) |pool| {
         if (self.elapsed == pool.age and self.pierce != 0) {

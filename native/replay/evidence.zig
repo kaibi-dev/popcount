@@ -4,6 +4,7 @@
 const std = @import("std");
 const Io = std.Io;
 const observe = @import("observe.zig");
+const carrier = @import("../towers/air/carrier.zig");
 const Leashed = @import("../sim/binding.zig").Leashed;
 const sentry = @import("../towers/sentry.zig");
 const Match = @import("../sim/match.zig").Match;
@@ -23,6 +24,8 @@ pub const Report = struct {
     rngTicks: u64 = 0,
     orderedFires: u64 = 0,
     fireOwners: u64 = 0,
+    planeStates: u64 = 0,
+    planeSpawns: u64 = 0,
     sentryStates: u64 = 0,
     sentrySpawns: u64 = 0,
     projectileNames: u64 = 0,
@@ -515,6 +518,33 @@ pub const Stream = struct {
         const observed = e.children orelse return;
         const world = if (m.world) |*w| w else return error.MissingWorld;
         const units = world.sentries.items;
+        var planes: usize = 0;
+        for (world.cycles[world.data.firing..], world.data.weapons[world.data.firing..]) |*cycle, *slot| {
+            const plane = cycle.plane orelse continue;
+            if (!slot.controller) continue;
+            var found: ?Child = null;
+            for (observed) |row| {
+                if (!std.mem.eql(u8, row.model, plane.name) or ids.get(row.parent) != plane.parent) continue;
+                if (ids.get(row.id)) |key| {
+                    if (key != plane.key) continue;
+                } else if (plane.born != world.tick) continue;
+                if (row.x != plane.pos.x or row.y != plane.pos.y) return error.PlanePositionMismatch;
+                if (found != null) return error.AmbiguousPlane;
+                found = row;
+            }
+            const row = found orelse return error.MissingPlane;
+            if (s.retired.contains(row.id)) return error.ReusedPlaneId;
+            if (!ids.contains(row.id)) {
+                try ids.put(a, row.id, plane.key);
+                report.planeSpawns += 1;
+            }
+            if (row.damageDealt != plane.damage or row.pops != plane.pops) {
+                std.log.err("plane {d} damage/pops simulated {d}/{d}, observed {d}/{d}", .{ row.id, plane.damage, plane.pops, row.damageDealt, row.pops });
+                return error.PlaneStatsMismatch;
+            }
+            report.planeStates += 1;
+            planes += 1;
+        }
         var pets: usize = 0;
         for (world.data.weapons[0..world.data.firing]) |*weapon| {
             const child = Leashed.get(m, weapon) orelse continue;
@@ -525,6 +555,11 @@ pub const Stream = struct {
         const matched = try s.scratch.allocator().alloc(bool, units.len);
         @memset(matched, false);
         for (observed) |child| {
+            if (ids.get(child.id)) |key| if (key >= carrier.Plane.base) {
+                if (planes == 0) return error.PlaneCountMismatch;
+                planes -= 1;
+                continue;
+            };
             for (Leashed.names) |name| {
                 if (std.mem.eql(u8, name, child.model)) {
                     if (pets == 0) return error.PetCountMismatch;
@@ -568,11 +603,14 @@ pub const Stream = struct {
             const name = world.attack(unit.spawner).value(.sentries)[unit.choice].name;
             if (!ok and std.mem.startsWith(u8, name, "Sentry")) return error.SentryCountMismatch;
         }
+        if (planes != 0) return error.PlaneCountMismatch;
         var it = ids.iterator();
         while (it.next()) |entry| {
             const key = entry.value_ptr.*;
             if (key < sentry.key(0)) continue;
-            if (key >= Leashed.base and Leashed.find(m, key) != null) continue;
+            if (key >= carrier.Plane.base) {
+                if (carrier.find(world, key) != null) continue;
+            } else if (key >= Leashed.base and Leashed.find(m, key) != null) continue;
             for (units) |unit| {
                 if (sentry.key(unit.id) == key) break;
             } else {
@@ -586,7 +624,12 @@ pub const Stream = struct {
 
     fn fireOwner(m: *const Match, ids: *const Ids, e: Event) !i64 {
         const owner = ids.get(e.tower orelse return error.MissingFireOwner) orelse return error.UnknownFireOwner;
-        if (owner >= Leashed.base) {
+        if (owner >= carrier.Plane.base) {
+            const parent = ids.get(e.parent orelse return error.MissingPlaneParent) orelse return error.UnknownPlaneParent;
+            const w = if (m.world) |*w| w else return error.MissingWorld;
+            const i = carrier.find(w, owner) orelse return error.UnknownFireOwner;
+            if (w.data.weapons[i].owner != parent) return error.PlaneParentMismatch;
+        } else if (owner >= Leashed.base) {
             const parent = ids.get(e.parent orelse return error.MissingPetParent) orelse return error.UnknownPetParent;
             const child = Leashed.find(m, owner) orelse return error.UnknownFireOwner;
             if (child.weapon.owner != parent) return error.PetParentMismatch;

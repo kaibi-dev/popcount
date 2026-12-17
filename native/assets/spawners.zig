@@ -192,6 +192,8 @@ pub fn carrier(c: *const Compiler, w: Record, p: Record, limit: Record, row: *No
     try out.put(c.a, &model, "blockSelling", false);
     try out.put(c.a, row, "carrier", .{
         .name = child.value("baseId"),
+        .height = create.value("height"),
+        .range = model.get("range"),
         .attack = try resolve.profile(c.a, model),
         .interval = @as(i32, @intFromFloat(@import("../catalog/model.zig").roundEven(try w.number("rate") * 60))),
         .count = @as(i32, @intFromFloat(try limit.number("maxNumberOfSubTowers"))),

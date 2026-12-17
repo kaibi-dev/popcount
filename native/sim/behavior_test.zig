@@ -299,6 +299,98 @@ test "catalog imports honor saved boundaries and give legacy timers independent 
     try equal(0, data.bloons[1].effects[0].registration.order);
 }
 
+test "SubTowerFilter counts the launcher in flight and one plane for multiple weapons" {
+    const carrier = @import("../towers/air/carrier.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var launcher = attack;
+    launcher.continuous = true;
+    launcher.collidable = false;
+    launcher.step = 0;
+    launcher.period = 1;
+    launcher.lifetime = 1;
+    launcher.eject = .{ 0, 0, 3.5 };
+    launcher.behaviors = &.{.{ .carrier = .{
+        .name = "Fighter",
+        .height = 250,
+        .count = 1,
+        .range = 200,
+        .reset = true,
+        .mode = .First,
+        .speed = 50,
+        .turn = 0.025,
+        .fighter = .{ .trigger = 40, .flyover = 90, .view = 360 },
+        .weapons = &.{ .{ .attack = 1 }, .{ .attack = 2 } },
+    } }};
+    var gun = attack;
+    gun.reach = 200;
+    gun.airborne = true;
+    gun.collidable = false;
+    var radial = gun;
+    radial.continuous = true;
+    w.data.attacks = &.{ launcher, gun, radial };
+    try expect(!carrier.limited(&w, 0, 1));
+    try rounds.advance(&w);
+    try equal(1, w.fires.items.len);
+    try equal(1, w.shots.items.len);
+    try equal(0, w.aircraft.len);
+    const launch = w.shots.items[0];
+    try equal(3.5, launch.height);
+    try expect(carrier.limited(&w, 0, 1));
+
+    // The spawner is ready again before its projectile exhausts.
+    try rounds.advance(&w);
+    try equal(0, w.fires.items.len);
+    try equal(0, w.shots.items.len);
+    try equal(1, w.aircraft.len);
+    try equal(launch.pos, w.aircraft[0].pos);
+    try equal(253.5, w.aircraft[0].height);
+    try expect(carrier.limited(&w, 0, 1));
+    try expect(!carrier.limited(&w, 0, 2));
+    const entries = w.process_list.active.items;
+    try equal(launch.id, entries[1].shot);
+    try equal(1, entries[2].child_weapon);
+    try equal(2, entries[3].child_weapon);
+    try equal(1, entries[4].fighter_movement);
+    const plane = w.cycles[1].plane.?;
+    try expect(w.cycles[2].plane == plane);
+    try equal(w.tick, plane.born);
+    try equal(w.data.weapons[0].owner, plane.parent);
+
+    try rounds.advance(&w);
+    try equal(2, w.fires.items.len);
+    for (w.fires.items, w.shots.items, 1..) |fire, shot, i| {
+        try equal(i, fire.attack);
+        try equal(plane.key, fire.owner);
+        try equal(launch.pos, shot.pos);
+    }
+    try expect(w.aircraft[0].pos.y != plane.pos.y);
+}
+
+test "fighter weapons and movement rebind together and retire with their slots" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    const list = &w.process_list;
+    list.lock();
+    try list.register(.{ .child_weapon = 1 });
+    try list.register(.{ .child_weapon = 2 });
+    try list.register(.{ .fighter_movement = 1 });
+    list.rebind(&.{ 0, 3, 4 }, 5);
+    try list.unlock();
+    try equal(4, list.active.items.len);
+    try equal(3, list.active.items[1].child_weapon);
+    try equal(4, list.active.items[2].child_weapon);
+    try equal(3, list.active.items[3].fighter_movement);
+
+    // Remaining projectiles can retain credit without a live fighter.
+    list.rebind(&.{ 0, 1, 2, 2, 3 }, 2);
+    try list.flush(&w);
+    try equal(1, list.active.items.len);
+    try equal(host.id, list.active.items[0].bloon);
+}
+
 test "wave, Phoenix, sentry, queued shots and damage delegate take their creation turns" {
     const events = @import("events.zig");
     const air = @import("../catalog/types/air.zig");

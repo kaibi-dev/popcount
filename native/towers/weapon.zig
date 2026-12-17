@@ -271,6 +271,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     if (a.value(.shark_launcher) and (self.drag != null or self.limited_until > world.tick or
         @import("shark.zig").traveling(world, w.owner))) return;
+    if (a.getPtr(.carrier)) |cfg| if (@import("air/carrier.zig").limited(world, index, cfg.count)) return;
     if (a.get(.ward)) |ward| if (@import("abilities/ward.zig").limited(ward, world, w.owner)) return;
     if (a.get(.trap)) |trap| {
         if (@import("trap.zig").limited(trap, world, w.owner, &self.limited_until)) return;
@@ -491,7 +492,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         self.last_emission +|= delay;
     }
     // SpawnDart observes animationStartedAt after Process clears it.
-    const owner = if (self.sentry != model.none) @import("sentry.zig").key(self.sentry) else if (w.air != model.none and world.data.aircraft[w.air].circle != null and @import("subtower.zig").Phoenix.owns(w))
+    const owner = if (self.plane) |plane| plane.key else if (self.sentry != model.none) @import("sentry.zig").key(self.sentry) else if (w.air != model.none and world.data.aircraft[w.air].circle != null and @import("subtower.zig").Phoenix.owns(w))
         @import("subtower.zig").Phoenix.id(w.owner)
     else
         w.owner;
@@ -741,9 +742,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     }
     const markers = a.value(.markers);
     const closest_marker = a.value(.closest_marker);
+    const fighter = a.airborne and world.cycles[slot].plane != null;
     // EmissionWithOffsets.Emit (f2d230) resolves FireFromAirUnit before
     // rotating both the marker offsets and the projectile direction.
-    if (a.airborne and (a.has(.rotate_air_unit) or a.aim_at_bloon or (w.controller and world.aircraft[w.air].pilot != null) or
+    if (a.airborne and (a.has(.rotate_air_unit) or a.aim_at_bloon or fighter or (w.controller and world.aircraft[w.air].pilot != null) or
         (markers.len != 0 and !closest_marker))) rotation = world.aircraft[w.air].angle;
     // RotateToTarget.ApplyRotation (110ce60) adds additionalRotation
     // in degrees. GetEjectPosition (f40cb0) rotates by that stored angle
@@ -790,7 +792,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         dir = Vec.forward(rotation);
     }
     if (a.get(.parallel)) |spread| {
-        pos = pos.add(emission.parallelOffset(dir, spread, a.count, i));
+        // EmissionRotationOffDisplayOnEmit (f2bb40) applies the bearing
+        // after ParallelEmission (f3a170) has positioned the pair.
+        const axis = if (a.value(.display_on_emit)) Vec{ .y = 1 } else dir;
+        pos = pos.add(emission.parallelOffset(axis, spread, a.count, i));
     }
     const air_arc = a.arc_emission and a.airborne;
     if (a.has(.spread) or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.use_air_rotation)) {
@@ -800,9 +805,11 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         dir = emission.direction(a, roll, facing, i);
         pos = pos.add(roll.pos);
     }
+    if (fighter and !air_arc and markers.len == 0 and !a.use_air_rotation)
+        dir = Vec.forward(a.mount + a.bearing);
     // EmissionWithOffsets (f2d230) uses the direct target vector for
     // the projectile while the marker follows the aircraft transform.
-    if (a.has(.rotate_air_unit) and markers.len != 0 and b.index != null) dir = normalized(point.sub(w.pos));
+    if ((a.has(.rotate_air_unit) or fighter) and markers.len != 0 and b.index != null) dir = normalized(point.sub(w.pos));
     // EmissionRotationOffBloonDirection.OnEmit (f2b5d0) reads the
     // live center from the bloon after resolving the eject transform.
     // This changes the projectile's direction without turning its owner.

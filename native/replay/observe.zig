@@ -95,7 +95,7 @@ pub const Frame = extern struct {
                 for (w.shots.items, shots[0..w.shots.items.len]) |*p, *out| {
                     const slot = w.data.weapons[p.weapon];
                     const child = Phoenix.owns(slot) and slot.air != model.none and w.data.aircraft[slot.air].circle != null;
-                    out.* = .{ .id = p.id, .owner = if (child) Phoenix.id(slot.owner) else slot.owner, .pos = p.pos, .pierce = p.pierce };
+                    out.* = .{ .id = p.id, .owner = if (w.cycles[p.weapon].plane) |plane| plane.key else if (child) Phoenix.id(slot.owner) else slot.owner, .pos = p.pos, .pierce = p.pierce };
                 }
                 // An EatBloon pickup remains a live projectile while its
                 // lifetime, collection and salvage run in the economy.

@@ -7,7 +7,21 @@ const model = @import("../../catalog/model.zig");
 
 pub const Fire = struct { owner: i64 = 0, attack: u32 = model.none, rate: u32, offset: i32, last: i64, started: i32 = -1 };
 
+pub const Plane = struct {
+    pub const base = 0x400000000;
+    key: i64,
+    parent: i64,
+    name: []const u8,
+    pos: Vec,
+    born: u32,
+    range: f32,
+    reset: bool,
+    damage: u64 = 0,
+    pops: u64 = 0,
+};
+
 pub const Cycle = struct {
+    plane: ?*Plane = null,
     sentry: u32 = model.none,
     sentry_rotation: f32 = 0,
     child: enum { absent, paused, ready } = .absent,

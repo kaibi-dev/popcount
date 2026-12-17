@@ -543,6 +543,14 @@ pub const Inputs = struct {
             if (a.get(.mixture)) |r| if (r.level > 3 or !r.acid and r.level == 0 or r.rate > 1) return error.InvalidRecipe;
             if (a.value(.sentries).len != 0 and a.value(.sentries).len != 1 and a.value(.sentries).len != 4) return error.InvalidSentry;
             if (a.get(.deployment)) |cfg| try cfg.validate(inputs.terrain.areas.len);
+            if (a.get(.carrier)) |c| {
+                if (c.count == 0 or c.count > 64 or c.name.len == 0 or c.weapons.len == 0 or c.weapons.len > 64) return error.InvalidAircraft;
+                _ = try c.config().setup(c.mode, .{}, 0, &.{}, 0);
+                for (c.weapons) |part| {
+                    if (part.attack >= inputs.attacks.len or (part.gate != none and part.gate >= inputs.attacks.len) or
+                        inputs.attacks[part.attack].has(.carrier)) return error.InvalidWeapon;
+                }
+            }
             for (a.value(.sentries)) |v| {
                 if (v.attack >= inputs.attacks.len or v.expiry != none and v.expiry >= inputs.attacks.len or v.lifespan == 0) return error.InvalidSentry;
                 const child = inputs.attacks[v.attack];

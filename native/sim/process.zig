@@ -12,6 +12,7 @@ pub const Entry = union(enum) {
     shot: u32,
     sentry: u32,
     child_weapon: u32,
+    fighter_movement: u32,
     suction: u32,
     timed_effect: struct { bloon: u32, order: u64 },
 };
@@ -64,14 +65,16 @@ pub const ProcessList = struct {
         return list.effect_order;
     }
 
-    pub fn rebind(list: *ProcessList, slots: []const u32, firing: u32) void {
+    pub fn rebind(list: *ProcessList, slots: []const u32, live: u32) void {
         for ([_][]Entry{ list.active.items, list.pending.items }) |entries| {
             for (entries) |*entry| {
-                if (entry.* != .child_weapon) continue;
-                const old = entry.child_weapon;
-                const slot = if (old < slots.len) slots[old] else none;
+                const index = switch (entry.*) {
+                    .child_weapon, .fighter_movement => |*slot| slot,
+                    else => continue,
+                };
+                const slot = if (index.* < slots.len) slots[index.*] else none;
                 // A sold owner's credit-only slot has no weapon turn.
-                entry.child_weapon = if (slot < firing) slot else none;
+                index.* = if (slot < live) slot else none;
             }
         }
     }
@@ -119,7 +122,7 @@ pub const ProcessList = struct {
                     if (world.bloons.items[i].held_by == none) continue;
                 },
                 .sentry => |id| _ = sentryIndex(world.sentries.items, &sentry, id) orelse continue,
-                .child_weapon => |slot| if (slot == none) continue,
+                .child_weapon, .fighter_movement => |slot| if (slot == none) continue,
                 .timed_effect => |timer| {
                     const i = list.bloons.get(timer.bloon) orelse continue;
                     for (world.bloons.items[i].effects) |e| {

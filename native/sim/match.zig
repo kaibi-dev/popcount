@@ -97,6 +97,7 @@ pub const Tower = struct {
     pending_zones: u64 = 0,
     pending_stack: bool = false,
     pending_rates: u64 = 0,
+    pending_flagship: bool = false,
     awaiting_zones: bool = false,
     free_tier: u32 = 0,
     cooldown: f32 = 0,
@@ -323,6 +324,15 @@ pub const Match = struct {
             if (initial or m.corvus == null) m.corvus = .init(book, t.id, t.pos, m.tick) else m.corvus.?.book = book;
         }
         const old = &d.profiles[t.profile];
+        if (initial or old.commerce.flagship != p.commerce.flagship) {
+            t.pending_flagship = false;
+            if (p.commerce.flagship < 1) for (p.weapons) |part| {
+                if (d.setup.attacks[part.attack].has(.carrier)) {
+                    t.pending_flagship = true;
+                    break;
+                }
+            };
+        }
         if (!initial) {
             t.weapon_order = try @import("process.zig").upgraded(m.storage.allocator(), old.weapons, p.weapons, d.setup.attacks, t.weapon_order);
             t.pending_stack = p.support.stack != null and (t.pending_stack or old.support.stack == null);
@@ -1069,6 +1079,10 @@ pub const Match = struct {
                 child.pops += cycle.pops;
                 child.earned += cycle.earned;
             }
+            if (cycle.plane) |plane| {
+                plane.damage += cycle.damage;
+                plane.pops += cycle.pops;
+            }
             if (t.handler) |h| {
                 const pets = m.profile(t).handler.?.pets;
                 if (slot.generation == t.generation and slot.slot < pets.len) {
@@ -1091,7 +1105,7 @@ pub const Match = struct {
                     m.dirty = true;
                 }
             };
-            if (slot.controller and slot.slot == 0 and slot.generation == t.generation) {
+            if (cycle.plane == null and slot.controller and slot.slot == 0 and slot.generation == t.generation) {
                 t.ready = cycle.ready;
                 if (slot.control != none) t.pointer = w.controls[slot.control];
             }
@@ -1249,8 +1263,8 @@ pub const Match = struct {
         const end = m.tick + ticks;
         if (ticks > 0 and (m.active or (!until_idle and m.phase == .playing))) support.processZones(m);
         var rates_pending = false;
-        if (ticks > 0 and m.has_buffs) for (m.towers.items) |t| {
-            if (t.pending_rates != 0) {
+        if (ticks > 0) for (m.towers.items) |t| {
+            if (t.pending_rates != 0 or t.pending_flagship) {
                 rates_pending = true;
                 break;
             }
@@ -1313,7 +1327,10 @@ pub const Match = struct {
     }
 
     fn activateRateZones(m: *Match) void {
-        for (m.towers.items) |*t| t.pending_rates = 0;
+        for (m.towers.items) |*t| {
+            t.pending_rates = 0;
+            t.pending_flagship = false;
+        }
         m.refresh();
     }
 

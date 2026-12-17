@@ -72,7 +72,7 @@ pub fn advance(self: *State, world: *World, w: model.Weapon) void {
     } else if (s.circle) |radius| {
         orbit(self, radius, s.speed * step, s.turn);
     } else if (s.fighter) |cfg| {
-        steer(self, world, s, cfg, w.pos);
+        steer(self, world, s, cfg, w.pos, false);
     } else if (s.wing) |flight| {
         wingmonkey.advance(self, world, flight, w);
     } else if (s.plane) |p| {
@@ -129,7 +129,16 @@ pub fn focus(self: *State, world: *const World, w: model.Weapon, a: *const model
 
 // FighterMovement.Process, ApplyMovement (0x10521e0 and 0x1050ea0).
 // The next path refresh waits for a flyover to finish.
-fn steer(self: *State, world: *const World, s: Setup, cfg: Fighter, home: Vec) void {
+// GetPursuitDestination (10f1d00) performs its own search, even when
+// the pilot's weapon is reloading and the previous target has leaked.
+pub fn fighter(self: *State, world: *World, w: model.Weapon) void {
+    const p = &self.pilot.?;
+    const s = world.data.aircraft[w.air];
+    if (p.flyover == null and p.timer >= 14) _ = focus(self, world, w, world.attack(w.attack));
+    steer(self, world, s, s.fighter.?, w.pos, true);
+}
+
+fn steer(self: *State, world: *const World, s: Setup, cfg: Fighter, home: Vec, launched: bool) void {
     const p = &self.pilot.?;
     p.timer +|= 1;
     if (p.flyover == null and p.timer >= 15) {
@@ -143,7 +152,7 @@ fn steer(self: *State, world: *const World, s: Setup, cfg: Fighter, home: Vec) v
     self.pos = truncated(self.pos.add(dir.scaled(s.speed * step)));
     self.angle = truncated(dir).rotation();
     if (delta.len2() <= cfg.trigger * cfg.trigger) {
-        p.flyover = if (p.flyover != null) null else self.pos.add(Vec.forward(self.angle).scaled(cfg.flyover));
+        p.flyover = if (p.flyover != null) null else self.pos.add(Vec.forward(self.angle).scaled(if (launched) cfg.flyover * 2 else cfg.flyover));
     }
 }
 

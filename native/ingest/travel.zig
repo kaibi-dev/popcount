@@ -82,6 +82,7 @@ pub fn apply(a: Allocator, r: Node, x: *Attack, slots: *@import("../catalog/mode
         .hold = "holdFrames",
         .random_rotation = "randomRotation",
         .parallel = "parallel",
+        .display_on_emit = "displayOnEmit",
         .bounce = "bounce",
         .rebound = "rebound",
         .border = "borderRebound",
@@ -108,7 +109,7 @@ pub fn apply(a: Allocator, r: Node, x: *Attack, slots: *@import("../catalog/mode
     if (try r.flag("dontUseCollisionChecker")) x.collidable = false;
     x.only_target = try r.get("filters").hasString("FilterAllExceptTargetModel");
     if (slots.delayed) |q| if (q[0] == 0 or q[0] > 1000) return error.InvalidBurst;
-    if (x.continuous and !(slots.submerged orelse false) and !x.airborne and slots.spin == 0 and !try r.flag("orbit") and !r.get("attackName").is("AttackModel_SabotageAttack_") and !r.get("attackName").is("AttackModel_OrbitAttack_") and !r.get("attackName").is("AttackModel_CamoRemovalAttack_")) return error.UnsupportedEmission;
+    if (x.continuous and !(slots.submerged orelse false) and !x.airborne and !r.has("carrier") and slots.spin == 0 and !try r.flag("orbit") and !r.get("attackName").is("AttackModel_SabotageAttack_") and !r.get("attackName").is("AttackModel_OrbitAttack_") and !r.get("attackName").is("AttackModel_CamoRemovalAttack_")) return error.UnsupportedEmission;
     if (x.burst > 1 and x.interval == 0) return error.InvalidBurst;
     const spread = r.get("spread");
     if (spread.exists()) {

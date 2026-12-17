@@ -27,7 +27,7 @@ fn checkBehaviors(w: Node) !void {
         if (member(&.{ "TrackTargetModel", "TrackTargetWithinTimeModel", "AdoraTrackTargetModel", "TrackTargetAfterDelayModel" }, key)) seek = true;
         if (member(&kinds.damage, key)) modifiers += 1;
         if (std.mem.eql(u8, key, "KnockBloonOutOfBoundsModel") and truth(w.get("knockSpeed"))) continue;
-        if (std.mem.eql(u8, key, "CreateTowerModel") and w.get("ward").exists()) continue;
+        if (std.mem.eql(u8, key, "CreateTowerModel") and (w.get("ward").exists() or w.get("carrier").exists())) continue;
         if (kinds.output(key)) |field| {
             if (!w.get(field).exists()) return error.MissingProjectileBehavior;
         } else if (!member(&kinds.base, key) and !member(&kinds.damage, key) and !member(&kinds.proxy, key) and !member(&kinds.mutation, key) and !member(&kinds.trigger, key)) return error.UnknownProjectileBehavior;
@@ -170,12 +170,15 @@ pub fn resolve(a: Allocator, raw: Node, depth: u8) anyerror!Node {
         try out.extend(a, &w, .{ .pierce = 1, .launcherOnly = true });
     }
     if (!try w.value(bool, "collidable", true) and try list.hasString("InstantModel") and try list.hasString("CreateProjectileOnIntervalModel")) try out.put(a, &w, "atTarget", true);
+    // TravelStrait's NaN lifetime converts to INT_MIN. The stationary
+    // launcher exhausts on its first Process turn.
+    if (w.has("carrier")) try out.extend(a, &w, .{ .pierce = @max(1, try w.read(f32, "pierce")), .launcherOnly = true, .ageFrames = @max(1, try w.read(i32, "lifespanFrames")) });
     try checkEmission(w);
     try checkBehaviors(w);
     try nested(a, &w, depth);
     const damage = try w.value(u32, "damage", 0);
     if (damage == 0) {
-        for ([_]Text{ "triggers", "mutations", "shark", "scrapper", "removeMutators", "cleanse", "trojan", "wind", "push", "morph", "mixture", "sentry", "trap", "ward", "psi", "rime", "knockSpeed" }) |name| {
+        for ([_]Text{ "triggers", "mutations", "shark", "scrapper", "removeMutators", "cleanse", "trojan", "wind", "push", "morph", "mixture", "sentry", "trap", "ward", "carrier", "psi", "rime", "knockSpeed" }) |name| {
             if (truth(w.get(name))) break;
         } else return error.InertProjectile;
     }

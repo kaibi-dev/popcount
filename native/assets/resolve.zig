@@ -28,7 +28,7 @@ fn known(key: Text, w: Node, t: Node) !bool {
     if (eq(key, "PauseOtherAttacksModel")) return truth(w.get("pauseOthers"));
     if (eq(key, "LimitByHauntSpellModel")) return traits.has("corvus");
     if (eq(key, "PsiLimitProjectileModel")) return truth(w.get("psi"));
-    if (eq(key, "SubTowerFilterModel")) return truth(w.get("ward"));
+    if (eq(key, "SubTowerFilterModel")) return truth(w.get("ward")) or truth(w.get("carrier"));
     if (eq(key, "GreatWhiteLimitProjectileModel")) return truth(w.get("sharkLauncher"));
     if (eq(key, "JungleVineLimitProjectileModel")) return truth(w.get("vineLimit")) and w.get("vineAge").exists();
     if (eq(key, "TheBlazingSunModel")) return truth(w.get("weaponRules").get("heat"));
@@ -37,7 +37,7 @@ fn known(key: Text, w: Node, t: Node) !bool {
 
 fn checkTarget(t: Node, attack: Node, w: Node, from_air: bool) !void {
     if (truth(w.get("scrapper")) and !truth(t.get("traits").get("scrapper"))) return error.MissingScrapper;
-    if (try w.flag("fireWithoutTarget") and !(from_air or truth(attack.get("submerged")) or truth(attack.get("orbit")) or w.has("spin") or attack.get("name").is("AttackModel_SabotageAttack_") or attack.get("name").is("AttackModel_CamoRemovalAttack_")) or
+    if (try w.flag("fireWithoutTarget") and !(from_air or w.has("carrier") or truth(attack.get("submerged")) or truth(attack.get("orbit")) or w.has("spin") or attack.get("name").is("AttackModel_SabotageAttack_") or attack.get("name").is("AttackModel_CamoRemovalAttack_")) or
         !w.has("weaponRules") and (truth(w.get("startInCooldown")) or truth(w.get("customStartCooldownFrames"))) or
         (w.has("salvo") and !w.get("salvo").exists()) or truth(attack.get("specificSource")) and !w.has("emitters") or
         (attack.has("targetFilter") and !attack.get("targetFilter").exists()) or (truth(attack.get("framesBeforeRetarget")) and !truth(w.get("ward")) and !attack.get("trackOffset").exists()) or
@@ -170,6 +170,7 @@ fn single(a: Allocator, source: Node, attack: Node, input: Node, depth: u8) anye
     }
     try checkTarget(t, attack, w, air);
     var shot = try projectile.resolve(a, w, 0);
+    if (w.has("carrier") and try t.get("traits").flag("syncPriority")) try out.put(a, &shot, "syncPriority", true);
     if (!air) if (try fixedTarget(attack.get("behaviors"))) |mode| try out.put(a, &shot, "fixedTarget", mode);
     if (truth(w.get("scrapper"))) try out.put(a, &shot, "scrapSpread", t.get("traits").get("scrapper").get("spread"));
     if (air and try attack.flag("rotateAirUnit")) try out.put(a, &shot, "rotateAirUnit", .{ .center = attack.get("priority").exists() });
@@ -215,13 +216,8 @@ pub fn profile(a: Allocator, t: Node) !Node {
     var rows: std.ArrayList(Node) = .empty;
     var active = false;
     var focus = Node{};
-    var fleet = out.array(a);
     if (!farm) for (try t.items("attacks")) |attack| {
         for (try attack.items("weapons")) |w| {
-            if (truth(w.get("carrier"))) {
-                try out.add(a, &fleet, w.get("carrier"));
-                continue;
-            }
             const changes = swap.exists() and (!truth(swap) or try swap.hasString(try w.str("weaponId"))) and !w.get("weaponId").is("AntiCamoWeapon");
             const result = try weapon(a, t, attack, w);
             if (changes and active) {
@@ -265,7 +261,6 @@ pub fn profile(a: Allocator, t: Node) !Node {
     if (retained.items.len > 1) try out.put(a, &first, "additional", retained.items[1..]);
     if (truth(t.get("remainingBehaviors"))) try out.put(a, &first, "remainingBehaviors", t.get("remainingBehaviors"));
     if (focus.exists()) try out.put(a, &traits, "focusWeapon", focus);
-    if (fleet.nonempty()) try out.put(a, &traits, "fleet", fleet);
     if (t.has("traits") or traits.nonempty()) try out.put(a, &first, "traits", traits);
     return first;
 }

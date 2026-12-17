@@ -1,6 +1,7 @@
 //! Replay BloonsAgent decisions with IDs scoped to the recording.
 //! Raw observer events are independent evidence. They never seed the world.
 const std = @import("std");
+const carrier = @import("../towers/air/carrier.zig");
 const Leashed = @import("../sim/binding.zig").Leashed;
 const sentry = @import("../towers/sentry.zig");
 const Phoenix = @import("../towers/subtower.zig").Phoenix;
@@ -117,7 +118,7 @@ fn checkChild(a: Allocator, m: *const sim.Match, row: Node, name: Text, unit: an
     try check("pops", unit.pops, try row.read(u64, "pops"));
     try check("x", unit.pos.x, try row.read(f32, "x"));
     try check("y", unit.pos.y, try row.read(f32, "y"));
-    try check("range", attack.reach, try row.read(f32, "range"));
+    try check("range", if (comptime @hasField(@TypeOf(unit.*), "range")) unit.range else attack.reach, try row.read(f32, "range"));
     try check("camo", attack.camo, try row.flag("camo"));
     try check("target", mode, try row.read(@import("../catalog/model.zig").Target, "target"));
     for ([_]Text{ "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
@@ -162,6 +163,14 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         if ((try seen.getOrPut(a, key)).found_existing) return error.DuplicateRecordedTower;
         if (row.get("model").is(Phoenix.name)) {
             try checkPhoenix(a, m, key, row);
+            continue;
+        }
+        if (key >= carrier.Plane.base) {
+            const w = if (m.world) |*w| w else return error.MissingWorld;
+            const i = carrier.find(w, key) orelse return error.MissingPlane;
+            const plane = w.cycles[i].plane.?;
+            const weapon = w.data.weapons[i];
+            try checkChild(a, m, row, plane.name, plane, weapon.attack, weapon.mode);
             continue;
         }
         if (key >= Leashed.base) {

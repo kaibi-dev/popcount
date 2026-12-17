@@ -238,7 +238,7 @@ pub const Builder = struct {
             for (options, designs) |q, *d| d.* = .{ .inherit_rotation = try q.flag("inheritRotation"), .position_at_target = try q.value(bool, "positionAtTarget", false), .height = try q.value(f32, "height", 0), .name = if (q.has("name")) try b.a.dupe(u8, try q.str("name")) else "", .attack = try b.register(q.get("attack"), .weapon), .lifespan = try q.read(u32, "lifespan"), .expiry = try b.register(q.get("expiry"), .payload) };
             slots.sentries = designs;
         }
-        x.behaviors = try model.AttackBehavior.build(&slots, b.a);
+        x.setBehaviors(try model.AttackBehavior.build(&slots, b.a));
         b.attacks.items[id] = x;
     }
 
@@ -408,9 +408,11 @@ fn base(a: Allocator, r: Node, role: Role, slots: *model.AttackBehavior.Builder)
         .sees_camo = try r.value(bool, "seesCamo", camo),
         .instant = instant,
         .count = @max(1, try r.value(u32, "arcCount", 1)),
-        .arc_emission = r.get("emission").is("ArcEmissionModel"),
-        .aim_at_bloon = try r.get("salvo").flag("aimAtBloon"),
-        .use_air_rotation = try r.flag("useAirUnitRotation"),
+        .flags = .{
+            .arc_emission = r.get("emission").is("ArcEmissionModel"),
+            .aim_at_bloon = try r.get("salvo").flag("aimAtBloon"),
+            .use_air_rotation = try r.flag("useAirUnitRotation"),
+        },
         .rotates = try r.value(bool, "rotates", try r.value(f32, "angle", 0) != 360),
         .eject = .{ try r.value(f32, "ejectX", 0), try r.value(f32, "ejectY", 0), try r.value(f32, "ejectZ", 0) },
     };

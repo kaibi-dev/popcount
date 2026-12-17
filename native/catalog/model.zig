@@ -189,13 +189,17 @@ pub const Spread = behaviors.Spread;
 pub const Carry = behaviors.Carry;
 pub const InstantPosition = behaviors.InstantPosition;
 
+pub const EmissionFlags = packed struct {
+    arc_emission: bool = false,
+    aim_at_bloon: bool = false,
+    use_air_rotation: bool = false,
+};
+
 pub const Attack = struct {
     attack_name: []const u8 = "",
     weapon_name: []const u8 = "",
     projectile_name: []const u8 = "",
-    arc_emission: bool = false,
-    aim_at_bloon: bool = false,
-    use_air_rotation: bool = false,
+    flags: EmissionFlags = .{},
     remainder: f32 = 0,
     fixed_range: bool = false,
     lifespan: f32 = 0,
@@ -261,6 +265,28 @@ pub const Attack = struct {
     owner_required: bool = false,
     behaviors: []const AttackBehavior = &.{},
 
+    // The high bit marks unordered slices, including hand-written attacks.
+    // Built attacks use tag order, so the rank of a set bit is its index.
+    presence: [3]u64 = @splat(std.math.maxInt(u64)),
+
+    const unordered = @as(u64, 1) << 63;
+
+    comptime {
+        if (std.enums.values(AttackBehavior.Tag).len >= 192) @compileError("Expand the behavior mask");
+    }
+
+    pub fn setBehaviors(self: *Attack, items: []const AttackBehavior) void {
+        self.behaviors = items;
+        self.presence = @splat(0);
+        var next: usize = 0;
+        for (items) |*item| {
+            const n = @backingInt(std.meta.activeTag(item.*));
+            if (n < next) self.presence[2] |= unordered;
+            self.presence[n / 64] |= @as(u64, 1) << @intCast(n % 64);
+            next = @as(usize, n) + 1;
+        }
+    }
+
     /// Lookups must be unambiguous even for externally supplied catalogs.
     pub fn validateBehaviors(self: *const Attack) !void {
         var seen = std.enums.EnumSet(AttackBehavior.Tag).empty;
@@ -271,25 +297,43 @@ pub const Attack = struct {
         }
     }
 
-    pub inline fn get(self: *const Attack, comptime tag: AttackBehavior.Tag) ?@FieldType(AttackBehavior, @tagName(tag)) {
+    pub inline fn get(self: *const Attack, comptime tag: AttackBehavior.Tag) ?AttackBehavior.Payload(tag) {
         const ptr = self.getPtr(tag) orelse return null;
         return ptr.*;
     }
 
     /// Borrow directly from the catalog when a caller retains the payload.
-    pub inline fn getPtr(self: *const Attack, comptime tag: AttackBehavior.Tag) ?*const @FieldType(AttackBehavior, @tagName(tag)) {
-        for (self.behaviors) |*item| {
-            if (item.* == tag) return &@field(item, @tagName(tag));
-        }
+    pub inline fn getPtr(self: *const Attack, comptime tag: AttackBehavior.Tag) ?*const AttackBehavior.Payload(tag) {
+        const n = @backingInt(tag);
+        const bit = @as(u64, 1) << (n % 64);
+        const word = self.presence[n / 64];
+        if (word & bit == 0) return null;
+        const item = self.lookup(tag) orelse return null;
+        return item.payloadPtr(tag);
+    }
+
+    noinline fn lookup(self: *const Attack, tag: AttackBehavior.Tag) ?*const AttackBehavior {
+        if (self.presence[2] & unordered != 0) return find(self.behaviors, tag);
+        const n = @backingInt(tag);
+        const bit = @as(u64, 1) << @intCast(n % 64);
+        var index: usize = @popCount(self.presence[n / 64] & (bit - 1));
+        for (self.presence[0 .. n / 64]) |word| index += @popCount(word);
+        return &self.behaviors[index];
+    }
+
+    noinline fn find(items: []const AttackBehavior, tag: AttackBehavior.Tag) ?*const AttackBehavior {
+        for (items) |*item| if (item.* == tag) return item;
         return null;
     }
 
     pub inline fn has(self: *const Attack, comptime tag: AttackBehavior.Tag) bool {
-        return self.getPtr(tag) != null;
+        const n = @backingInt(tag);
+        if (self.presence[n / 64] & (@as(u64, 1) << (n % 64)) == 0) return false;
+        return self.presence[2] & unordered == 0 or find(self.behaviors, tag) != null;
     }
 
     /// Scalar and slice behaviors have a neutral value when absent.
-    pub inline fn value(self: *const Attack, comptime tag: AttackBehavior.Tag) @FieldType(AttackBehavior, @tagName(tag)) {
+    pub inline fn value(self: *const Attack, comptime tag: AttackBehavior.Tag) AttackBehavior.Payload(tag) {
         return self.get(tag) orelse AttackBehavior.default(tag).?;
     }
 

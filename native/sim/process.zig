@@ -23,13 +23,87 @@ pub const ProcessList = struct {
     pending: std.ArrayList(Entry) = .empty,
     locked: bool = false,
     effect_order: u64 = 0,
-    // Dense indices are derived from each world's own storage. Bloons
-    // only move at compaction. Storm pulses and queued emissions can
-    // move shots independently, so refresh those just before dispatch.
-    bloons: Index = .empty,
-    shots: Index = .empty,
+    // These are derived from each world's storage, including after a clone.
+    bloons: Index = .{},
+    shots: Index = .{},
 
-    const Index = std.AutoHashMapUnmanaged(u32, u32);
+    // IDs normally increase by one. Keep the full ID beside the dense
+    // position so retired registrations cannot alias a reused slot. Sparse
+    // imports and long-lived actors spanning a wrap spill only on collision.
+    const Index = struct {
+        const Slot = struct { id: u32 = 0, pos: u32 = none };
+        slots: []Slot = &.{},
+        overflow: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+        count: usize = 0,
+        duplicates: bool = false,
+
+        inline fn slot(self: *const Index, id: u32) *Slot {
+            return &self.slots[id & (self.slots.len - 1)];
+        }
+
+        pub inline fn get(self: *const Index, id: u32) ?u32 {
+            if (self.slots.len == 0) return null;
+            const cell = self.slot(id);
+            if (cell.id == id and cell.pos != none) return cell.pos;
+            return if (self.overflow.count() == 0) null else self.overflow.get(id);
+        }
+
+        fn grow(self: *Index, a: Allocator) !void {
+            const old = self.slots;
+            self.slots = try a.alloc(Slot, @max(256, old.len * 2));
+            @memset(self.slots, .{});
+            // Doubling preserves distinct low bits. Existing overflow keys
+            // stay in the fallback until their owners retire.
+            for (old) |cell| if (cell.pos != none) {
+                self.slot(cell.id).* = cell;
+            };
+            a.free(old);
+        }
+
+        pub fn put(self: *Index, a: Allocator, id: u32, pos: usize) !void {
+            if (self.count >= self.slots.len / 2) try self.grow(a);
+            const cell = self.slot(id);
+            if (cell.pos != none and cell.id == id) {
+                self.duplicates = true;
+                cell.pos = @intCast(pos);
+                return;
+            }
+            if (self.overflow.count() != 0) {
+                if (self.overflow.getPtr(id)) |prior| {
+                    self.duplicates = true;
+                    prior.* = @intCast(pos);
+                    return;
+                }
+            }
+            if (cell.pos == none) {
+                cell.* = .{ .id = id, .pos = @intCast(pos) };
+            } else try self.overflow.put(a, id, @intCast(pos));
+            self.count += 1;
+        }
+
+        pub fn move(self: *Index, id: u32, pos: usize) void {
+            const cell = self.slot(id);
+            if (cell.id == id and cell.pos != none) {
+                cell.pos = @intCast(pos);
+            } else self.overflow.getPtr(id).?.* = @intCast(pos);
+        }
+
+        pub fn remove(self: *Index, id: u32) void {
+            const cell = self.slot(id);
+            if (cell.id == id and cell.pos != none) {
+                cell.pos = none;
+            } else if (!self.overflow.remove(id)) return;
+            self.count -= 1;
+        }
+
+        pub fn reset(self: *Index, a: Allocator, items: anytype) !void {
+            @memset(self.slots, .{});
+            self.overflow.clearRetainingCapacity();
+            self.count = 0;
+            self.duplicates = false;
+            for (items, 0..) |*item, i| try self.put(a, item.id, i);
+        }
+    };
 
     pub fn clone(list: *const ProcessList, a: Allocator) !ProcessList {
         return .{
@@ -79,23 +153,19 @@ pub const ProcessList = struct {
         }
     }
 
-    fn indexItems(a: Allocator, index: *Index, items: anytype) !void {
-        index.clearRetainingCapacity();
-        try index.ensureTotalCapacity(a, @intCast(items.len));
-        for (items, 0..) |*item, i| index.putAssumeCapacity(item.id, @intCast(i));
-    }
-
     pub fn registerBloon(list: *ProcessList, id: u32, index: usize) !void {
-        try list.bloons.put(list.alloc, id, @intCast(index));
+        try list.bloons.put(list.alloc, id, index);
         try list.register(.{ .bloon = id });
     }
 
     pub fn indexBloons(list: *ProcessList, items: anytype) !void {
-        try indexItems(list.alloc, &list.bloons, items);
+        try list.bloons.reset(list.alloc, items);
     }
 
-    pub fn indexShots(list: *ProcessList, items: anytype) !void {
-        try indexItems(list.alloc, &list.shots, items);
+    // Traps, storm pulses and round transitions can truncate storage
+    // outside normal compaction. Check before appending or dispatching.
+    pub fn syncShots(list: *ProcessList, items: anytype) !void {
+        if (list.shots.duplicates or list.shots.count != items.len) try list.shots.reset(list.alloc, items);
     }
 
     // Sentry storage is always a stable subsequence. Before PCAT 107
@@ -109,14 +179,17 @@ pub const ProcessList = struct {
 
     pub fn flush(list: *ProcessList, world: anytype) !void {
         std.debug.assert(!list.locked);
-        try list.indexShots(world.shots.items);
-        for (world.created.items) |*shot| try list.shots.put(list.alloc, shot.id, none);
+        try list.syncShots(world.shots.items);
         var kept: usize = 0;
         var sentry: usize = 0;
         for (list.active.items) |entry| {
             switch (entry) {
-                .bloon => |id| if (!list.bloons.contains(id)) continue,
-                .shot => |id| if (!list.shots.contains(id)) continue,
+                .bloon => |id| if (list.bloons.get(id) == null) continue,
+                .shot => |id| if (list.shots.get(id) == null) {
+                    for (world.created.items) |*shot| {
+                        if (shot.id == id) break;
+                    } else continue;
+                },
                 .suction => |id| {
                     const i = list.bloons.get(id) orelse continue;
                     if (world.bloons.items[i].held_by == none) continue;
@@ -261,3 +334,38 @@ pub const Order = struct {
         }
     }
 };
+
+test "process IDs survive ring collisions, growth and sparse imports" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var index = ProcessList.Index{};
+    try index.put(a, 0, 0);
+    try index.put(a, 256, 1);
+    try index.put(a, none, 2);
+    for (1..150) |i| try index.put(a, @intCast(i), i + 2);
+    index.remove(0);
+    index.move(256, 7);
+    try std.testing.expectEqual(null, index.get(0));
+    try std.testing.expectEqual(7, index.get(256).?);
+    try std.testing.expectEqual(2, index.get(none).?);
+    index.remove(256);
+    try std.testing.expectEqual(null, index.get(256));
+    try index.put(a, 512, 4);
+    try std.testing.expectEqual(null, index.get(0));
+    try std.testing.expectEqual(4, index.get(512).?);
+}
+
+test "shot index refreshes on external compaction and preserves last duplicate" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var list = ProcessList{ .alloc = arena.allocator() };
+    const items = [_]struct { id: u32 }{ .{ .id = 5 }, .{ .id = 5 }, .{ .id = 9000 } };
+    try list.syncShots(&items);
+    try std.testing.expectEqual(1, list.shots.get(5).?);
+    try list.syncShots(items[1..]);
+    try std.testing.expectEqual(0, list.shots.get(5).?);
+    try std.testing.expectEqual(1, list.shots.get(9000).?);
+    try list.syncShots(items[2..]);
+    try std.testing.expectEqual(null, list.shots.get(5));
+}

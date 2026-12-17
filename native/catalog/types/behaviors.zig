@@ -49,14 +49,14 @@ pub const AttackBehavior = union(enum) {
     trance: @import("heroes.zig").Trance.Rule,
     keep_empty: bool,
     pause_others: u32,
-    falcon: companions.Falcon.Rules,
-    shark: companions.Shark.Rules,
+    falcon: *const companions.Falcon.Rules,
+    shark: *const companions.Shark.Rules,
     shark_launcher: bool,
     ward: abilities.Ward.Spec,
-    trap: weapons.Trap.Rules,
+    trap: *const weapons.Trap.Rules,
     sentries: []const deployments.Sentry.Design,
     deployment: deployments.Deployment.Layout,
-    mixture: @import("mixture.zig").Recipe,
+    mixture: *const @import("mixture.zig").Recipe,
     capture: scrapper.Capture,
     scrap: scrapper.Scrap,
     over_track: bool,
@@ -65,7 +65,7 @@ pub const AttackBehavior = union(enum) {
     moab_damage: u32,
     supply: supply.Rules,
     turn: f32,
-    rules: timing.Rules,
+    rules: *const timing.Rules,
     emitters: u64,
     cold: bool,
     freeze_scale: f32,
@@ -111,7 +111,7 @@ pub const AttackBehavior = union(enum) {
     magus: weapons.Magus.Gate,
     mana_change: i32,
     zombie: weapons.Magus.Zombie,
-    curve: flight.Curve,
+    curve: *const flight.Curve,
     acceleration: [4]f32,
     deceleration: [4]f32,
     curvy: [2]f32,
@@ -161,14 +161,26 @@ pub const AttackBehavior = union(enum) {
     use_main_rotation: bool,
     rotate_during_throw: bool,
     scrap_collection: struct { spread: ?f32, layers: []const u32 },
-    carrier: deployments.Carrier,
+    carrier: *const deployments.Carrier,
     display_on_emit: bool,
 
     pub const Tag = std.meta.Tag(AttackBehavior);
 
+    // Large, infrequent payloads live in the same arena as the immutable
+    // slice. Builders and callers continue to work with the payload type.
+    pub fn Payload(comptime tag: Tag) type {
+        const T = @FieldType(AttackBehavior, @tagName(tag));
+        return if (@typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .one) @typeInfo(T).pointer.child else T;
+    }
+
+    pub inline fn payloadPtr(item: *const AttackBehavior, comptime tag: Tag) *const Payload(tag) {
+        const field = &@field(item, @tagName(tag));
+        return if (@FieldType(AttackBehavior, @tagName(tag)) == Payload(tag)) field else field.*;
+    }
+
     /// Optional behaviors preserve explicit zero/false payloads. For fields
     /// with an identity value the builder omits only that value.
-    pub fn default(comptime tag: Tag) ?@FieldType(AttackBehavior, @tagName(tag)) {
+    pub fn default(comptime tag: Tag) ?Payload(tag) {
         return switch (tag) {
             .chip_map, .rail_bound, .clear_on_exit, .keep_empty, .shark_launcher, .over_track, .cold, .spread_markers, .random_rotation, .first_strike, .screen_edge, .tornado, .primordial_active, .zero_rotation, .closest_marker, .seeking_mine, .share_sight, .use_main_rotation, .rotate_during_throw, .display_on_emit => false,
             .knockback_bonus, .pause_others, .turn, .detonate, .enables, .requires, .view, .view_offset, .view_refresh, .force_carry, .hold, .trojan, .random_rate, .swap_every, .random_angle, .rotation_cone, .mana_change, .inner_ring, .per_shield, .spin, .knock_speed, .knock_exclude, .multi_instant, .mine_delay, .pool_every, .aim_height => 0,
@@ -187,7 +199,8 @@ pub const AttackBehavior = union(enum) {
         const info = @typeInfo(AttackBehavior).@"union";
         var types: [info.field_names.len]type = undefined;
         var attrs: [types.len]std.lang.Type.Struct.FieldAttributes = undefined;
-        for (info.field_names, info.field_types, 0..) |name, T, i| {
+        for (info.field_names, 0..) |name, i| {
+            const T = Payload(@field(Tag, name));
             const initial = default(@field(Tag, name));
             types[i] = if (initial != null) T else ?T;
             const value: types[i] = initial orelse null;
@@ -198,8 +211,8 @@ pub const AttackBehavior = union(enum) {
 
     pub fn edit(items: []const AttackBehavior) Builder {
         var result = Builder{};
-        for (items) |item| switch (item) {
-            inline else => |payload, tag| @field(result, @tagName(tag)) = payload,
+        for (items) |*item| switch (item.*) {
+            inline else => |_, tag| @field(result, @tagName(tag)) = item.payloadPtr(tag).*,
         };
         return result;
     }
@@ -221,13 +234,20 @@ pub const AttackBehavior = union(enum) {
         return n;
     }
 
-    pub fn fill(b: *const Builder, items: []AttackBehavior) void {
+    pub fn fill(b: *const Builder, items: []AttackBehavior, allocator: std.mem.Allocator) !void {
         @setEvalBranchQuota(10000);
         var i: usize = 0;
         inline for (std.enums.values(Tag)) |tag| {
             if (active(b, tag)) {
                 const v = @field(b, @tagName(tag));
-                items[i] = @unionInit(AttackBehavior, @tagName(tag), if (comptime default(tag) == null) v.? else v);
+                const payload = if (comptime default(tag) == null) v.? else v;
+                const T = Payload(tag);
+                const stored = if (T == @FieldType(AttackBehavior, @tagName(tag))) payload else blk: {
+                    const ptr = try allocator.create(T);
+                    ptr.* = payload;
+                    break :blk ptr;
+                };
+                items[i] = @unionInit(AttackBehavior, @tagName(tag), stored);
                 i += 1;
             }
         }
@@ -236,7 +256,7 @@ pub const AttackBehavior = union(enum) {
 
     pub fn build(b: *const Builder, allocator: std.mem.Allocator) ![]const AttackBehavior {
         const items = try allocator.alloc(AttackBehavior, count(b));
-        fill(b, items);
+        try fill(b, items, allocator);
         return items;
     }
 };

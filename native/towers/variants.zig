@@ -90,7 +90,7 @@ pub const Bank = struct {
             slots.winds = try alloc.dupe(@import("../combat/impact.zig").Wind, slots.winds);
             if (slots.carrier) |*c| c.weapons = try alloc.dupe(@import("../catalog/catalog.zig").Weapon, c.weapons);
             slots.alternates = try alloc.dupe(@import("timing.zig").Alternate, slots.alternates);
-            v.behaviors = try Behavior.build(&slots, alloc);
+            v.setBehaviors(try Behavior.build(&slots, alloc));
         }
         return copy;
     }
@@ -424,7 +424,7 @@ pub const Bank = struct {
         const key: Entry = .{ .base = id, .change = change, .effects = try alloc.dupe(Effect, effects) };
         const index: u32 = @intCast(base.len + bank.values.items.len);
         try bank.keys.ensureUnusedCapacity(alloc, 1);
-        v.behaviors = try Behavior.build(&slots, alloc);
+        v.setBehaviors(try Behavior.build(&slots, alloc));
         try bank.values.append(alloc, v);
         bank.keys.appendAssumeCapacity(key);
         return index;
@@ -484,7 +484,7 @@ fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect) vo
             .roundRate => v.rate = @max(effect.additive, v.rate / n),
             .rateDivisor => v.rate /= n,
             .swivel => slots.turn *= n,
-            .arcCount => if (v.arc_emission) {
+            .arcCount => if (v.flags.arc_emission) {
                 v.count += @intFromFloat(n);
                 const gaps = if (@abs(v.angle - 360) <= 0.01) v.count else v.count - 1;
                 v.arc_step = v.angle / @as(f32, @floatFromInt(gaps));

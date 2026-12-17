@@ -311,7 +311,7 @@ test "SubTowerFilter counts the launcher in flight and one plane for multiple we
     launcher.period = 1;
     launcher.lifetime = 1;
     launcher.eject = .{ 0, 0, 3.5 };
-    launcher.behaviors = &.{.{ .carrier = .{
+    launcher.behaviors = &.{.{ .carrier = &.{
         .name = "Fighter",
         .height = 250,
         .count = 1,
@@ -1065,7 +1065,7 @@ test "extra fractional emissions share the critical payload and counter" {
     var w = try setup(arena.allocator(), &.{layer}, &.{});
     var a = attack;
     a.rate = 0.045;
-    a.behaviors = &.{.{ .rules = .{ .critical = .{ .lower = 2, .upper = 2, .payload = 1 } } }};
+    a.behaviors = &.{.{ .rules = &.{ .critical = .{ .lower = 2, .upper = 2, .payload = 1 } } }};
     w.data.attacks = &.{ a, attack };
     const cycle = &w.cycles[0];
     cycle.fraction = 0.95;
@@ -1118,7 +1118,7 @@ test "a damage stack changes an active reload after this tick's weapon decision"
     var a = attack;
     a.reach = 80;
     a.rate = 0.5;
-    a.behaviors = &.{.{ .rules = .{ .life_rate = .{ 1, 1, 0 } } }};
+    a.behaviors = &.{.{ .rules = &.{ .life_rate = .{ 1, 1, 0 } } }};
     w.data.attacks = &.{a};
     var weapon = w.data.weapons[0];
     weapon.controller = true;

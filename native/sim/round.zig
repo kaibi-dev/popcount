@@ -58,18 +58,24 @@ fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
 // ArriveAtTarget.Process (face00) expires the parent on its own turn,
 // after the pre-existing weapons. Its children join the next pass.
 fn finishTravel(self: *World) !void {
+    const index = &self.process_list.shots;
+    const unique = index.count == self.shots.items.len;
     var count: usize = 0;
     for (self.shots.items, 0..) |*shot, i| {
         // CarryProjectile.OnDestroy (1320a10) also cancels an icicle
         // attached and stripped by the very same damage event. A new
         // projectile has no travel turn on which to notice this.
-        if (shot.carrier) |host| if (Shot.carrierBloon(self, host) == null) continue;
-        if (shot.ttl > 0 and (shot.shred_hit or shot.pierce > 0 or self.attack(shot.attack).value(.keep_empty))) {
-            if (i != count) self.shots.items[count] = shot.*;
+        const attached = if (shot.carrier) |host| Shot.carrierBloon(self, host) != null else true;
+        if (attached and shot.ttl > 0 and (shot.shred_hit or shot.pierce > 0 or self.attack(shot.attack).value(.keep_empty))) {
+            if (i != count) {
+                self.shots.items[count] = shot.*;
+                if (unique) index.move(shot.id, count);
+            }
             count += 1;
-        }
+        } else if (unique) index.remove(shot.id);
     }
     self.shots.items.len = count;
+    if (!unique) try index.reset(self.alloc, self.shots.items);
     try self.flush();
     if (self.boss.actors.items.len != 0) @import("../boss/storm.zig").projectiles(self, false);
 }
@@ -320,8 +326,15 @@ fn compactBloons(world: *World) !factory_order.Remap {
         if (world.attack(shot.attack).get(.arrival)) |arc| flight.updateTarget(arc, world, shot, false);
     }
     for (world.cycles) |*cycle| flight.beforeCompact(&cycle.pending_target, world);
+    const index = &world.process_list.bloons;
+    const unique = index.count == world.bloons.items.len;
+    if (unique) for (world.bloons.items[first..]) |*b| {
+        if (b.hp == 0 and b.tombstone_frames == 0) index.remove(b.id);
+    };
     const remap = try world.factory.compact(world.alloc, &world.bloons, first);
-    try world.process_list.indexBloons(world.bloons.items);
+    if (unique) {
+        for (world.bloons.items[first..], first..) |*b, i| index.move(b.id, i);
+    } else try world.process_list.indexBloons(world.bloons.items);
     return remap;
 }
 
@@ -366,7 +379,7 @@ fn moveBloon(self: *World, i: usize) !void {
 
 fn process(self: *World, comptime between_rounds: bool) !void {
     const list = &self.process_list;
-    try list.indexShots(self.shots.items);
+    try list.syncShots(self.shots.items);
     var next_sentry: usize = 0;
     const sentry_end = self.sentries.items.len;
     for (list.active.items) |*entry| {

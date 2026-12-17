@@ -745,7 +745,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     const fighter = a.airborne and world.cycles[slot].plane != null;
     // EmissionWithOffsets.Emit (f2d230) resolves FireFromAirUnit before
     // rotating both the marker offsets and the projectile direction.
-    if (a.airborne and (a.has(.rotate_air_unit) or a.aim_at_bloon or fighter or (w.controller and world.aircraft[w.air].pilot != null) or
+    if (a.airborne and (a.has(.rotate_air_unit) or a.flags.aim_at_bloon or fighter or (w.controller and world.aircraft[w.air].pilot != null) or
         (markers.len != 0 and !closest_marker))) rotation = world.aircraft[w.air].angle;
     // RotateToTarget.ApplyRotation (110ce60) adds additionalRotation
     // in degrees. GetEjectPosition (f40cb0) rotates by that stored angle
@@ -756,7 +756,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         world.cycles[slot].heading = rotation;
     } else if (a.rotates and display != null) {
         world.cycles[display.?].heading = rotation;
-    } else if (w.controller and slot < world.cycles.len and b.index != null and !a.aim_at_bloon) {
+    } else if (w.controller and slot < world.cycles.len and b.index != null and !a.flags.aim_at_bloon) {
         world.cycles[slot].heading = delta.rotation();
     }
     const marker = if (a.value(.spread_markers)) i else volley;
@@ -785,7 +785,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // BaseEmit directly. Without markers it uses the world eject point.
     const origin = if (a.get(.attack_origin)) |q| (if (q.eject) localOrigin(world, w, a) else w.pos) else w.pos;
     var pos = if (a.has(.dispersion) and markers.len != 0) side else origin.add(side);
-    if (circular and b.index != null and !a.arc_emission)
+    if (circular and b.index != null and !a.flags.arc_emission)
         dir = Vec.forward(point.sub(pos).rotation());
     if (a.mount != 0 or a.bearing != 0) {
         rotation = mounted + a.bearing;
@@ -797,15 +797,15 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         const axis = if (a.value(.display_on_emit)) Vec{ .y = 1 } else dir;
         pos = pos.add(emission.parallelOffset(axis, spread, a.count, i));
     }
-    const air_arc = a.arc_emission and a.airborne;
-    if (a.has(.spread) or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.use_air_rotation)) {
+    const air_arc = a.flags.arc_emission and a.airborne;
+    if (a.has(.spread) or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.flags.use_air_rotation)) {
         // ArcEmission.GetDirection (f27180) starts from the attack's
         // transform, independently of FireFromAirUnit's eject transform.
-        const facing = if (air_arc and a.use_air_rotation) world.aircraft[w.air].angle else if (air_arc and a.continuous) a.mount + a.bearing else rotation;
+        const facing = if (air_arc and a.flags.use_air_rotation) world.aircraft[w.air].angle else if (air_arc and a.continuous) a.mount + a.bearing else rotation;
         dir = emission.direction(a, roll, facing, i);
         pos = pos.add(roll.pos);
     }
-    if (fighter and !air_arc and markers.len == 0 and !a.use_air_rotation)
+    if (fighter and !air_arc and markers.len == 0 and !a.flags.use_air_rotation)
         dir = Vec.forward(a.mount + a.bearing);
     // EmissionWithOffsets (f2d230) uses the direct target vector for
     // the projectile while the marker follows the aircraft transform.
@@ -813,7 +813,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // EmissionRotationOffBloonDirection.OnEmit (f2b5d0) reads the
     // live center from the bloon after resolving the eject transform.
     // This changes the projectile's direction without turning its owner.
-    if (a.aim_at_bloon and b.index != null) dir = Vec.forward(b.pos.sub(pos).rotation());
+    if (a.flags.aim_at_bloon and b.index != null) dir = Vec.forward(b.pos.sub(pos).rotation());
     // EmissionArcRotationOffTowerDirection.OnEmit (f27ce0) reads
     // the direction of the newly created projectile, after arc spread.
     if (a.get(.post_bearing)) |angle| dir = Vec.forward(dir.rotation() + angle);

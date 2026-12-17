@@ -33,10 +33,37 @@ fn span(radius: f32) i32 {
     return @intFromFloat(@min(radius / 10 + 0.5, 65536));
 }
 
+// A query walks a prefix sorted by squared distance. Bound its reach
+// from that exact prefix, including partially visited shells and ties.
+const query_reach = blk: {
+    @setEvalBranchQuota(20000);
+    var limits: [46]i32 = undefined;
+    var cursor: usize = 0;
+    var largest: i32 = 0;
+    for (&limits, 0..) |*limit, half| {
+        const side = half * 2 + 1;
+        const end = @min(side * side, order.neighbors.len);
+        while (cursor < end) : (cursor += 1) {
+            const d = order.neighbors[cursor];
+            largest = @max(largest, @abs(d.dx), @abs(d.dy));
+        }
+        limit.* = largest;
+    }
+    break :blk limits;
+};
+
+const Bounds = struct {
+    left: i32 = width,
+    right: i32 = -1,
+    top: i32 = height,
+    bottom: i32 = -1,
+};
+
 pub const Grid = struct {
     cells: []Bucket = &.{},
     occupied: []u16 = &.{},
     count: usize = 0,
+    bounds: Bounds = .{},
     entries: std.ArrayList(Entry) = .empty,
 
     fn init(grid: *Grid, a: std.mem.Allocator) !void {
@@ -47,7 +74,7 @@ pub const Grid = struct {
 
     pub fn clone(grid: *const Grid, a: std.mem.Allocator) !Grid {
         if (grid.count == 0) return .{};
-        var copy = Grid{ .count = grid.count, .entries = try grid.entries.clone(a) };
+        var copy = Grid{ .count = grid.count, .bounds = grid.bounds, .entries = try grid.entries.clone(a) };
         try copy.init(a);
         @memcpy(copy.occupied[0..grid.count], grid.occupied[0..grid.count]);
         for (grid.occupied[0..grid.count]) |i| copy.cells[i] = grid.cells[i];
@@ -72,6 +99,7 @@ pub const Grid = struct {
     pub fn beginFill(grid: *Grid, alloc: std.mem.Allocator, capacity: usize) !void {
         for (grid.occupied[0..grid.count]) |i| grid.cells[i] = .{};
         grid.count = 0;
+        grid.bounds = .{};
         grid.entries.clearRetainingCapacity();
         if (capacity == 0) return;
         if (grid.cells.len == 0) try grid.init(alloc);
@@ -91,6 +119,14 @@ pub const Grid = struct {
         const link: u32 = @intCast(grid.entries.items.len);
         grid.entries.appendAssumeCapacity(.{ .actor = i, .slot = slot });
         if (bucket.head == none) {
+            // Derive coordinates from the accepted linear index. The
+            // native grid wraps out-of-range x positions into other rows.
+            const x = k % width;
+            const y = k / width;
+            grid.bounds.left = @min(grid.bounds.left, x);
+            grid.bounds.right = @max(grid.bounds.right, x);
+            grid.bounds.top = @min(grid.bounds.top, y);
+            grid.bounds.bottom = @max(grid.bounds.bottom, y);
             grid.occupied[grid.count] = k;
             grid.count += 1;
             bucket.head = link;
@@ -131,15 +167,20 @@ pub const Grid = struct {
         const size = @min(radius, 404);
         const half: usize = @intFromFloat(@min((margin + 5 + size) / 10, 45));
         const side = half * 2 + 1;
+        const x = cell(pos.x, 202);
+        const y = cell(pos.y, 168);
+        const r = query_reach[half];
+        const b = grid.bounds;
+        const outside = x + r < b.left or x - r > b.right or y + r < b.top or y - r > b.bottom;
         return .{
             .grid = grid,
             .pos = pos,
-            .x = cell(pos.x, 202),
-            .y = cell(pos.y, 168),
+            .x = x,
+            .y = y,
             .radius = size,
             .point = point,
             .span = span(size),
-            .end = if (grid.count == 0) 0 else @min(side * side, order.neighbors.len),
+            .end = if (grid.count == 0 or outside) 0 else @min(side * side, order.neighbors.len),
         };
     }
 };

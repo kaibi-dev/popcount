@@ -211,21 +211,114 @@ const LegacyAttack = struct {
 
     fn lift(old: *const LegacyAttack, r: *Reader) !model.Attack {
         const Behavior = model.AttackBehavior;
+        @setEvalBranchQuota(10000);
         var slots = Behavior.Builder{};
         var attack: model.Attack = undefined;
         inline for (@typeInfo(LegacyAttack).@"struct".field_names) |name| {
             if (@hasField(model.Attack, name)) {
                 @field(attack, name) = @field(old, name);
+            } else if (@hasField(model.EmissionFlags, name)) {
+                @field(attack.flags, name) = @field(old, name);
             } else {
                 @field(slots, name) = @field(old, name);
             }
         }
         const items = try r.array(Behavior, Behavior.count(&slots));
-        Behavior.fill(&slots, items);
-        attack.behaviors = items;
+        inline for (std.enums.values(Behavior.Tag)) |tag| {
+            const T = Behavior.Payload(tag);
+            if (T != @FieldType(Behavior, @tagName(tag)) and @field(slots, @tagName(tag)) != null)
+                try r.reserve(T, 1);
+        }
+        try Behavior.fill(&slots, items, r.allocator);
+        attack.setBehaviors(items);
         return attack;
     }
 };
+
+// The wire order is the declaration order, independently of in-memory
+// offsets. Generate data for each record and share one loop per direction
+// instead of emitting a fallible call sequence for every field of every type.
+const WireField = struct {
+    offset: usize,
+    since: u32,
+    default: ?*const anyopaque,
+    decode: *const fn (*Reader, [*]u8, ?*const anyopaque) anyerror!void,
+    encode: *const fn (*Writer, [*]const u8) anyerror!void,
+
+    fn codec(comptime T: type) type {
+        return struct {
+            fn decode(r: *Reader, dest: [*]u8, fallback: ?*const anyopaque) anyerror!void {
+                const out: *T = @ptrCast(@alignCast(dest));
+                out.* = if (fallback) |ptr| @as(*const T, @ptrCast(@alignCast(ptr))).* else try r.read(T);
+            }
+            fn encode(w: *Writer, src: [*]const u8) anyerror!void {
+                const value: *const T = @ptrCast(@alignCast(src));
+                try w.put(value.*);
+            }
+        };
+    }
+};
+
+fn wireFields(comptime T: type) []const WireField {
+    @setEvalBranchQuota(50000);
+    const info = @typeInfo(T).@"struct";
+    var fields: [info.field_names.len]WireField = undefined;
+    var n = 0;
+    for (info.field_names, info.field_types, info.field_attrs) |name, Field, attrs| {
+        if (T == model.Attack and std.mem.eql(u8, name, "presence")) continue;
+        const since = fieldVersion(T, name);
+        fields[n] = .{
+            .offset = @offsetOf(T, name),
+            .since = since,
+            .default = if (since == 96) null else attrs.default_value_ptr.?,
+            .decode = WireField.codec(Field).decode,
+            .encode = WireField.codec(Field).encode,
+        };
+        n += 1;
+    }
+    const result = fields[0..n].*;
+    return &result;
+}
+
+// Fields absent from earlier catalogs take their declared default.
+fn fieldVersion(comptime T: type, comptime name: []const u8) u32 {
+    if ((T == LegacyAttack and (std.mem.eql(u8, name, "max_pierce") or std.mem.eql(u8, name, "use_air_rotation"))) or
+        (T == model.Inputs and std.mem.eql(u8, name, "moab_tag")) or
+        (T == Active and std.mem.eql(u8, name, "registration"))) return 97;
+    if ((T == LegacyAttack and std.mem.eql(u8, name, "check_eject")) or
+        (T == model.ExistingShot and std.mem.eql(u8, name, "last_collision_check")) or
+        (T == model.Layer and std.mem.eql(u8, name, "override_child")) or
+        (T == status.Spec and std.mem.eql(u8, name, "unique"))) return 98;
+    if (T == model.Layer and std.mem.eql(u8, name, "collision_axis")) return 99;
+    if ((T == status.Spec and std.mem.eql(u8, name, "cascade")) or
+        (T == @import("types/bloon.zig").Bloon and std.mem.eql(u8, name, "growth_origin"))) return 100;
+    if (T == flight.Motion and std.mem.eql(u8, name, "emission_target")) return 101;
+    if (T == graph.Profile and std.mem.eql(u8, name, "secondary_camo")) return 102;
+    if (T == flight.Arrival and std.mem.eql(u8, name, "heights")) return 103;
+    if (T == LegacyAttack and std.mem.eql(u8, name, "orbit_display")) return 104;
+    if ((T == LegacyAttack and (std.mem.eql(u8, name, "weapon_name") or std.mem.eql(u8, name, "projectile_name"))) or
+        (T == @import("types/projectiles.zig").Orbit.Config and std.mem.eql(u8, name, "projectile"))) return 105;
+    if (T == LegacyAttack and std.mem.eql(u8, name, "post_bearing")) return 106;
+    if ((T == model.ExistingShot and std.mem.eql(u8, name, "sentry")) or
+        (T == deployments.Sentry.Design and (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "position_at_target") or std.mem.eql(u8, name, "height"))) or
+        (T == deployments.Sentry.Unit and (std.mem.eql(u8, name, "next_bloon") or std.mem.eql(u8, name, "next_shot") or std.mem.eql(u8, name, "id") or std.mem.eql(u8, name, "damage") or std.mem.eql(u8, name, "pops")))) return 107;
+    if (T == LegacyAttack and std.mem.eql(u8, name, "attack_name")) return 108;
+    if (T == flight.Motion and std.mem.eql(u8, name, "rod_ready")) return 109;
+    if (T == @import("types/timing.zig").State and std.mem.eql(u8, name, "life_fraction")) return 109;
+    if (T == @FieldType(@import("types/sky.zig").Rule, "rod") and std.mem.eql(u8, name, "projectile")) return 109;
+    if (T == @import("types/projectiles.zig").Beam.Line and std.mem.eql(u8, name, "tower_rotation")) return 110;
+    if ((T == deployments.Sentry.Design and std.mem.eql(u8, name, "inherit_rotation")) or
+        (T == deployments.Sentry.Unit and std.mem.eql(u8, name, "rotation")) or
+        (T == flight.Motion and std.mem.eql(u8, name, "deployment_rotation")) or
+        (T == @import("types/weapons.zig").Trap.Rules and std.mem.eql(u8, name, "full")) or
+        (T == @import("types/economy.zig").Pickup and std.mem.eql(u8, name, "projectile"))) return 111;
+    if (T == LegacyAttack and std.mem.eql(u8, name, "aim_at_bloon")) return 112;
+    if (T == LegacyAttack and std.mem.eql(u8, name, "projectile_fan")) return 113;
+    if (T == flight.Motion and std.mem.eql(u8, name, "pierce_grant")) return 114;
+    if (T == @FieldType(@import("types/sky.zig").Rule, "chill") and std.mem.eql(u8, name, "slows")) return 115;
+    if (T == LegacyAttack and std.mem.eql(u8, name, "instant_position")) return 116;
+    return 96;
+}
 
 const Writer = struct {
     bytes: std.ArrayList(u8) = .empty,
@@ -234,7 +327,10 @@ const Writer = struct {
         if (b.len > limit - w.bytes.items.len) return error.ArchiveLimit;
         try w.bytes.appendSlice(heap, b);
     }
-    fn put(w: *Writer, value: anytype) anyerror!void {
+    noinline fn record(w: *Writer, src: [*]const u8, fields: []const WireField) anyerror!void {
+        for (fields) |f| try f.encode(w, src + f.offset);
+    }
+    noinline fn put(w: *Writer, value: anytype) anyerror!void {
         const T = @TypeOf(value);
         switch (@typeInfo(T)) {
             .void => {},
@@ -251,9 +347,12 @@ const Writer = struct {
                 try w.put(value != null);
                 if (value) |x| try w.put(x);
             },
-            .@"struct" => |s| inline for (s.field_names) |name| try w.put(@field(value, name)),
+            .@"struct" => |s| if (s.layout == .@"packed") {
+                inline for (s.field_names) |name| try w.put(@field(value, name));
+            } else try w.record(std.mem.asBytes(&value), comptime wireFields(T)),
             .array => for (value) |element| try w.put(element),
             .pointer => |p| {
+                if (p.size == .one) return w.put(value.*);
                 if (p.size != .slice) @compileError("Expected a slice");
                 try w.put(@as(u32, @intCast(value.len)));
                 if (p.child == u8) return w.append(value);
@@ -276,12 +375,18 @@ const Reader = struct {
         r.bytes = r.bytes[n..];
         return result;
     }
-    fn array(r: *Reader, comptime T: type, n: usize) ![]T {
+    fn reserve(r: *Reader, comptime T: type, n: usize) !void {
         if (n > r.budget / @sizeOf(T)) return error.ArchiveLimit;
         r.budget -= n * @sizeOf(T);
+    }
+    fn array(r: *Reader, comptime T: type, n: usize) ![]T {
+        try r.reserve(T, n);
         return r.allocator.alloc(T, n);
     }
-    fn read(r: *Reader, comptime T: type) anyerror!T {
+    noinline fn record(r: *Reader, dest: [*]u8, fields: []const WireField) anyerror!void {
+        for (fields) |f| try f.decode(r, dest + f.offset, if (r.version < f.since) f.default else null);
+    }
+    noinline fn read(r: *Reader, comptime T: type) anyerror!T {
         @setEvalBranchQuota(10000);
         if (T == model.Attack and r.version <= 116) {
             const old = try r.read(LegacyAttack);
@@ -308,78 +413,18 @@ const Reader = struct {
             },
             .@"enum" => return std.enums.fromInt(T, try r.read(u32)) orelse error.InvalidCode,
             .optional => |o| return if (try r.read(bool)) try r.read(o.child) else null,
-            .@"struct" => |s| inline for (s.field_names, s.field_types, s.field_attrs) |name, Field, attrs| {
-                // PCAT 96 stored only the already capped starting pierce.
-                // Other absent fields take their original default semantics.
-                if (comptime (T == LegacyAttack and (std.mem.eql(u8, name, "max_pierce") or std.mem.eql(u8, name, "use_air_rotation"))) or
-                    (T == model.Inputs and std.mem.eql(u8, name, "moab_tag")) or
-                    (T == Active and std.mem.eql(u8, name, "registration")))
-                {
-                    @field(result, name) = if (r.version < 97) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime (T == LegacyAttack and std.mem.eql(u8, name, "check_eject")) or
-                    (T == model.ExistingShot and std.mem.eql(u8, name, "last_collision_check")) or
-                    (T == model.Layer and std.mem.eql(u8, name, "override_child")) or
-                    (T == status.Spec and std.mem.eql(u8, name, "unique")))
-                {
-                    @field(result, name) = if (r.version < 98) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime (T == status.Spec and std.mem.eql(u8, name, "cascade")) or
-                    (T == @import("types/bloon.zig").Bloon and std.mem.eql(u8, name, "growth_origin")))
-                {
-                    @field(result, name) = if (r.version < 100) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime T == flight.Motion and std.mem.eql(u8, name, "emission_target")) {
-                    @field(result, name) = if (r.version < 101) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime T == flight.Arrival and std.mem.eql(u8, name, "heights")) {
-                    @field(result, name) = if (r.version < 103) &.{} else try r.read(Field);
-                } else if (comptime (T == model.ExistingShot and std.mem.eql(u8, name, "sentry")) or
-                    (T == deployments.Sentry.Design and (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "position_at_target") or std.mem.eql(u8, name, "height"))) or
-                    (T == deployments.Sentry.Unit and (std.mem.eql(u8, name, "next_bloon") or std.mem.eql(u8, name, "next_shot") or std.mem.eql(u8, name, "id") or std.mem.eql(u8, name, "damage") or std.mem.eql(u8, name, "pops"))))
-                {
-                    @field(result, name) = if (r.version < 107) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime (T == deployments.Sentry.Design and std.mem.eql(u8, name, "inherit_rotation")) or
-                    (T == deployments.Sentry.Unit and std.mem.eql(u8, name, "rotation")) or
-                    (T == flight.Motion and std.mem.eql(u8, name, "deployment_rotation")) or
-                    (T == @import("types/weapons.zig").Trap.Rules and std.mem.eql(u8, name, "full")) or
-                    (T == @import("types/economy.zig").Pickup and std.mem.eql(u8, name, "projectile")))
-                {
-                    @field(result, name) = if (r.version < 111) attrs.defaultValue(Field).? else try r.read(Field);
-                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "aim_at_bloon")) {
-                    @field(result, name) = if (r.version < 112) false else try r.read(Field);
-                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "instant_position")) {
-                    @field(result, name) = if (r.version < 116) null else try r.read(Field);
-                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "projectile_fan")) {
-                    @field(result, name) = if (r.version < 113) null else try r.read(Field);
-                } else if (comptime T == flight.Motion and std.mem.eql(u8, name, "pierce_grant")) {
-                    @field(result, name) = if (r.version < 114) false else try r.read(Field);
-                } else if (comptime T == @FieldType(@import("types/sky.zig").Rule, "chill") and std.mem.eql(u8, name, "slows")) {
-                    @field(result, name) = if (r.version < 115) null else try r.read(Field);
-                } else if (comptime T == @import("types/projectiles.zig").Beam.Line and std.mem.eql(u8, name, "tower_rotation")) {
-                    @field(result, name) = if (r.version < 110) false else try r.read(Field);
-                } else if (comptime T == flight.Motion and std.mem.eql(u8, name, "rod_ready")) {
-                    @field(result, name) = if (r.version < 109) 0 else try r.read(Field);
-                } else if (comptime T == @import("types/timing.zig").State and std.mem.eql(u8, name, "life_fraction")) {
-                    @field(result, name) = if (r.version < 109) 0 else try r.read(Field);
-                } else if (comptime T == @FieldType(@import("types/sky.zig").Rule, "rod") and std.mem.eql(u8, name, "projectile")) {
-                    @field(result, name) = if (r.version < 109) model.none else try r.read(Field);
-                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "attack_name")) {
-                    @field(result, name) = if (r.version < 108) "" else try r.read(Field);
-                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "post_bearing")) {
-                    @field(result, name) = if (r.version < 106) null else try r.read(Field);
-                } else if (comptime (T == LegacyAttack and (std.mem.eql(u8, name, "weapon_name") or std.mem.eql(u8, name, "projectile_name"))) or
-                    (T == @import("types/projectiles.zig").Orbit.Config and std.mem.eql(u8, name, "projectile")))
-                {
-                    @field(result, name) = if (r.version < 105) "" else try r.read(Field);
-                } else if (comptime T == LegacyAttack and std.mem.eql(u8, name, "orbit_display")) {
-                    @field(result, name) = if (r.version < 104) null else try r.read(Field);
-                } else if (comptime T == graph.Profile and std.mem.eql(u8, name, "secondary_camo")) {
-                    @field(result, name) = if (r.version < 102) false else try r.read(Field);
-                } else if (comptime T == model.Layer and std.mem.eql(u8, name, "collision_axis")) {
-                    @field(result, name) = if (r.version < 99) model.none else try r.read(Field);
-                } else @field(result, name) = try r.read(Field);
-            },
+            .@"struct" => |s| if (s.layout == .@"packed") {
+                inline for (s.field_names, s.field_types) |name, Field| @field(result, name) = try r.read(Field);
+            } else try r.record(std.mem.asBytes(&result), comptime wireFields(T)),
             .array => |p| for (&result) |*elem| {
                 elem.* = try r.read(p.child);
             },
             .pointer => |p| {
+                if (p.size == .one) {
+                    const ptr = &(try r.array(p.child, 1))[0];
+                    ptr.* = try r.read(p.child);
+                    return ptr;
+                }
                 if (p.size != .slice) @compileError("Expected a slice");
                 const n = try r.read(u32);
                 if (n > r.bytes.len or n > 16000000) return error.ArchiveLimit;
@@ -395,6 +440,7 @@ const Reader = struct {
             },
             else => @compileError("Unsupported archive type " ++ @typeName(T)),
         }
+        if (T == model.Attack) result.setBehaviors(result.behaviors);
         // Earlier saves applied the bloon offset in the rail sampler.
         if (T == flight.Rail and r.version < 113) result.offset.y -= 4;
         if (T == model.Layer and r.version < 98) {
@@ -490,6 +536,9 @@ test "legacy attacks lift sparse payloads and round trip through PCAT 117" {
         .reach = 10,
         .camo = false,
         .sees_camo = true,
+        .arc_emission = true,
+        .use_air_rotation = true,
+        .rules = .{ .minimum = 3 },
         .border = false,
         .mana = 0,
         .turn = -0.0,
@@ -507,7 +556,9 @@ test "legacy attacks lift sparse payloads and round trip through PCAT 117" {
     const attack = try reader.read(model.Attack);
     try std.testing.expectEqual(0, reader.bytes.len);
     try std.testing.expectEqual(old.damage, attack.damage);
-    try std.testing.expectEqual(5, attack.behaviors.len);
+    try std.testing.expectEqual(6, attack.behaviors.len);
+    try std.testing.expect(attack.flags.arc_emission and !attack.flags.aim_at_bloon and attack.flags.use_air_rotation);
+    try std.testing.expectEqual(3, attack.getPtr(.rules).?.minimum);
     try std.testing.expectEqual(false, attack.get(.border).?);
     try std.testing.expectEqual(0, attack.get(.mana).?);
     try std.testing.expect(std.math.signbit(attack.value(.turn)));
@@ -518,6 +569,29 @@ test "legacy attacks lift sparse payloads and round trip through PCAT 117" {
     try std.testing.expect(!attack.has(.spread));
     try attack.validateBehaviors();
     var duplicate = attack;
-    duplicate.behaviors = &.{ .{ .turn = 1 }, .{ .turn = 2 } };
+    duplicate.setBehaviors(&.{ .{ .turn = 1 }, .{ .turn = 2 } });
     try std.testing.expectError(error.DuplicateAttackBehavior, duplicate.validateBehaviors());
+}
+
+test "PCAT 117 preserves unordered tags and indexes all three mask words" {
+    var attack = model.Attack{ .step = 0, .lifetime = 1, .damage = 0, .pierce = 1, .radius = 0, .period = 1, .reach = 0, .camo = false, .sees_camo = false };
+    const ordered = [_]model.AttackBehavior{ .{ .mana = 0 }, .{ .border = false }, .{ .display_on_emit = true } };
+    const reversed = [_]model.AttackBehavior{ ordered[2], ordered[1], ordered[0] };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var writer = Writer{};
+    defer writer.bytes.deinit(heap);
+    for ([_][]const model.AttackBehavior{ &ordered, &reversed }) |items| {
+        attack.setBehaviors(items);
+        writer.bytes.clearRetainingCapacity();
+        try writer.put(attack);
+        var reader = Reader{ .allocator = arena.allocator(), .bytes = writer.bytes.items, .version = 117 };
+        const loaded = try reader.read(model.Attack);
+        try std.testing.expectEqual(0, reader.bytes.len);
+        try std.testing.expectEqual(0, loaded.get(.mana).?);
+        try std.testing.expectEqual(false, loaded.get(.border).?);
+        try std.testing.expect(loaded.value(.display_on_emit));
+        try std.testing.expect(!loaded.has(.carrier));
+        try std.testing.expectEqual(std.meta.activeTag(items[0]), std.meta.activeTag(loaded.behaviors[0]));
+    }
 }

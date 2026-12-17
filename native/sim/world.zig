@@ -285,7 +285,7 @@ pub const World = struct {
         const index = &self.process_list.bloons;
         if (index.get(id)) |i| return if (self.bloons.items[i].hp != 0) i else null;
         // Damage may still be resolving unpublished siblings at the tail.
-        const first = index.count();
+        const first = index.count;
         for (self.bloons.items[first..], first..) |b, i| if (b.id == id and b.hp != 0) return i;
         return null;
     }
@@ -308,6 +308,8 @@ pub const World = struct {
         if (self.shots.items.len >= model.max_entities) return error.TooManyProjectiles;
         if (self.corvus) |*manager| if (self.attack(shot.attack).get(.mana)) |amount| manager.add(amount);
         try self.process_list.register(.{ .shot = shot.id });
+        try self.process_list.syncShots(self.shots.items);
+        try self.process_list.shots.put(self.alloc, shot.id, self.shots.items.len);
         try self.shots.append(self.alloc, shot);
         self.record(.emitted, &shot, self.shots.items.len - 1, null, null, null);
         if (self.boss.actors.items.len != 0) boss_state.burn(self, &self.shots.items[self.shots.items.len - 1]);
@@ -321,8 +323,12 @@ pub const World = struct {
     }
 
     pub fn flush(self: *World) !void {
+        if (self.created.items.len == 0) return;
         if (self.shots.items.len + self.created.items.len > model.max_entities) return error.TooManyProjectiles;
         if (self.boss.actors.items.len != 0) for (self.created.items) |*shot| boss_state.burn(self, shot);
+        try self.process_list.syncShots(self.shots.items);
+        for (self.created.items, self.shots.items.len..) |*shot, i|
+            try self.process_list.shots.put(self.alloc, shot.id, i);
         try self.shots.appendSlice(self.alloc, self.created.items);
         if (self.events != null) for (self.created.items, self.shots.items.len - self.created.items.len..) |*shot, i| {
             self.record(.published, shot, i, null, null, null);

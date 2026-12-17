@@ -108,7 +108,7 @@ fn effect(b: *Builder, r: Node) !Effect {
             const id = try b.periodic(0, 0, false, &.{});
             const a = &b.attacks.items[id];
             const missile = try r.record(b.a, @import("../combat/missile.zig").Spec, .{ .payload = payload });
-            a.behaviors = try b.a.dupe(@import("../catalog/model.zig").AttackBehavior, &.{.{ .missile = missile }});
+            a.setBehaviors(try b.a.dupe(@import("../catalog/model.zig").AttackBehavior, &.{.{ .missile = missile }}));
             a.camo = false;
             a.through = true;
             if (missile.area != null) a.filter.on_screen = true else a.filter.moab = true;

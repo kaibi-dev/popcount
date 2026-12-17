@@ -89,7 +89,7 @@ pub fn growthZone(world: *World, b: *Bloon, inside: bool) !void {
         // when CopyMutatorsFrom already supplied the same mutator.
         const effects = try world.alloc.alloc(Active, b.effects.len + 1);
         @memcpy(effects[0..b.effects.len], b.effects);
-        insertMutation(effects, b.effects.len, .{
+        insertMutation(world.data.effects, effects, b.effects.len, .{
             .spec = world.grow_block,
             .weapon = model.none,
             .start = b.elapsed,
@@ -182,7 +182,13 @@ fn freezeSpeed(layer: model.Layer, spec: *const Spec, current: ?f32) ?f32 {
 }
 
 pub fn refresh(b: *Bloon, world: *const World) void {
-    const layer = world.data.layers[b.layer];
+    applyMutations(b, world.data.layers[b.layer], world.data.effects);
+}
+
+// RemoveExpiredMutators (1277070) drops the whole expired cohort before
+// ApplyMutation (12758b0) walks the remaining timers in priority order.
+// A unique mutator claims its ID only once in each such walk.
+fn applyMutations(b: *Bloon, layer: model.Layer, specs: []const Spec) void {
     b.frozen = false;
     b.strip = 0;
     b.glue = 0;
@@ -191,8 +197,18 @@ pub fn refresh(b: *Bloon, world: *const World) void {
     b.tags = 0;
     b.growth_blocked = false;
     b.speed = null;
-    for (b.effects) |e| {
-        const spec = &world.data.effects[e.spec];
+    entries: for (b.effects, 0..) |e, i| {
+        const spec = &specs[e.spec];
+        if (spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.unique) {
+            for (b.effects[0..i]) |prev| if (std.mem.eql(u8, specs[prev.spec].name, spec.name)) continue :entries;
+        }
+        // A chill added to an already frozen target can outlive the
+        // freeze, but does not lower that freeze's speed floor.
+        if (spec.kind == .ChilledModel and b.frozen) {
+            for (b.effects[0..i]) |prev| {
+                if (specs[prev.spec].kind == .FreezeModel and prev.start < e.start) continue :entries;
+            }
+        }
         const resolved = resolve(spec, layer, spec.frames) orelse continue;
         if (spec.kind == .FreezeModel) b.frozen = true;
         b.strip |= spec.strip;
@@ -228,11 +244,23 @@ pub fn attachWithBonus(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, k
     try attachFor(world, b, id, slot, duration);
 }
 
+fn priority(spec: *const Spec) u8 {
+    return if (spec.kind == .FreezeModel) 5 else 1;
+}
+
 // Mutable.SortMutators (1277880) compares priority. SortedListLite
 // inserts on the first equal midpoint, including during a copy. The
 // Slow and AddBehaviorToBloon constructors both use priority one.
-fn insertMutation(effects: []Active, len: usize, entry: Active) void {
-    const middle = len / 2;
+fn insertMutation(specs: []const Spec, effects: []Active, len: usize, entry: Active) void {
+    const rank = priority(&specs[entry.spec]);
+    var lo: usize = 0;
+    var hi = len;
+    const middle = while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const old = priority(&specs[effects[mid].spec]);
+        if (old == rank) break mid;
+        if (old < rank) hi = mid else if (mid == lo) break hi else lo = mid;
+    } else lo;
     std.mem.copyBackwards(Active, effects[middle + 1 .. len + 1], effects[middle..len]);
     effects[middle] = entry;
 }
@@ -319,7 +347,7 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
         len += 1;
     }
     if (scheduled and registration.order == 0) registration = .{ .order = try world.process_list.registerEffect(b.id) };
-    insertMutation(effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = spec.layers, .due = due, .start = start });
+    insertMutation(world.data.effects, effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = spec.layers, .due = due, .start = start });
     if (periodic) {
         for (effects[0 .. len + 1], 0..) |*e, i| {
             if (periodicDamage(world.data.effects[e.spec]) and earlierDot(effects, world.data.effects, i) != null) {
@@ -415,7 +443,7 @@ pub fn publish(world: *World, b: *Bloon, sibling: bool) !void {
         (b.effects.len == 1 and world.data.effects[b.effects[0].spec].event != .ProjectileOverTimeModel))) return;
     const effects = try world.alloc.alloc(Active, b.effects.len);
     if (sibling) {
-        for (b.effects, 0..) |e, i| insertMutation(effects, i, e);
+        for (b.effects, 0..) |e, i| insertMutation(world.data.effects, effects, i, e);
     } else @memcpy(effects, b.effects);
     // Mutable.CopyMutatorsFrom (1275fb0) applies the new list once,
     // after all insertions. Existing delegates keep their process slots.
@@ -570,4 +598,35 @@ pub fn clear(world: *World, b: *Bloon, keys: []const []const u8) !void {
     }
     b.effects = kept[0..count];
     refresh(b, world);
+}
+
+test "mutator priority and unique slots survive a freeze cohort expiring" {
+    var freeze = grow_block;
+    freeze.kind = .FreezeModel;
+    freeze.name = "Ice";
+    freeze.moabs = true;
+    freeze.speed = 0;
+    var slow = grow_block;
+    slow.kind = .SlowModel;
+    slow.name = "Slow";
+    slow.speed = 0.5;
+    slow.unique = true;
+    const specs = [_]Spec{ slow, freeze };
+    var timers: [4]Active = undefined;
+    for ([_]u32{ 0, 1, 1, 0 }, 0..) |id, i| {
+        insertMutation(&specs, &timers, i, .{ .spec = id, .start = 0, .expires = if (id == 1) 10 else 20, .weapon = @intCast(i), .layers = 1, .due = null });
+    }
+    try std.testing.expectEqual(@as(u32, 1), timers[0].spec);
+    try std.testing.expectEqual(@as(u32, 1), timers[1].spec);
+    const layer = model.Layer{ .kind = .Bfb, .hp = 1, .step = 1, .speed = 48, .radius = 1, .danger = 1, .cash = 1, .leak = 1, .properties = 0, .camo = false, .moab = true, .distribute = true, .grow_frames = 180 };
+    var b = Bloon{ .id = 1, .path = 0, .layer = 0, .hp = 1, .pos = .{}, .distance = 0, .effects = &timers };
+    applyMutations(&b, layer, &specs);
+    try std.testing.expectEqual(@as(f32, 2.5), b.speed.?);
+    b.effects = timers[2..];
+    applyMutations(&b, layer, &specs);
+    try std.testing.expect(!b.frozen);
+    try std.testing.expectEqual(@as(f32, 24), b.speed.?);
+    b.effects = timers[3..];
+    applyMutations(&b, layer, &specs);
+    try std.testing.expectEqual(@as(f32, 24), b.speed.?);
 }

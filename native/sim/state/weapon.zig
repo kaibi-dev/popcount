@@ -24,6 +24,7 @@ pub const Cycle = struct {
     winter_in_zone: u32 = 0,
     winter_until: [8]u32 = @splat(0),
     bird: ?@import("../../catalog/types/companions.zig").Falcon.State = null,
+    latch: ?struct { id: u32, pos: Vec, height: f32, offset: Vec, rotation: f32 } = null,
     drag: ?@import("../../catalog/types/companions.zig").Shark.Drag = null,
     limited_until: u32 = 0,
     next_site: u32 = 0,

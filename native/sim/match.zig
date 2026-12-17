@@ -432,9 +432,11 @@ pub const Match = struct {
         t.crits = crits;
         t.track_start = starts;
         t.patterns = patterns.items;
-        if (p.forest) |spec| if (t.forest == null) {
-            t.forest = try @import("../towers/forest.zig").plant(spec, m, t.pos, p.range);
-        };
+        if (p.forest) |spec| {
+            if (t.forest) |*plant| {
+                plant.zones_after_growth = true;
+            } else t.forest = try @import("../towers/forest.zig").plant(spec, m, t.pos, p.range);
+        }
         if (p.handler) |*cfg| try handler.State.configure(m, t, cfg);
     }
 
@@ -1067,6 +1069,15 @@ pub const Match = struct {
                 child.pops += cycle.pops;
                 child.earned += cycle.earned;
             }
+            if (t.handler) |h| {
+                const pets = m.profile(t).handler.?.pets;
+                if (slot.generation == t.generation and slot.slot < pets.len) {
+                    const pet = &h.pets[pets[slot.slot].path].?;
+                    pet.deployed = true;
+                    pet.damage += cycle.damage;
+                    pet.pops += cycle.pops;
+                }
+            }
             t.damage += cycle.damage;
             t.pops += cycle.pops;
             t.earned += cycle.earned;
@@ -1150,6 +1161,7 @@ pub const Match = struct {
             const a = w.attack(slot.attack);
             if (a.value(.shark_launcher)) {
                 cycle.drag = null;
+                cycle.latch = null;
                 cycle.limited_until = 0;
             }
             if (a.burst > 1) {
@@ -1275,7 +1287,7 @@ pub const Match = struct {
             if (limit <= w.tick and !w.rebind) return error.StalledSimulation;
             while (w.active and !w.rebind and w.tick < limit) {
                 if (m.events) |buf| w.events = buf.select(w.tick + 1);
-                try round.advance(w);
+                try round.advanceBound(w, m);
             }
             w.events = null;
             try m.harvest(w);

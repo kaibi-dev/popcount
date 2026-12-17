@@ -5,6 +5,8 @@ const economy = @import("../economy/economy.zig");
 const air = @import("../towers/air/air.zig");
 const weapon = @import("../towers/weapon.zig");
 const boss_runtime = @import("../boss/runtime.zig");
+const Match = @import("match.zig").Match;
+const Leashed = @import("binding.zig").Leashed;
 const World = @import("world.zig").World;
 const model = @import("../catalog/model.zig");
 const projectile = @import("../combat/projectile.zig");
@@ -147,13 +149,16 @@ fn reserveWave(self: *World) !Scheduled {
     return pending;
 }
 
-fn combat(self: *World) !Scheduled {
+fn combat(self: *World, bound: ?*const Match) !Scheduled {
     if (self.idols.len != 0) try @import("../towers/abilities/idol.zig").advance(self);
     if (self.wards.items.len != 0) @import("../towers/abilities/ward.zig").expire(self);
     if (self.hexes.items.len != 0) try @import("../towers/heroes/hex.zig").advance(self);
     if (self.rods.items.len != 0 or self.gust_until > self.clock or self.charged_until > self.clock) try @import("../towers/sky.zig").advance(self);
     if (self.dragging) try @import("../towers/shark.zig").advance(self);
-    for (self.data.forests, self.forests) |*s, *forest| try @import("../towers/forest.zig").update(forest, self, s);
+    for (self.data.forests, self.forests) |*s, *forest| {
+        const plant = if (bound) |match| match.tower(self.data.weapons[s.slot].owner).?.forest else null;
+        try @import("../towers/forest.zig").process(forest, self, s, if (plant) |p| p.zones_after_growth else false);
+    }
     var index: usize = 0;
     while (index < self.bloons.items.len) : (index += 1) {
         if (self.bloons.items[index].tombstone_frames != 0) {
@@ -236,7 +241,15 @@ fn combat(self: *World) !Scheduled {
             if (w.controller) try @import("../towers/scrapper.zig").advance(state, self, &self.data.scrappers[w.scrapper]);
             if (state.paused) continue;
         }
+        const winding = cycle.pending != null;
         try weapon.advance(cycle, self, @intCast(i), null);
+        if (!winding and cycle.pending != null) if (bound) |match| {
+            // The dinosaur consumes a synced draw when Weapon.Process
+            // (f41f80) starts its attack animation, before SpawnDart.
+            if (Leashed.get(match, w)) |child| {
+                if (child.path == 1) _ = self.rng.next();
+            }
+        };
         if (w.sky != null and w.sky.?.winter != null) @import("../towers/sky.zig").updateWinter(self, @intCast(i));
         if (w.controller and w.momentum != model.none) {
             // DamageBasedAttackSpeed.UpdateRate (1045880) replaces
@@ -365,6 +378,12 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                 const shot = &self.shots.items[i];
                 if (!shot.travel_due) continue;
                 // An older damage callback can replace the endpoint.
+                // CreateGreatWhiteEffect.Process (fc7870) expires the bite on
+                // its first registered turn, independent of its Age model.
+                if (self.attack(shot.attack).has(.shark)) {
+                    shot.ttl = 0;
+                    continue;
+                }
                 try projectile.travel(shot, self);
                 self.record(.travel, shot, i, null, null, null);
                 if (between_rounds or shot.pierce <= 0 or shot.ttl == 0) continue;
@@ -415,6 +434,7 @@ fn move(self: *World, pending: Scheduled) !void {
     }
 
     try process(self, false);
+    if (self.dragging) @import("../towers/shark.zig").follow(self);
     self.targets.segments = &.{};
     self.targets.count = null;
     // LayersExhaused can emit a projectile even when the last
@@ -486,6 +506,10 @@ pub fn onSpawn(self: *World, index: usize) !void {
 }
 
 pub fn advance(self: *World) !void {
+    try advanceBound(self, null);
+}
+
+pub fn advanceBound(self: *World, m: ?*const Match) !void {
     if (!self.active) return error.InactiveRound;
     if (self.tick == 0x7fffffff or self.frame == model.max_frames) return error.ClockLimit;
     self.tick += 1;
@@ -510,7 +534,7 @@ pub fn advance(self: *World) !void {
     for (self.blades) |*entry| try @import("../towers/abilities/blades.zig").advance(entry, self);
     if (self.supplies.items.len != 0) try @import("../economy/resupply.zig").advance(self);
     for (self.squadrons) |*s| s.advance(self);
-    const pending = try combat(self);
+    const pending = try combat(self, m);
     try move(self, pending);
     try self.process_list.unlock();
     self.fire_count += self.fires.items.len;

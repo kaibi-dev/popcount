@@ -4,6 +4,7 @@
 const std = @import("std");
 const Io = std.Io;
 const observe = @import("observe.zig");
+const Leashed = @import("../sim/binding.zig").Leashed;
 const sentry = @import("../towers/sentry.zig");
 const Match = @import("../sim/match.zig").Match;
 const Allocator = std.mem.Allocator;
@@ -282,7 +283,12 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         observed[count] = .{ .id = if (track) q.id orelse return error.MissingEntityId else 0, .name = if (models) q.name else "", .tower = owner, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
         count += 1;
     }
-    const simulated = try a.alloc(Shot, view.shot_count);
+    var shot_count = view.shot_count;
+    if (world.dragging) for (world.cycles[0..world.data.firing]) |*cycle| {
+        shot_count += @intFromBool(cycle.latch != null);
+    };
+    report.shotStates += shot_count;
+    const simulated = try a.alloc(Shot, shot_count);
     const active = world.shots.items.len;
     for (simulated[0..active], view.shots[0..active], world.shots.items) |*p, q, actor| {
         var name: Text = "";
@@ -294,7 +300,14 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
                 payload.projectile_name;
             if (name.len == 0) return error.MissingProjectileName;
         }
-        p.* = .{ .id = q.id, .name = name, .tower = if (actor.sentry == @import("../catalog/model.zig").none) q.owner else sentry.key(actor.sentry), .pierce = q.pierce, .x = q.pos.x, .y = q.pos.y, .z = if (shot_z) actor.height else 0 };
+        const pet = if (s.child_evidence == true) Leashed.get(m, &world.data.weapons[actor.weapon]) else null;
+        const owner = if (actor.sentry != @import("../catalog/model.zig").none)
+            sentry.key(actor.sentry)
+        else if (pet) |child|
+            child.key
+        else
+            q.owner;
+        p.* = .{ .id = q.id, .name = name, .tower = owner, .pierce = q.pierce, .x = q.pos.x, .y = q.pos.y, .z = if (shot_z) actor.height else 0 };
     }
     var next = active;
     for (world.economy.pickups.items) |pickup| {
@@ -304,6 +317,13 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         simulated[next] = .{ .id = q.id, .name = if (models) full.model.name else "", .tower = q.owner, .pierce = q.pierce, .x = q.pos.x, .y = q.pos.y, .z = if (shot_z) pickup.start_z else 0 };
         next += 1;
     }
+    if (world.dragging) for (world.cycles[0..world.data.firing], world.data.weapons[0..world.data.firing]) |*cycle, *weapon| {
+        const latch = cycle.latch orelse continue;
+        const pet = if (s.child_evidence == true) Leashed.get(m, weapon) else null;
+        const owner = if (pet) |child| child.key else weapon.owner;
+        simulated[next] = .{ .id = latch.id, .name = if (models) "ProjectileModel_BloonFollowProjectile" else "", .tower = owner, .pierce = 1, .x = latch.pos.x, .y = latch.pos.y, .z = if (shot_z) latch.height else 0 };
+        next += 1;
+    };
     if (models) report.projectileNames += count;
     try compareRows(Shot, "shot", simulated, observed[0..count], if (track) &s.shots else null, &report.shotContinuations);
     if (shot_z) report.shotHeights += count;
@@ -328,6 +348,32 @@ pub const Audit = struct {
     }
 };
 
+fn bindPet(a: Allocator, ids: *Ids, retired: *const Ids, observed: []const Child, child: Leashed) !void {
+    var found: ?Child = null;
+    for (observed) |row| {
+        if (!std.mem.eql(u8, row.model, child.name) or ids.get(row.parent) != child.weapon.owner) continue;
+        if (row.x != child.pet.pos.x or row.y != child.pet.pos.y) {
+            std.log.err("{s} position: simulated ({d}, {d}), observed ({d}, {d})", .{ child.name, child.pet.pos.x, child.pet.pos.y, row.x, row.y });
+            return error.PetPositionMismatch;
+        }
+        if (found != null) return error.AmbiguousPet;
+        found = row;
+    }
+    const row = found orelse return error.MissingPet;
+    if (retired.contains(row.id)) return error.ReusedPetId;
+    if (ids.get(row.id)) |key| {
+        if (key != child.key) return error.PetIdentityMismatch;
+    } else {
+        var keys = ids.valueIterator();
+        while (keys.next()) |key| if (key.* == child.key) return error.PetIdentityMismatch;
+        try ids.put(a, row.id, child.key);
+    }
+    if (child.pet.damage != row.damageDealt or child.pet.pops != row.pops) {
+        std.log.err("{s} damage/pops: simulated {d}/{d}, observed {d}/{d}", .{ child.name, child.pet.damage, child.pet.pops, row.damageDealt, row.pops });
+        return error.PetStatsMismatch;
+    }
+}
+
 pub const Stream = struct {
     audit: ?*Audit = null,
     reader: *Io.Reader,
@@ -336,7 +382,7 @@ pub const Stream = struct {
     retired: Ids = .empty,
     sentry_shots: SentryShots = .{},
     child_evidence: ?bool = null,
-    had_sentries: bool = false,
+    had_children: bool = false,
     level: @import("reference.zig").Level = .standard,
     continuity: bool = false,
     expected_hash: ?Text = null,
@@ -429,7 +475,14 @@ pub const Stream = struct {
                 if (s.level != .standard) {
                     const name = w.attack(fire.attack).weapon_name;
                     if (name.len == 0) return error.MissingWeaponName;
-                    if (s.level == .internal) f.owner = fire.owner;
+                    if (s.level == .internal) {
+                        f.owner = fire.owner;
+                        if (s.child_evidence == true) for (w.data.weapons[0..w.data.firing]) |*weapon| {
+                            if (weapon.owner != fire.owner or weapon.attack != fire.attack) continue;
+                            if (Leashed.get(m, weapon)) |child| f.owner = child.key;
+                            break;
+                        };
+                    }
                     if (!std.mem.eql(u8, name, s.names.items[i]) or !std.meta.eql(f.*, s.pending.items[i])) {
                         std.log.err("fire {d}: simulated {s} {any}, observed {s} {any}", .{ i, name, f.*, s.names.items[i], s.pending.items[i] });
                         return error.OrderedFireMismatch;
@@ -462,10 +515,23 @@ pub const Stream = struct {
         const observed = e.children orelse return;
         const world = if (m.world) |*w| w else return error.MissingWorld;
         const units = world.sentries.items;
-        if (units.len == 0 and observed.len == 0 and !s.had_sentries) return;
+        var pets: usize = 0;
+        for (world.data.weapons[0..world.data.firing]) |*weapon| {
+            const child = Leashed.get(m, weapon) orelse continue;
+            try bindPet(a, ids, &s.retired, observed, child);
+            pets += 1;
+        }
+        if (units.len == 0 and observed.len == 0 and !s.had_children) return;
         const matched = try s.scratch.allocator().alloc(bool, units.len);
         @memset(matched, false);
         for (observed) |child| {
+            for (Leashed.names) |name| {
+                if (std.mem.eql(u8, name, child.model)) {
+                    if (pets == 0) return error.PetCountMismatch;
+                    pets -= 1;
+                    break;
+                }
+            }
             if (!std.mem.startsWith(u8, child.model, "Sentry")) continue;
             const parent = ids.get(child.parent) orelse return error.UnknownSentryParent;
             const bound = ids.get(child.id);
@@ -506,6 +572,7 @@ pub const Stream = struct {
         while (it.next()) |entry| {
             const key = entry.value_ptr.*;
             if (key < sentry.key(0)) continue;
+            if (key >= Leashed.base and Leashed.find(m, key) != null) continue;
             for (units) |unit| {
                 if (sentry.key(unit.id) == key) break;
             } else {
@@ -514,12 +581,16 @@ pub const Stream = struct {
                 _ = ids.remove(raw);
             }
         }
-        s.had_sentries = units.len > 0;
+        s.had_children = units.len > 0 or observed.len > 0;
     }
 
     fn fireOwner(m: *const Match, ids: *const Ids, e: Event) !i64 {
         const owner = ids.get(e.tower orelse return error.MissingFireOwner) orelse return error.UnknownFireOwner;
-        if (owner >= sentry.key(0)) {
+        if (owner >= Leashed.base) {
+            const parent = ids.get(e.parent orelse return error.MissingPetParent) orelse return error.UnknownPetParent;
+            const child = Leashed.find(m, owner) orelse return error.UnknownFireOwner;
+            if (child.weapon.owner != parent) return error.PetParentMismatch;
+        } else if (owner >= sentry.key(0)) {
             const parent = ids.get(e.parent orelse return error.MissingSentryParent) orelse return error.UnknownSentryParent;
             const w = if (m.world) |*w| w else return error.MissingWorld;
             for (w.sentries.items) |unit| {
@@ -596,7 +667,6 @@ pub const Stream = struct {
                     };
                     result.sampledFrames += 1;
                     result.bloonStates += view.bloon_count;
-                    result.shotStates += view.shot_count;
                 },
                 else => return error.UnexpectedEvent,
             }
@@ -650,4 +720,30 @@ test "identical actors can split in either order while keeping continuous histor
     right[1].id = right[0].id;
     h.clear();
     try std.testing.expectError(error.DuplicateEntityId, compareRows(Row, "test", &left, &right, &h, &continued));
+}
+
+test "pet binding distinguishes handlers and preserves child identity" {
+    const a = std.testing.allocator;
+    var ids: Ids = .empty;
+    defer ids.deinit(a);
+    var retired: Ids = .empty;
+    defer retired.deinit(a);
+    try ids.put(a, 10, 1);
+    try ids.put(a, 11, 2);
+    const pet = @import("../towers/handler.zig").Pet{ .pos = .{ .x = 8, .y = 4 }, .height = 0, .damage = 12 };
+    const weapon = @import("../catalog/model.zig").Weapon{ .owner = 1, .attack = 0, .pos = pet.pos, .mode = .First, .income = 1, .ready = 0 };
+    const child = Leashed{ .key = Leashed.base + 3, .path = 0, .name = "Piranha", .weapon = &weapon, .pet = &pet };
+    const row = Child{ .id = 100, .parent = 10, .model = "Piranha", .x = 8, .y = 4, .damageDealt = 12, .pops = 0 };
+    var other = row;
+    other.parent = 11;
+    other.id = 101;
+    try std.testing.expectError(error.MissingPet, bindPet(a, &ids, &retired, &.{other}, child));
+    try bindPet(a, &ids, &retired, &.{ other, row }, child);
+    try bindPet(a, &ids, &retired, &.{row}, child);
+    try std.testing.expectEqual(child.key, ids.get(row.id).?);
+    other.parent = 10;
+    try std.testing.expectError(error.AmbiguousPet, bindPet(a, &ids, &retired, &.{ row, other }, child));
+    try std.testing.expectError(error.PetIdentityMismatch, bindPet(a, &ids, &retired, &.{other}, child));
+    try retired.put(a, other.id, child.key);
+    try std.testing.expectError(error.ReusedPetId, bindPet(a, &ids, &retired, &.{other}, child));
 }

@@ -18,6 +18,9 @@ pub const Pet = struct {
     pos: Vec,
     height: f32,
     parent: ?i64 = null,
+    deployed: bool = false,
+    damage: u64 = 0,
+    pops: u64 = 0,
     power: u32 = 0,
     required: u32 = 0,
     selected: ?falcon.Drop = null,
@@ -59,8 +62,10 @@ pub const State = struct {
             h.sites[i] = try deploy.Pattern.create(m, t.pos, @intCast(i), layout);
         }
         for (c.pets) |p| {
-            if (h.pets[p.path] != null) continue;
-            var pet = Pet{ .pos = t.pos, .height = t.terrain.height };
+            // ProcessLeashedTower (1026760) queries the spawner on first
+            // process. Upgrades before that can replace its shuffled sites.
+            var pet = h.pets[p.path] orelse Pet{ .pos = t.pos, .height = t.terrain.height };
+            if (pet.deployed) continue;
             if (p.path < 2) if (h.sites[p.path]) |locations| {
                 const options = try locations.targets(m, m.output.allocator());
                 if (options.len > 0) {
@@ -193,6 +198,7 @@ pub fn move(m: *const Match, t: *const Tower, path: u32, pos: Vec) !Pet {
         pet.pos = pos;
         pet.height = tile.height;
     }
+    pet.deployed = true;
     return pet;
 }
 

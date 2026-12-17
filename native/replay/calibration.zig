@@ -1,6 +1,7 @@
 //! Replay BloonsAgent decisions with IDs scoped to the recording.
 //! Raw observer events are independent evidence. They never seed the world.
 const std = @import("std");
+const Leashed = @import("../sim/binding.zig").Leashed;
 const sentry = @import("../towers/sentry.zig");
 const Phoenix = @import("../towers/subtower.zig").Phoenix;
 const sim = @import("../sim/match.zig");
@@ -107,6 +108,21 @@ fn checkPhoenix(a: Allocator, m: *const sim.Match, key: i64, row: Node) !void {
     return error.MissingPhoenix;
 }
 
+fn checkChild(a: Allocator, m: *const sim.Match, row: Node, name: Text, unit: anytype, id: u32, mode: @import("../catalog/model.zig").Target) !void {
+    const attack = m.world.?.attack(id);
+    if (!row.get("model").is(name) or !row.get("tower").is(name)) return error.TowerModelMismatch;
+    try check("owner", m.data().player, try row.read(i64, "owner"));
+    try check("tiers", [3]u32{ 0, 0, 0 }, try row.get("tiers").decode(a, [3]u32));
+    try check("damageDealt", unit.damage, try row.read(u64, "damageDealt"));
+    try check("pops", unit.pops, try row.read(u64, "pops"));
+    try check("x", unit.pos.x, try row.read(f32, "x"));
+    try check("y", unit.pos.y, try row.read(f32, "y"));
+    try check("range", attack.reach, try row.read(f32, "range"));
+    try check("camo", attack.camo, try row.flag("camo"));
+    try check("target", mode, try row.read(@import("../catalog/model.zig").Target, "target"));
+    for ([_]Text{ "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
+}
+
 fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: Node, private: bool) !i64 {
     try check("phase", m.phase, try state.read(sim.Phase, "phase"));
     // NativeGame.State reports the one-based spawner cursor. Victory has
@@ -117,12 +133,12 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
     try check("shield", m.shield, try state.read(f64, "shield"));
     try check("cash", m.cash, try state.read(f64, "availableCash"));
     const towers = try (try state.need("towers")).list();
-    var bound_sentries: usize = 0;
+    var bound_children: usize = 0;
     var values = ids.valueIterator();
     while (values.next()) |key| {
-        if (key.* >= sentry.key(0)) bound_sentries += 1;
+        if (key.* >= sentry.key(0)) bound_children += 1;
     }
-    check("tower count", m.towers.items.len + Phoenix.count(m) + bound_sentries, towers.len) catch |err| {
+    check("tower count", m.towers.items.len + Phoenix.count(m) + bound_children, towers.len) catch |err| {
         // Sentries are world units. Listing them here distinguishes a missing
         // binding from a missing deployment without inventing owner IDs.
         if (m.world) |*world| {
@@ -148,23 +164,17 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
             try checkPhoenix(a, m, key, row);
             continue;
         }
+        if (key >= Leashed.base) {
+            const child = Leashed.find(m, key) orelse return error.MissingPet;
+            try checkChild(a, m, row, child.name, child.pet, child.weapon.attack, child.weapon.mode);
+            continue;
+        }
         if (key >= sentry.key(0)) {
             const w = if (m.world) |*w| w else return error.MissingWorld;
-            for (w.sentries.items) |unit| {
+            for (w.sentries.items) |*unit| {
                 if (sentry.key(unit.id) != key) continue;
                 const design = w.attack(unit.spawner).value(.sentries)[unit.choice];
-                const attack = w.attack(design.attack);
-                if (!row.get("model").is(design.name) or !row.get("tower").is(design.name)) return error.TowerModelMismatch;
-                try check("owner", m.data().player, try row.read(i64, "owner"));
-                try check("tiers", [3]u32{ 0, 0, 0 }, try row.get("tiers").decode(a, [3]u32));
-                try check("damageDealt", unit.damage, try row.read(u64, "damageDealt"));
-                try check("pops", unit.pops, try row.read(u64, "pops"));
-                try check("x", unit.pos.x, try row.read(f32, "x"));
-                try check("y", unit.pos.y, try row.read(f32, "y"));
-                try check("range", attack.reach, try row.read(f32, "range"));
-                try check("camo", attack.camo, try row.flag("camo"));
-                try check("target", unit.mode, try row.read(@import("../catalog/model.zig").Target, "target"));
-                for ([_]Text{ "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
+                try checkChild(a, m, row, design.name, unit, design.attack, unit.mode);
                 break;
             } else return error.MissingTower;
             continue;

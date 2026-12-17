@@ -198,11 +198,18 @@ pub fn strike(w: *World, shot: *Shot, b: *Bloon, rules: []const Rule, points: u3
             shot.motion.sky_hit = true;
         },
         .chill => |q| {
+            // Chilled.Collide (fbfa00) gates hitBloon and stack progress
+            // on WillDamageBloon. A frozen contact leaves the first slow
+            // available for the next eligible target.
+            if (b.frozen) continue;
             const s = try conditions(b, w);
             const prior = s.chill.advance(w.clock, q.duration);
-            if (!shot.motion.sky_hit) try slow(w, shot.weapon, b, r, false);
-            shot.motion.sky_hit = true;
-            if (prior >= 2) for (w.bloons.items) |*other| {
+            if (!shot.motion.sky_hit) {
+                try slow(w, shot.weapon, b, r, false);
+                shot.motion.sky_hit = true;
+            }
+            // SlowNearby has no registered zone on the creation tick.
+            if (prior >= 2 and shot.elapsed != 0) for (w.bloons.items) |*other| {
                 if (other.hp != 0 and b.id != other.id and other.pos.sub(shot.pos).len2() <= q.radius * q.radius) try slow(w, shot.weapon, other, r, true);
             };
             if (prior >= 3 and !shot.motion.shards) {

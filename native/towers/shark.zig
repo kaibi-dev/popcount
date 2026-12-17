@@ -14,13 +14,16 @@ pub const Drag = @import("../catalog/types/companions.zig").Shark.Drag;
 fn update(self: *Drag, world: *World, slot: u32) !bool {
     const rules = world.attack(self.bite).get(.shark).?;
     var pos: Vec = undefined;
+    var height: f32 = 0;
     if (self.victim != 0) {
         const index = world.indexOf(self.victim);
-        if (world.tick >= self.ends or index == null or !self.matches(world.bloons.items[index.?])) {
-            world.cycles[slot].limited_until = world.tick + rules.detach;
+        if (world.tick > self.ends or index == null or !self.matches(world.bloons.items[index.?])) {
+            world.cycles[slot].limited_until = world.tick + rules.detach + 1;
             return false;
         }
-        pos = world.bloons.items[index.?].pos;
+        const latch = world.cycles[slot].latch orelse return false;
+        pos = latch.pos;
+        height = latch.height;
     } else {
         if (world.tick >= self.ends) return false;
         const age: f32 = @floatFromInt(world.tick - self.started);
@@ -28,11 +31,34 @@ fn update(self: *Drag, world: *World, slot: u32) !bool {
         pos = self.origin.add(self.destination.sub(self.origin).scaled(age / span));
     }
     if (world.tick >= self.next) {
-        const request = Emission{ .weapon = slot, .attack = rules.thrash, .pos = pos };
+        const request = Emission{ .weapon = slot, .attack = rules.thrash, .pos = pos, .height = height };
         try request.release(world);
         self.next = world.tick + if (self.victim == 0) rules.interval else rules.rate;
     }
     return true;
+}
+
+// LatchToBloon.Process (fed050) follows the host after its movement.
+// Interval emissions sample the previous transform before this callback.
+pub fn follow(world: *World) void {
+    for (world.cycles[0..world.data.firing]) |*c| {
+        const drag = c.drag orelse continue;
+        if (drag.victim == 0 or drag.started == world.tick) continue;
+        const latch = if (c.latch) |*l| l else continue;
+        // The last thrash and movement still see the latch. The launcher
+        // can fire on the tick following cooldown removal (f9e770).
+        if (world.tick == drag.ends) {
+            c.limited_until = world.tick + world.attack(drag.bite).get(.shark).?.detach + 1;
+            c.drag = null;
+            c.latch = null;
+            continue;
+        }
+        const index = world.indexOf(drag.victim) orelse continue;
+        const b = &world.bloons.items[index];
+        const layer = world.data.layers[b.layer];
+        latch.pos = b.pos.add(latch.offset.rotated(b.rotation - latch.rotation));
+        latch.height = @import("../bloons/geometry.zig").height(b, world) + (if (layer.moab) layer.radius else 0);
+    }
 }
 
 pub fn advance(world: *World) !void {
@@ -41,6 +67,7 @@ pub fn advance(world: *World) !void {
         if (c.drag) |*d| {
             if (world.data.weapons[i].muted_until == model.none or !try update(d, world, @intCast(i))) {
                 c.drag = null;
+                c.latch = null;
             } else world.dragging = true;
         }
     }
@@ -54,6 +81,9 @@ pub fn blocksRound(world: *const World) bool {
 }
 
 pub fn speed(world: *const World, b: *const Bloon) f32 {
+    const layer = world.data.layers[b.layer];
+    // BadImmunity rejects the GreatWhiteSlow mutator (153f550).
+    if (layer.slow_immune or layer.bad) return 1;
     for (world.cycles[0..world.data.firing]) |*c| {
         if (c.drag) |d| if (d.matches(b.*)) return world.attack(d.bite).get(.shark).?.speed;
     }
@@ -85,8 +115,14 @@ pub fn collide(world: *World, shot: *Shot, target: usize, rules: Rules) bool {
             const recovery = t + @as(f32, @floatFromInt(rules.post)) * seconds;
             c.limited_until = world.tick + @as(u32, @intFromFloat(recovery / seconds));
         } else {
-            // The attached projectile has an identity even though its state
-            // lives in the weapon cycle rather than the collision grid.
+            // LatchToBloon.SetTarget (fed4c0) selects the closest additional
+            // collision center, then saves the difference from the host.
+            var closest = b.pos;
+            for (layer.circles) |circle| {
+                const point = b.pos.add(b.offset(world.collisionAxis(b.layer).*, circle));
+                if (point.sub(shot.pos).len2() < closest.sub(shot.pos).len2()) closest = point;
+            }
+            c.latch = .{ .id = world.next_shot, .pos = shot.pos, .height = shot.height, .offset = closest.sub(b.pos), .rotation = b.rotation };
             world.next_shot += 1;
         }
         c.drag = .{

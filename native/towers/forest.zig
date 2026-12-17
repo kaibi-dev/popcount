@@ -13,10 +13,15 @@ pub const Setup = specs.Setup;
 pub const State = specs.State;
 
 pub fn update(self: *State, world: *World, setup: *const Setup) !void {
+    try process(self, world, setup, false);
+}
+
+pub fn process(self: *State, world: *World, setup: *const Setup, zones_after_growth: bool) !void {
     if (world.tick < world.data.weapons[setup.slot].not_before) return;
-    // Zoned samples the previous generated radius. SpiritOfTheForest
-    // grows the next annulus in its own Process pass (10c6910).
-    const active_radius = self.generated;
+    // Initialise (10c5a30) registers Zoned before growth. UpdatedModel
+    // (10c7240 -> 1046770 -> 10463c0) destroys and re-registers each
+    // zone, so it samples the new annulus on that same process pass.
+    const previous_radius = self.generated;
     if (self.explosion != null) {
         self.paused += 1;
         try explode(self, world, setup);
@@ -45,7 +50,7 @@ pub fn update(self: *State, world: *World, setup: *const Setup) !void {
             // the host before checking the next zone.
             const b = &world.bloons.items[index];
             if (b.hp == 0) break;
-            const r = @min(active_radius, area.radius);
+            const r = @min(if (zones_after_growth) self.generated else previous_radius, area.radius);
             const name = world.data.effects[area.effect].name;
             // Zoned.IsInZone (29aaf70) checks the transform and
             // DamageOverTimeZone.FilterBloon (10462c0). Neither
@@ -84,6 +89,7 @@ pub fn explode(self: *State, world: *World, setup: *const Setup) !void {
 }
 
 pub const Plant = struct {
+    zones_after_growth: bool = false,
     rings: []const []const Vec,
     state: State,
 

@@ -90,6 +90,46 @@ fn farmSchedule(m: *const Match, a: Allocator, old: ?*const World, spec: *money.
     spec.collectors = collectors.items;
 }
 
+// BeastHandlerLeash.Process (1026d20) maintains a child per path. The
+// profile can reorder the weapons on upgrade, but the path stays the same.
+// Keep combat credit on the handler and expose the child for observation.
+pub const Leashed = struct {
+    pub const base = 0x300000000;
+    pub const names = [_][]const u8{ "Piranha", "Microraptor", "Gyrfalcon" };
+
+    key: i64,
+    path: u32,
+    name: []const u8,
+    pet: *const @import("../towers/handler.zig").Pet,
+    weapon: *const model.Weapon,
+
+    pub fn get(m: *const Match, weapon: *const model.Weapon) ?Leashed {
+        const t = m.tower(weapon.owner) orelse return null;
+        const h = t.handler orelse return null;
+        const pets = m.profile(t).handler.?.pets;
+        if (weapon.slot >= pets.len or weapon.generation != t.generation) return null;
+        const path = pets[weapon.slot].path;
+        const pet = if (h.pets[path]) |*p| p else return null;
+        if (pet.parent != null) return null;
+        return .{
+            .key = base + t.id * 3 + path,
+            .path = path,
+            .name = names[path],
+            .pet = pet,
+            .weapon = weapon,
+        };
+    }
+
+    pub fn find(m: *const Match, key: i64) ?Leashed {
+        const w = if (m.world) |*world| world else return null;
+        for (w.data.weapons[0..w.data.firing]) |*weapon| {
+            const child = get(m, weapon) orelse continue;
+            if (child.key == key) return child;
+        }
+        return null;
+    }
+};
+
 const Slots = struct {
     alloc: Allocator,
     m: *Match,

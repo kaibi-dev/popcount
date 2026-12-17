@@ -44,13 +44,18 @@ SUITES = {
         "total": 72,
     },
     "strict": {
-        "manifest": "runs/behavior-27219645-umrol/phase2/verify105/ownership/score79/strict.json",
-        "min_pass": 47,
+        "manifest": "runs/behavior-27219645-umrol/phase2/verify105/ownership/strict117.json",
+        "min_pass": 54,
         "total": 54,
     },
 }
 
 LONG_SUITES = {
+    "strict_legacy116": {
+        "manifest": "runs/behavior-27219645-umrol/phase2/verify105/ownership/score79/strict.json",
+        "min_pass": 47,
+        "total": 54,
+    },
     "age104": {
         "manifest": "runs/behavior-27219645-umrol/phase2/age104/suite.json",
         "min_pass": 30,

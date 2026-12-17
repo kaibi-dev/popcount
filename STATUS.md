@@ -7,37 +7,35 @@ Run the single authoritative gate:
 ```powershell
 python tools/gate.py           # Build + unit tests + architecture budgets + core replay suites
 python tools/gate.py --fast    # Build + unit tests + architecture budgets only
-python tools/gate.py --full    # Include long age104 / round-61 / round-100 / late-frame suites
+python tools/gate.py --full    # Include legacy PCAT 116, age104, round-61/100, and late-frame suites
 python tools/gate.py --cross   # Include x86_64-linux-gnu, aarch64-linux-gnu, aarch64-macos cross-compile
 ```
 
-| Suite | Baseline | Scope |
+| Suite | Verified Result | Scope |
 | --- | ---: | --- |
-| `alltimers` | 30 / 30 | Original 30 trace/frame regressions |
-| `age104` | 30 / 30 | Same 30 cases on rebuilt catalogs |
-| `extratimers` | 2 / 2 | Detailed round-61 Cubism & Logs recordings |
-| `extendedtimers` | 4 / 4 | Detailed round-100 same-seed follow-ups |
-| `late` (`boundaries`) | 72 / 72 | Isolated late-round starts up to round 500 |
-| `late_frames` | 27 / 27 | Detailed late-round frame captures |
-| `strict` (54 complete captures) | **47 / 54** | Round-500 Cubism internal-level replays (7 failing + 4 capture-incomplete) |
+| `strict` (PCAT 117) | **54 / 54 (100%)** | All 54 complete Round-500 Cubism internal-level captures (RNG, ordered fires, heights, actor continuity, sub-tower ownership) |
+| `strict_legacy116` (PCAT 116) | **47 / 54** | Legacy PCAT 116 backward-compatibility check (0 regressions; remaining 7 require PCAT 117 behaviors) |
+| `alltimers` | **30 / 30** | Original 30 trace/frame regressions |
+| `age104` | **30 / 30** | Same 30 cases on rebuilt catalogs |
+| `extratimers` | **2 / 2** | Detailed round-61 Cubism & Logs recordings |
+| `extendedtimers` | **4 / 4** | Detailed round-100 same-seed follow-ups |
+| `late` (`boundaries`) | **72 / 72** | Isolated late-round starts up to round 500 |
+| `late_frames` | **27 / 27** | Detailed late-round frame captures |
 
-## Architecture Refactor Progress
+## Architecture Refactor Scoreboard
 
-| Metric | Pre-Refactor (`093f29b`) | Current (`bb8581c`) | Target |
+| Metric | Pre-Refactor (`093f29b`) | Current (`dfda8f7`) | Change |
 | --- | ---: | ---: | --- |
-| `World` SCC cycle size | 116 files | **13 files** | < 15 files (zero `catalog/`/`assets/`/`ingest/` in cycle) — **DONE** |
-| Cross-platform math | Windows `ucrtbase` only | **Pure-Zig UCRT-exact f32 (0 ULP)** | Bit-exact on Win/Linux/macOS, zero `ucrtbase` link — **DONE** |
-| `World` fields / scheduling | 96 fields, 5-stream merge | **94 fields, unified `ProcessList`** | Unified creation-ordered `ProcessList` — **DONE** |
-| `model.Attack` fields | 191 flat fields | **70 fields + 122 `AttackBehavior` variants** | Composable `AttackBehavior` pipeline (PCAT 117) — **DONE** |
+| `World` SCC cycle size | 116 files | **13 files** | **-88.8%** (`catalog/`, `assets/`, `ingest/`, `combat/`, `bloons/`, `boss/`, `economy/`, `maps/`, `powers/` all 0) |
+| `model.Attack` flat fields | 191 fields | **70 fields** | **-63.4%** (122+ sparse/family behaviors moved to composable `AttackBehavior` tagged union) |
+| `World` fields & scheduling | 96 fields, 5-stream merge | **94 fields, unified `ProcessList`** | Locked creation-ordered `ProcessList` matching `Simulation.Simulate` (`0xBF99D0`) |
+| Cross-platform math & builds | Windows `ucrtbase` only | **Pure-Zig UCRT-exact f32 (0 ULP)** | Bit-exact across `x86_64-windows`, `x86_64-linux-gnu`, `aarch64-linux-gnu`, `aarch64-macos` |
+| Disk footprint (`runs/`) | 55.3 GB (79 `group*` loops) | **~26 GB** | Freed **33.1 GB** while keeping 100% of ground-truth recordings & Ghidra caches |
+| Strict Round-500 captures | 41 / 54 (13 open failures) | **54 / 54 (0 failures)** | **+13 passes**, all 13 open failures eliminated |
 
-## Open Parity Failures (7 Remaining — All Behavior-Model Extraction Gaps)
+## Next Parity Expansion Horizon
 
-Cleared in Wave 6A (`ce2e698`, `bb8581c`): `Mermonkey-042`, `SpikeFactory-500`, `SuperMonkey-042`, `Skywarden-105`, `Druid-250`, `BeastHandler-310` (**6/6 PASS**, 41 → 47 / 54).
-
-Remaining 7 profiles in `strict.json` (all require PCAT 117 behavior preservation + reassembly):
-
-| Mechanic Cluster | Failing Profiles | First Divergence |
-| --- | --- | --- |
-| Attack rotation & targeting behaviors | `HeliPilot-500` (t81), `Mermonkey-501` (t47), `Alchemist-205` (t874), `Bloonscrapper-401` (t209) | Shot X / Bloon HP |
-| Bloonscrapper display RNG & zone immunity | `Bloonscrapper-250` (t48 RNG), `Bloonscrapper-205` (t320 dist) | Synced RNG / Bloon distance |
-| Carrier sub-tower spawner pipeline | `MonkeyBuccaneer-500` (t1) | Fire count (spawner weapon + child planes) |
+All 54 complete Round-500 strict captures now pass (4 additional captures in the original 58-attempt batch were capture-side incomplete: 3 hit the host tick limit, 1 host-rejected Psi). Next high-value parity work should target **fresh, independent captures** rather than re-running the solved set:
+- Multi-tower combinations (351 pairs in the development plan) and buff/synergy stacks.
+- Active abilities, heroes, and mid-round upgrades/sales across diverse maps & seeds.
+- Continuous multi-round freeplay and holdout seeds.

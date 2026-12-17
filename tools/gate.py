@@ -45,7 +45,7 @@ SUITES = {
     },
     "strict": {
         "manifest": "runs/behavior-27219645-umrol/phase2/verify105/ownership/score79/strict.json",
-        "min_pass": 41,
+        "min_pass": 47,
         "total": 54,
     },
 }

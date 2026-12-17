@@ -19,24 +19,25 @@ python tools/gate.py --cross   # Include x86_64-linux-gnu, aarch64-linux-gnu, aa
 | `extendedtimers` | 4 / 4 | Detailed round-100 same-seed follow-ups |
 | `late` (`boundaries`) | 72 / 72 | Isolated late-round starts up to round 500 |
 | `late_frames` | 27 / 27 | Detailed late-round frame captures |
-| `strict` (54 complete captures) | 41 / 54 | Round-500 Cubism internal-level replays (12 failing, 1 unbound owner + 4 capture-incomplete) |
+| `strict` (54 complete captures) | **47 / 54** | Round-500 Cubism internal-level replays (7 failing + 4 capture-incomplete) |
 
 ## Architecture Refactor Progress
 
-| Metric | Pre-Refactor (`093f29b`) | Current (`4a4de89`) | Target |
+| Metric | Pre-Refactor (`093f29b`) | Current (`bb8581c`) | Target |
 | --- | ---: | ---: | --- |
 | `World` SCC cycle size | 116 files | **13 files** | < 15 files (zero `catalog/`/`assets/`/`ingest/` in cycle) — **DONE** |
 | Cross-platform math | Windows `ucrtbase` only | **Pure-Zig UCRT-exact f32 (0 ULP)** | Bit-exact on Win/Linux/macOS, zero `ucrtbase` link — **DONE** |
 | `World` fields / scheduling | 96 fields, 5-stream merge | **94 fields, unified `ProcessList`** | Unified creation-ordered `ProcessList` — **DONE** |
 | `model.Attack` fields | 191 flat fields | **70 fields + 122 `AttackBehavior` variants** | Composable `AttackBehavior` pipeline (PCAT 117) — **DONE** |
 
-## Open Parity Failures (12 Active + 1 Unbound Owner)
+## Open Parity Failures (7 Remaining — All Behavior-Model Extraction Gaps)
 
-From the pinned 54-case strict Round-500 Cubism suite (`runs/behavior-27219645-umrol/phase2/verify105/ownership/score79/strict.json`):
+Cleared in Wave 6A (`ce2e698`, `bb8581c`): `Mermonkey-042`, `SpikeFactory-500`, `SuperMonkey-042`, `Skywarden-105`, `Druid-250`, `BeastHandler-310` (**6/6 PASS**, 41 → 47 / 54).
+
+Remaining 7 profiles in `strict.json` (all require PCAT 117 behavior preservation + reassembly):
 
 | Mechanic Cluster | Failing Profiles | First Divergence |
 | --- | --- | --- |
-| Sub-tower / Carrier / Air-unit ownership | `MonkeyBuccaneer-500` (t1), `HeliPilot-500` (t81), `BeastHandler-310` (t167 owner) | Fire count / shot X / unbound child owner |
-| Stackable status / freeze / slow ordering | `Skywarden-105` (t1087), `Mermonkey-042` (t327) | Bloon distance / HP |
-| Bloonscrapper & special emission/damage | `Bloonscrapper-250` (t48 RNG), `Bloonscrapper-401` (t209 HP), `Bloonscrapper-205` (t320 dist) | RNG / HP / distance |
-| Projectile / weapon / damage edge cases | `Mermonkey-501` (t47 shot X), `SpikeFactory-500` (t70 HP), `SuperMonkey-042` (t81 HP), `Druid-250` (t422 HP), `Alchemist-205` (t874 shot X) | Shot X / Bloon HP |
+| Attack rotation & targeting behaviors | `HeliPilot-500` (t81), `Mermonkey-501` (t47), `Alchemist-205` (t874), `Bloonscrapper-401` (t209) | Shot X / Bloon HP |
+| Bloonscrapper display RNG & zone immunity | `Bloonscrapper-250` (t48 RNG), `Bloonscrapper-205` (t320 dist) | Synced RNG / Bloon distance |
+| Carrier sub-tower spawner pipeline | `MonkeyBuccaneer-500` (t1) | Fire count (spawner weapon + child planes) |

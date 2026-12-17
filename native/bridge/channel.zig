@@ -7,6 +7,11 @@ const Node = common.Node;
 const out = common.out;
 const Text = common.Text;
 
+pub fn hostError(message: Text) error{ ClockFailure, HostException } {
+    if (std.mem.find(u8, message, "Native simulation clock failed to advance") != null) return error.ClockFailure;
+    return error.HostException;
+}
+
 pub const Channel = struct {
     dir: std.Io.Dir,
     host: Node,
@@ -65,7 +70,7 @@ pub const Channel = struct {
         if (!response.get("token").is(&token) or !response.get("session").is(session) or try response.read(u31, "next") != next + 1) return error.MismatchedAcknowledgement;
         if (response.has("error")) {
             std.log.err("Private host rejected {s} #{d}: {s}", .{ tryOp(q), next, response.str("error") catch "invalid response" });
-            return error.HostRejected;
+            return hostError(response.str("error") catch "");
         }
         const result = try response.need("result");
         (try out.field(&self.host, "next")).v = .{ .integer = next + 1 };

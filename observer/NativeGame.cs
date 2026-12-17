@@ -287,6 +287,7 @@ internal sealed partial class NativeGame : IDisposable
             mode = bridge.Model.gameMode, difficulty = bridge.GetDifficultyName(),
             lives = Math.Max(0, bridge.GetHealth()), shield = bridge.GetShield(),
             cash = bridge.GetCash(player), availableCash = bridge.GetAvailableCash(player),
+            cashSpent = Sim.cashSpent.Value,
             towers = compact ? null : Towers().Select(TowerInfo).ToArray(),
             abilities = compact ? null : Abilities(false),
             bloons = compact ? null : BloonCounts() };

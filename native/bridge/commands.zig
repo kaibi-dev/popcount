@@ -96,6 +96,35 @@ pub const Timed = struct {
     bloon: ?Text = null,
     wait_ready: bool = true,
 
+    pub fn parse(a: Allocator, row: Node, last: u32) !Timed {
+        var q = try out.copy(a, row);
+        var s = Timed{ .action = .{} };
+        inline for (comptime std.meta.fieldNames(Timed)) |key| {
+            if (comptime eq(key, "action")) continue;
+            if (row.has(key)) {
+                @field(s, key) = try row.read(@FieldType(Timed, key), key);
+                out.remove(&q, key);
+            }
+        }
+        s.action = try immediate(a, q);
+        if (row.has("wait_ready") and !q.get("op").is("ability")) return error.InvalidAbilityGate;
+        if (s.round > 10000 or s.frame > 360000 or s.delay > 360000 or s.timeout > 360000 or s.cash > 100000000) return error.InvalidTiming;
+        if (row.has("round") and (s.round < last or s.round == 0)) return error.InvalidRoundOrder;
+        if (s.frame != 0 and (s.round == 0 or q.get("op").is("start"))) return error.InvalidFrame;
+        return s;
+    }
+
+    // Only these fields refer to purchases. Abilities, obstacles and gizmos
+    // have their own native IDs, even when they happen to match an ordinal.
+    pub fn placementField(self: Timed) !?Text {
+        return switch (try self.action.read(Op, "op")) {
+            .ability => if (self.action.has("target")) "target" else null,
+            .collect => if (self.action.has("id")) "id" else null,
+            .target, .aim, .upgrade, .sell, .level => "id",
+            else => null,
+        };
+    }
+
     pub fn ready(self: Timed, s: Node, bases: Node) !bool {
         if (try s.read(f64, "availableCash") < @as(f64, @floatFromInt(self.cash))) return false;
         if (self.bloon) |key| {
@@ -121,20 +150,7 @@ pub const Plan = struct {
         var last = first;
         for (list, steps, 0..) |row, *s, i| {
             errdefer std.log.err("Invalid step {d}", .{i});
-            var q = try out.copy(a, row);
-            s.* = .{ .action = .{} };
-            inline for (comptime std.meta.fieldNames(Timed)) |key| {
-                if (comptime eq(key, "action")) continue;
-                if (row.has(key)) {
-                    @field(s, key) = try row.read(@FieldType(Timed, key), key);
-                    out.remove(&q, key);
-                }
-            }
-            s.action = try immediate(a, q);
-            if (row.has("wait_ready") and !q.get("op").is("ability")) return error.InvalidAbilityGate;
-            if (s.round > 10000 or s.frame > 360000 or s.delay > 360000 or s.timeout > 360000 or s.cash > 100000000) return error.InvalidTiming;
-            if (row.has("round") and (s.round < last or s.round == 0)) return error.InvalidRoundOrder;
-            if (s.frame != 0 and (s.round == 0 or q.get("op").is("start"))) return error.InvalidFrame;
+            s.* = try Timed.parse(a, row, last);
             if (s.round > 0) last = s.round;
             var checked = try out.copy(a, row);
             try out.update(a, &checked, s.action);
@@ -152,4 +168,48 @@ pub fn sequence(a: Allocator, rows: Node, idle: bool) ![]const Node {
         if (idle and !decision(try r.read(Op, "op"))) return error.UnexpectedAction;
     }
     return result;
+}
+
+/// In a private program the first frame/delay gate splits pre-round purchases
+/// from active orders. An explicit zero selects the instant after StartRound.
+/// Following orders stay in sequence until the next round.
+pub fn program(a: Allocator, input: Node, first: u32, last: u32) ![]const Timed {
+    for (try input.keys()) |key| {
+        if (eq(key, "steps") or eq(key, "startThrough") or eq(key, "untilIdle")) continue;
+        return error.UnexpectedArguments;
+    }
+    if (!try input.flag("untilIdle")) return error.ExpectedIdleProgram;
+    const rows = try (try input.need("steps")).list();
+    const end = try input.read(u32, "startThrough");
+    if (end < first or end > last or end > 10000) return error.InvalidRoundOrder;
+    const count = rows.len + (end - first + 1);
+    if (count > 10_000) return error.InvalidActionCount;
+    var orders = try std.ArrayList(Timed).initCapacity(a, count);
+    const start = try out.node(a, .{ .op = "start" });
+    var placed: u32 = 0;
+    var next: usize = 0;
+    var round = first;
+    while (round <= end) : (round += 1) {
+        var started = false;
+        while (next < rows.len) : (next += 1) {
+            const row = rows[next];
+            if (try row.value(u32, "round", round) > round) break;
+            var step = try Timed.parse(a, row, round);
+            step.round = round;
+            if (step.action.get("op").is("start")) return error.InvalidRoundProgram;
+            if (!started and (row.has("frame") or row.has("delay") or row.has("bloon") or row.has("cash"))) {
+                orders.appendAssumeCapacity(.{ .action = start, .round = round });
+                started = true;
+            }
+            if (step.action.get("op").is("place")) placed += 1;
+            if (try step.placementField()) |field| {
+                const ordinal = try step.action.read(u32, field);
+                if (ordinal == 0 or ordinal > placed) return error.UnknownPlacement;
+            }
+            orders.appendAssumeCapacity(step);
+        }
+        if (!started) orders.appendAssumeCapacity(.{ .action = start, .round = round });
+    }
+    if (next != rows.len) return error.InvalidRoundOrder;
+    return orders.items;
 }

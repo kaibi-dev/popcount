@@ -4,6 +4,7 @@ const std = @import("std");
 const common = @import("common.zig");
 const Channel = @import("channel.zig").Channel;
 const src = @import("../assets/source.zig");
+const frames = @import("private_frames.zig");
 const commands = @import("commands.zig");
 const Context = common.Context;
 const Node = common.Node;
@@ -23,7 +24,7 @@ pub const Session = struct {
     probe: ?@import("../core/probe.zig").Probe = null,
     batch: u32 = 1024,
     page_size: u32 = 128,
-    record_limit: u32 = std.math.maxInt(u32),
+    record_limit: u32 = frames.default_limit,
     current: u1 = 0,
     buffers: [2]Arena = .{ .init(std.heap.page_allocator), .init(std.heap.page_allocator) },
 
@@ -80,6 +81,8 @@ pub const Session = struct {
 
     pub fn boundary(self: *const Session) !Node {
         var result = try common.summary(self.c.a, self.state);
+        if (self.state.has("cashSpent")) try out.put(self.c.a, &result, "cashSpent", self.state.get("cashSpent"));
+        if (self.state.get("abilities").nonempty()) try out.put(self.c.a, &result, "abilities", self.state.get("abilities"));
         try out.put(self.c.a, &result, "stateHash", try common.digest(self.c.a, self.state));
         return self.c.clone(result);
     }
@@ -156,7 +159,7 @@ pub const Session = struct {
         try self.replace(.{ .op = "act", .action = action });
     }
     pub fn advance(self: *Session, ticks: u32, until_idle: bool) !void {
-        if (ticks > 1_000_000) return error.TickLimit;
+        if (ticks > frames.round_ceiling) return error.AdvanceTooLarge;
         var remaining = ticks;
         while (remaining != 0 and self.playing()) {
             if (until_idle and !try self.running()) break;
@@ -164,7 +167,7 @@ pub const Session = struct {
             const before = try self.tick();
             try self.replace(.{ .op = "advance", .ticks = count, .untilIdle = until_idle, .compact = remaining > count });
             const elapsed = try self.tick() -| before;
-            if (elapsed == 0 or elapsed > count) return error.InvalidClock;
+            if (elapsed == 0 or elapsed > count) return error.ClockFailure;
             remaining -= elapsed;
         }
         if (!self.state.get("towers").exists()) try self.refresh();
@@ -173,40 +176,56 @@ pub const Session = struct {
         const before = try self.tick();
         if (to < before) return error.ReversedClock;
         try self.advance(to - before, false);
-        if (try self.tick() != to) return error.InvalidClock;
+        if (try self.tick() != to) return error.ClockFailure;
     }
 
-    /// A traced start cannot use step's batched fast path. Request
-    /// each native page from tick one and refresh the full idle state
-    /// after the terminal event so the ordinary decision trace is unchanged.
-    pub fn traceRound(self: *Session, action: Node, stream: *@import("private_frames.zig").Stream) !void {
-        if (try self.running() or !self.playing()) return error.NotIdle;
-        const number = try self.round();
-        const origin = try self.tick();
-        try self.apply(action);
-        if (!try self.running() or try self.tick() != origin) return error.InvalidRoundStart;
-        var trace = try stream.start(number, origin);
-        while (!trace.ended) {
-            errdefer std.log.err("Private round {d} after tick {d}", .{ number, trace.tick });
-            try self.replace(.{ .op = "trace", .ticks = try trace.requestSize() });
-            try trace.page(self.buffers[self.current].allocator(), self.state);
+    /// Drain only to the next decision or round end. Short pages are legal.
+    /// Refresh once at the gate so readiness and purchases see a full state.
+    pub fn traceTicks(self: *Session, trace: *frames.Round, ticks: u32) !void {
+        var remaining = ticks;
+        while (remaining != 0 and !trace.ended) {
+            const count = try trace.requestSize(remaining);
+            const before = trace.tick;
+            try self.replace(.{ .op = "trace", .ticks = count });
+            try trace.page(self.buffers[self.current].allocator(), self.state, count);
+            if (!trace.ended and trace.tick - trace.origin == frames.round_ceiling) return error.RoundTickCeiling;
+            if (!trace.ended and trace.stream.remaining == 0) return error.RecordingBudgetExhausted;
+            remaining -= trace.tick - before;
         }
         try self.refresh();
-        if (try self.running() or try self.tick() != trace.tick) return error.InvalidRoundEnd;
+        if (try self.running() == trace.ended or try self.tick() != trace.tick) return error.ClockFailure;
+        if (!trace.ended and (try self.round() != trace.number or try self.state.read(u32, "frame") != trace.tick - trace.origin))
+            return error.ClockFailure;
+    }
+
+    // Unrecorded runs have no final frame. Query the factory once, only
+    // on exhaustion, without replacing the last known state or error.
+    pub fn reportCeiling(self: *Session) void {
+        const number = self.round() catch return;
+        const last = self.tick() catch return;
+        const samples = self.channel.call(self.c, .{ .op = "bloons" }) catch |err| {
+            std.log.err("RoundTickCeiling: round {d}, last tick {d}, bloons unavailable ({s})", .{ number, last, @errorName(err) });
+            return;
+        };
+        const survivors = frames.Survivors.measure(samples.list() catch return) catch return;
+        survivors.report(error.RoundTickCeiling, number, last);
     }
 
     pub fn step(self: *Session, action: Node) !void {
         if (try self.running() or !self.playing()) return error.NotIdle;
         const start = try self.tick();
         try self.replace(.{ .op = "act", .action = action, .ticks = self.batch });
-        if (try self.tick() < start or try self.tick() - start > self.batch) return error.InvalidClock;
+        if (try self.tick() < start or try self.tick() - start > self.batch) return error.ClockFailure;
         while (try self.running()) {
             const before = try self.tick();
-            if (before - start >= 1_000_000) return error.TickLimit;
-            const count = @min(self.batch, 1_000_000 - (before - start));
+            if (before - start >= frames.round_ceiling) {
+                self.reportCeiling();
+                return error.RoundTickCeiling;
+            }
+            const count = @min(self.batch, frames.round_ceiling - (before - start));
             try self.replace(.{ .op = "advance", .ticks = count, .untilIdle = true, .compact = true });
             const elapsed = try self.tick() -| before;
-            if (elapsed == 0 or elapsed > count) return error.InvalidClock;
+            if (elapsed == 0 or elapsed > count) return error.ClockFailure;
         }
         if (!self.state.get("towers").exists()) try self.refresh();
     }

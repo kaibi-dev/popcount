@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BTD_Mod_Helper;
 using HarmonyLib;
+using Il2CppAssets.Scripts.Data.Skins;
 using Il2CppAssets.Scripts.Models;
 using Il2CppAssets.Scripts.Models.Towers.Projectiles;
 using Il2CppAssets.Scripts.Unity.Bridge;
@@ -42,6 +43,14 @@ internal sealed class HeadlessHost : IDisposable
         return false;
     }
 
+    // Hero placement queries the menu-cleared skin table during Act, outside Tick.
+    private static bool PrivateTowerSkin(ref SkinData? __result)
+    {
+        if (!IsPrivate) return true;
+        __result = null;
+        return false;
+    }
+
     internal static void InstallIsolation(HarmonyLib.Harmony harmony)
     {
         var dispatch = AccessTools.Method(typeof(ModHelper), "PerformHook",
@@ -51,6 +60,10 @@ internal sealed class HeadlessHost : IDisposable
             nameof(CosmeticHelper.ApplyAssetChangesToPowerProjectileModel)) ??
             throw new MissingMethodException("CosmeticHelper.ApplyAssetChangesToPowerProjectileModel");
         harmony.Patch(cosmetic, prefix: new HarmonyMethod(typeof(HeadlessHost), nameof(PowerCosmetic)));
+        var skin = AccessTools.Method(typeof(CosmeticHelper), nameof(CosmeticHelper.GetCosmeticsFromTowerModel),
+            new [] { typeof(string), typeof(int) }) ??
+            throw new MissingMethodException("CosmeticHelper.GetCosmeticsFromTowerModel");
+        harmony.Patch(skin, prefix: new HarmonyMethod(typeof(HeadlessHost), nameof(PrivateTowerSkin)));
         var bloon = AccessTools.Method(typeof(CosmeticHelper), nameof(CosmeticHelper.GetBloonModel)) ??
             throw new MissingMethodException("CosmeticHelper.GetBloonModel");
         harmony.Patch(bloon, prefix: new HarmonyMethod(typeof(NativeGame), nameof(NativeGame.PrivateBloon)));

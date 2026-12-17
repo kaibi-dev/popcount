@@ -5,14 +5,16 @@ const common = @import("common.zig");
 const commands = @import("commands.zig");
 const Session = @import("private.zig").Session;
 const Channel = @import("channel.zig").Channel;
-const Capture = @import("private_frames.zig").Capture;
+const frames = @import("private_frames.zig");
+const Capture = frames.Capture;
+const rounds = @import("rounds.zig");
 const Context = common.Context;
 const Node = common.Node;
 const Text = common.Text;
 const out = common.out;
 const eq = common.eq;
 const Mode = enum { check, actions, program, plan, micro, replay, compare };
-const Options = struct {
+pub const Options = struct {
     session: Text = "",
     snapshot: Text = "",
     output: ?Text = null,
@@ -26,9 +28,10 @@ const Options = struct {
     probe: ?@import("../core/probe.zig").Probe = null,
     batch: u32 = 1024,
     page: u32 = 128,
-    limit: u32 = std.math.maxInt(u32),
-    fn parse(c: Context, args: []const Text) !Options {
+    limit: u32 = frames.default_limit,
+    pub fn parse(c: Context, args: []const Text) !Options {
         var v = Options{};
+        var recording_options = false;
         var it = common.Args{ .list = args };
         while (it.next()) |key| {
             if (eq(key, "--profile")) {
@@ -43,11 +46,13 @@ const Options = struct {
                 v.batch = try std.fmt.parseInt(u32, try it.value(), 10);
                 if (v.batch == 0 or v.batch > 4096) return error.InvalidBatch;
             } else if (eq(key, "--page")) {
+                recording_options = true;
                 v.page = try std.fmt.parseInt(u32, try it.value(), 10);
                 if (v.page == 0 or v.page > 1024) return error.InvalidPage;
             } else if (eq(key, "--record-limit")) {
+                recording_options = true;
                 v.limit = try std.fmt.parseInt(u32, try it.value(), 10);
-                if (v.limit == 0) return error.TickLimit;
+                if (v.limit == 0) return error.InvalidRecordLimit;
             } else if (eq(key, "--frames")) {
                 if (v.frames != null) return error.RepeatedOption;
                 v.frames = try it.value();
@@ -58,13 +63,15 @@ const Options = struct {
                 if (v.mode != .plan) v.source = try it.value();
             }
         }
-        if ((v.profile or v.batch != 1024 or v.probe != null) and v.mode != .program) return error.InvalidEvidenceOptions;
-        if ((v.page != 128 or v.limit != std.math.maxInt(u32)) and (v.mode != .program or v.frames == null)) return error.InvalidEvidenceOptions;
+        const recordable = v.mode == .program or v.mode == .micro;
+        if ((v.profile or v.probe != null) and !recordable) return error.InvalidEvidenceOptions;
+        if (v.batch != 1024 and v.mode != .program) return error.InvalidEvidenceOptions;
+        if (recording_options and (!recordable or v.frames == null)) return error.InvalidEvidenceOptions;
         if (v.session.len == 0 or v.snapshot.len == 0) return error.ExpectedSessionAndSnapshot;
         if (v.changes != null and v.mode != .compare) return error.InvalidEvidenceOptions;
         switch (v.mode) {
             .compare => if (v.frames == null) return error.InvalidEvidenceOptions,
-            .program => if (v.frames) |path| {
+            .program, .micro => if (v.frames) |path| {
                 if (v.output) |trace| {
                     const dest = try std.fs.path.resolveAlloc(c.a, &.{try c.absolute(path)});
                     const other = try std.fs.path.resolveAlloc(c.a, &.{try c.absolute(trace)});
@@ -79,58 +86,12 @@ const Options = struct {
     }
 };
 
-fn schedule(s: *Session, plan: commands.Plan) !Node {
-    const c = s.c;
-    var bases = out.object();
-    for (plan.steps) |step| if (step.bloon != null) {
-        const models = try c.json(s.channel.dir, "models.json", 256 * 1024 * 1024);
-        if (!common.equal(s.channel.host.get("map"), models.get("map")) or !common.equal(models.get("version"), s.channel.host.get("version"))) return error.UnrelatedModels;
-        for (try models.items("layers")) |row| try out.put(c.a, &bases, try row.str("name"), try row.str("baseId"));
-        break;
-    };
-    const origin = try s.tick();
-    var last = origin;
-    var submitted = out.array(c.a);
-    const status: Text = outer: for (plan.steps, 0..) |step, i| {
-        var eligible: ?u32 = null;
-        while (true) {
-            if (!s.playing()) break :outer "match_ended";
-            const round = try s.round();
-            const tick = try s.tick();
-            const running = try s.running();
-            if (step.round > 0 and round > step.round) break :outer "missed_round";
-            var wait = last +| step.delay -| tick;
-            if (round < step.round or (step.frame != 0 and !running)) {
-                if (!running) break :outer "armed";
-                wait = 4096;
-            } else if (step.frame != 0) wait = @max(wait, step.frame -| try s.state.read(u32, "frame"));
-            if (i != 0 and running and tick == last) wait = @max(wait, 1);
-            if (wait == 0) {
-                if (eligible == null) eligible = tick;
-                if (tick - eligible.? > step.timeout) break :outer "timeout";
-                if (try step.ready(s.state, bases)) {
-                    last = tick;
-                    try out.add(c.a, &submitted, .{ .action = step.action, .tick = tick, .round = round, .frame = try s.state.read(u32, "frame") });
-                    try s.apply(step.action);
-                    break;
-                }
-                wait = 1;
-            }
-            if (tick < origin) return error.InvalidClock;
-            const remaining = 1_000_000 -| (tick - origin);
-            if (remaining == 0) break :outer "budget";
-            try s.advance(@min(wait, remaining), running);
-        }
-    } else "submitted";
-    return out.node(c.a, .{ .schema = 1, .meta = s.meta, .status = status, .index = (try submitted.list()).len, .total = plan.steps.len, .tick = try s.tick(), .elapsed = try s.tick() - origin, .steps = plan.commands, .submitted = submitted, .after = try c.clone(s.state) });
-}
-
 fn execute(s: *Session, v: Options, src: Node, initial: Node, capture: ?*Capture) !Node {
     const c = s.c;
     switch (v.mode) {
         .check => return initial,
-        .program => return @import("rounds.zig").run(s, src, capture),
-        .micro => return schedule(s, try commands.Plan.parse(c.a, src, try s.round())),
+        .program => return rounds.run(s, .{ .program = src }, capture),
+        .micro => return rounds.run(s, .{ .micro = try commands.Plan.parse(c.a, src, try s.round()) }, capture),
         .compare => return @import("private_evidence.zig").compare(s, src, v.frames.?, v.changes),
         .replay => {
             if (try src.read(u32, "schema") != 1) return error.InvalidTrace;
@@ -142,7 +103,7 @@ fn execute(s: *Session, v: Options, src: Node, initial: Node, capture: ?*Capture
             for (rows) |r| try out.add(c.a, &actions, try commands.immediate(c.a, r.get("action")));
             for (rows, try actions.list(), 0..) |r, action, i| {
                 errdefer std.log.err("Private replay diverged at decision {d}", .{i + 1});
-                try s.step(action);
+                try rounds.replayStep(s, action, r);
                 try common.check("after", try s.boundary(), r.get("after"));
             }
             return src;
@@ -167,7 +128,7 @@ pub fn run(c: Context, args: []const Text) !void {
     const v = try Options.parse(c, args);
     const snapshot = try c.file(v.snapshot);
     const source = if (v.source) |path| try c.file(path) else Node{};
-    var staged = if (v.mode == .program and v.frames != null) try Capture.open(c, v.frames.?) else null;
+    var staged = if (v.mode != .compare and v.frames != null) try Capture.open(c, v.frames.?) else null;
     const capture = if (staged) |*file| file else null;
     defer if (capture) |dest| dest.file.deinit(c.io);
     var channel = try Channel.open(c, v.session);
@@ -196,6 +157,7 @@ pub fn run(c: Context, args: []const Text) !void {
     const final = try c.clone(s.state);
     var report = try common.subset(c.a, final, &.{ "tick", "round", "lives", "phase" });
     try out.extend(c.a, &report, .{ .initial = initial, .resultHash = try common.digest(c.a, result), .cash = final.get("availableCash") });
+    if (final.has("cashSpent")) try out.put(c.a, &report, "cashSpent", final.get("cashSpent"));
     switch (v.mode) {
         .check => {},
         .compare => try out.put(c.a, &report, "comparison", result),

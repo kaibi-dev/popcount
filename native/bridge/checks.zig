@@ -98,3 +98,205 @@ test "paginated solo capture verifies attachment after the last placement probe"
     var wrong = Companion{ .wrong_grid = true };
     try std.testing.expectError(error.UnexpectedPlacementTower, live.capture(c, &wrong, options));
 }
+
+const commands = @import("commands.zig");
+const frames = @import("private_frames.zig");
+const channel = @import("channel.zig");
+const rounds = @import("rounds.zig");
+const Session = @import("private.zig").Session;
+const Options = @import("headless.zig").Options;
+
+test "private timing fields stay off the action wire and only tower references are bound" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const input = try Node.parse(a,
+        \\{"startThrough":4,"untilIdle":true,"steps":[
+        \\ {"op":"place","tower":"Psi","x":0,"y":0},
+        \\ {"op":"level","id":1},
+        \\ {"op":"place","tower":"DartMonkey","x":10,"y":5,"round":3,"frame":1},
+        \\ {"op":"ability","id":88,"target":2,"delay":1,"timeout":12,"wait_ready":true},
+        \\ {"op":"aim","id":2,"points":[{"x":3,"y":5}],"delay":2},
+        \\ {"op":"collect","id":2},{"op":"collect"},{"op":"remove","id":333},
+        \\ {"op":"item","item":"Totem","x":8,"y":9},{"op":"spell","spell":"Haste"},
+        \\ {"op":"cursor","x":1,"y":2},{"op":"target","id":2},
+        \\ {"op":"upgrade","id":2,"path":1},{"op":"sell","id":2},
+        \\ {"op":"level","id":1,"round":4,"frame":0}]}
+    );
+    const steps = try commands.program(a, input, 3, 4);
+    try std.testing.expectEqual(17, steps.len);
+    try std.testing.expect(steps[2].action.get("op").is("start") and steps[15].action.get("op").is("start"));
+    try std.testing.expectEqual(1, steps[3].frame);
+    try std.testing.expectEqual(1, steps[4].delay);
+    try std.testing.expectEqual(12, steps[4].timeout);
+    try std.testing.expectEqualStrings("target", (try steps[4].placementField()).?);
+    try std.testing.expectEqualStrings("id", (try steps[6].placementField()).?);
+    try std.testing.expect(try steps[7].placementField() == null and try steps[8].placementField() == null);
+    try std.testing.expect(!try steps[12].action.read(bool, "previous"));
+    for (steps) |step| {
+        const wire = try std.json.Stringify.valueAlloc(a, step.action.v, .{});
+        try std.testing.expect(common.equal(step.action, try commands.immediate(a, try Node.parse(a, wire))));
+    }
+    try std.testing.expectError(error.UnknownPlacement, commands.program(a, try Node.parse(a,
+        \\{"startThrough":1,"untilIdle":true,"steps":[{"op":"ability","id":7,"target":1,"delay":1}]}
+    ), 1, 1));
+    try std.testing.expectError(error.UnexpectedAction, commands.sequence(a, try Node.parse(a,
+        \\[{"op":"ability","id":7}]
+    ), true));
+}
+
+test "recording budget, per-round ceiling, host exception and bad clock stay distinct" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = common.Context{ .a = a, .io = std.testing.io, .w = undefined, .env = undefined };
+    const args = [_]common.Text{ "--session", "test", "--snapshot", "input", "--micro", "plan" };
+    const v = try Options.parse(c, &(args ++ .{ "--frames", "unused-test.jsonl", "--page", "512", "--record-limit", "1000000", "--verify" }));
+    try std.testing.expectEqual(1_000_000, v.limit);
+    try std.testing.expect(v.verify and v.page == 512);
+    try std.testing.expectEqual(100_000, (try Options.parse(c, &args)).limit);
+    try std.testing.expectError(error.InvalidEvidenceOptions, Options.parse(c, &(args ++ .{ "--page", "128" })));
+    try std.testing.expectError(error.InvalidRecordLimit, Options.parse(c, &(args ++ .{ "--record-limit", "0" })));
+    try std.testing.expectError(error.DuplicateOutput, Options.parse(c, &(args ++ .{ "--frames", "same", "--out", "same" })));
+    var writer = std.Io.Writer.Allocating.init(a);
+    var stream = frames.Stream{ .writer = &writer.writer, .remaining = 1 };
+    var round = try stream.start(42, 123);
+    const page = try Node.parse(a,
+        \\{"active":true,"tick":124,"events":[{"kind":"frame","tick":124,"round":42,"frame":1,"lives":12,"cash":5,"shield":0,
+        \\ "shots":[],"bloons":[{"hp":1,"distance":5},{"hp":0,"distance":99},{"hp":2.5,"distance":11}]}]}
+    );
+    try round.page(a, page, 1);
+    try std.testing.expectEqual(2, round.survivors.count);
+    try std.testing.expectEqual(3.5, round.survivors.hp);
+    try std.testing.expectEqual(11, round.survivors.furthest);
+    try std.testing.expectError(error.RecordingBudgetExhausted, round.requestSize(50));
+    stream.remaining = 20;
+    try std.testing.expectError(error.ClockFailure, round.page(a, page, 1));
+    round.tick = round.origin + 999_999;
+    try std.testing.expectEqual(1, try round.requestSize(50));
+    round.tick += 1;
+    try std.testing.expectError(error.RoundTickCeiling, round.requestSize(50));
+    try std.testing.expect(channel.hostError("Native tick 42 aborted. Check the game log.") == error.HostException);
+    try std.testing.expect(channel.hostError("Native simulation clock failed to advance") == error.ClockFailure);
+}
+
+// Stand in for HeadlessHost.Poll in an isolated directory. Both modes must
+// send the same requests, including after a short page and a readiness wait.
+fn privateState(a: std.mem.Allocator, tick: u32, placed: bool, active: bool) !Node {
+    var towers = out.array(a);
+    if (placed) try out.add(a, &towers, .{ .id = 71, .tower = "Psi" });
+    return out.node(a, .{
+        .phase = "playing",
+        .tick = tick,
+        .round = if (tick == 6) @as(u32, 4) else 3,
+        .endRound = 4,
+        .active = active,
+        .frame = if (active) tick else 0,
+        .availableCash = 1000,
+        .cashSpent = 42,
+        .lives = 100,
+        .shield = 0,
+        .towers = towers,
+        .abilities = .{.{ .id = 88, .usable = tick >= 3 }},
+    });
+}
+
+fn fakeMailbox(dir: std.Io.Dir) !void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = common.Context{ .a = a, .io = std.testing.io, .w = undefined, .env = undefined };
+    const script = try Node.parse(a,
+        \\[{"op":"act","action":{"op":"place","tower":"Psi","x":0,"y":1}},
+        \\ {"op":"act","action":{"op":"start"}},
+        \\ {"op":"trace","ticks":2},{"op":"trace","ticks":1},{"op":"state"},
+        \\ {"op":"trace","ticks":1},{"op":"state"},
+        \\ {"op":"act","action":{"op":"ability","id":88,"target":71}},
+        \\ {"op":"trace","ticks":2},{"op":"state"},
+        \\ {"op":"act","action":{"op":"level","id":71}},
+        \\ {"op":"trace","ticks":1},{"op":"state"}]
+    );
+    var tick: u32 = 0;
+    var active = false;
+    for (try script.list(), 0..) |expected, seq| {
+        const deadline = c.now() + 5 * std.time.ns_per_s;
+        while (!try c.exists(dir, "request.json")) {
+            if (c.now() > deadline) return error.MissingPrivateCommand;
+            try c.wait(1);
+        }
+        var request = try c.json(dir, "request.json", 4096);
+        try std.testing.expectEqual(seq, try request.read(usize, "seq"));
+        try std.testing.expect(request.get("session").is("test"));
+        const token = try request.str("token");
+        for ([_]common.Text{ "schema", "session", "seq", "token" }) |field| out.remove(&request, field);
+        try common.check("private request", request, expected);
+        var result: Node = undefined;
+        if (request.get("op").is("trace")) {
+            try std.testing.expect(active);
+            var events = out.array(a);
+            const count = if (tick == 0) 1 else try request.read(u32, "ticks");
+            for (0..count) |_| {
+                tick += 1;
+                active = tick < 6;
+                const kind: common.Text = if (active) "frame" else "end";
+                try out.add(a, &events, .{ .tick = tick, .frame = tick, .round = 3, .kind = kind, .lives = 100, .cash = 1000, .shield = 0, .bloons = out.array(a), .shots = out.array(a) });
+            }
+            result = try out.node(a, .{ .events = events, .tick = tick, .active = active });
+        } else {
+            if (request.get("action").get("op").is("start")) active = true;
+            result = try privateState(a, tick, true, active);
+        }
+        const reply = .{ .session = "test", .next = seq + 1, .token = token, .result = result.v };
+        try dir.writeFile(c.io, .{ .sub_path = "response.json", .data = try std.json.Stringify.valueAlloc(a, reply, .{}) });
+        try dir.writeFile(c.io, .{ .sub_path = "host.json", .data = try std.json.Stringify.valueAlloc(a, .{ .session = "test", .next = seq + 1 }, .{}) });
+        try dir.deleteFile(c.io, "request.json");
+    }
+}
+
+test "timed program and micro plans produce one identical strict stream over the private mailbox" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const c = common.Context{ .a = a, .io = io, .w = undefined, .env = undefined };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var capture = frames.Capture{ .file = try tmp.dir.createFileAtomic(io, "frames.jsonl", .{}) };
+    defer capture.file.deinit(io);
+    const program = try Node.parse(a,
+        \\{"startThrough":3,"untilIdle":true,"steps":[{"op":"place","tower":"Psi","x":0,"y":1},
+        \\ {"op":"ability","id":88,"target":1,"round":3,"frame":2},{"op":"level","id":1,"delay":2}]}
+    );
+    const plan = try commands.Plan.parse(a, try Node.parse(a,
+        \\[{"op":"place","tower":"Psi","x":0,"y":1},{"op":"start"},
+        \\ {"op":"ability","id":88,"target":71,"round":3,"frame":2},{"op":"level","id":71,"delay":2}]
+    ), 3);
+    const host = "{\"session\":\"test\",\"next\":0}";
+    for ([_]rounds.Input{ .{ .program = program }, .{ .micro = plan } }) |input| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "host.json", .data = host });
+        var ch = channel.Channel{ .dir = tmp.dir, .host = try Node.parse(a, host) };
+        var s = Session{ .c = c, .channel = &ch, .snapshot = .{}, .meta = .{}, .state = try privateState(a, 0, false, false), .record_limit = 6 };
+        defer s.deinit();
+        var task = try std.Io.concurrent(io, fakeMailbox, .{tmp.dir});
+        defer task.cancel(io) catch {};
+        const result = try rounds.run(&s, input, &capture);
+        try task.await(io);
+        const actions = if (input == .program) try (try result.items("steps"))[1].items("during") else (try result.items("submitted"))[2..];
+        try std.testing.expectEqual(2, actions.len);
+        try std.testing.expectEqual(3, try actions[0].read(u32, "tick"));
+        try std.testing.expectEqual(5, try actions[1].read(u32, "tick"));
+        try std.testing.expectEqual(6, try s.tick());
+        try std.testing.expect(!try s.running());
+    }
+    try std.testing.expectEqual(1, capture.totals.rounds);
+    try std.testing.expectEqual(5, capture.totals.sampledFrames);
+    try capture.file.link(io);
+    const bytes = try tmp.dir.readFileAlloc(io, "frames.jsonl", a, .limited(4096));
+    var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
+    for (0..7) |tick| {
+        const event = try Node.parse(a, lines.next().?);
+        try std.testing.expectEqual(tick, try event.read(usize, "tick"));
+        try std.testing.expect(event.get("kind").is(if (tick == 0) "start" else if (tick == 6) "end" else "frame"));
+    }
+    try std.testing.expect(lines.next() == null);
+}

@@ -7,6 +7,9 @@ const Io = std.Io;
 const Node = common.Node;
 const Sha = std.crypto.hash.sha2.Sha256;
 
+pub const round_ceiling = 1_000_000;
+pub const default_limit = 100_000;
+
 pub const Totals = struct {
     rounds: u32 = 0,
     sampledFrames: u64 = 0,
@@ -46,7 +49,7 @@ pub const Capture = struct {
 pub const Stream = struct {
     writer: *Io.Writer,
     page_size: u32 = 128,
-    remaining: u32 = std.math.maxInt(u32),
+    remaining: u32 = default_limit,
     totals: Totals = .{},
 
     pub fn start(self: *Stream, number: u32, tick: u32) !Round {
@@ -58,29 +61,56 @@ pub const Stream = struct {
     }
 };
 
+// Only keep scalar diagnostics. The next response reuses the page arena.
+pub const Survivors = struct {
+    count: usize = 0,
+    hp: f64 = 0,
+    furthest: f64 = 0,
+
+    pub fn report(self: Survivors, reason: anyerror, number: u32, tick: u32) void {
+        std.log.err("{s}: round {d}, last tick {d}, surviving bloons {d}, total HP {d}, furthest distance {d}", .{
+            @errorName(reason), number, tick, self.count, self.hp, self.furthest,
+        });
+    }
+
+    pub fn measure(bloons: []const Node) !Survivors {
+        var result = Survivors{};
+        for (bloons) |bloon| {
+            const hp = try bloon.read(f64, "hp");
+            if (hp <= 0) continue;
+            result.count += 1;
+            result.hp += hp;
+            result.furthest = @max(result.furthest, try bloon.read(f64, "distance"));
+        }
+        return result;
+    }
+};
+
 pub const Round = struct {
     stream: *Stream,
     number: u32,
     origin: u32,
     tick: u32,
     ended: bool = false,
+    survivors: Survivors = .{},
 
-    pub fn requestSize(self: *const Round) !u32 {
-        const remaining = 1_000_000 -| (self.tick - self.origin);
-        if (remaining == 0 or self.stream.remaining == 0) return error.TickLimit;
-        return @min(self.stream.page_size, remaining, self.stream.remaining);
+    pub fn requestSize(self: *const Round, until_gate: u32) !u32 {
+        const remaining = round_ceiling -| (self.tick - self.origin);
+        if (remaining == 0) return error.RoundTickCeiling;
+        if (self.stream.remaining == 0) return error.RecordingBudgetExhausted;
+        return @min(until_gate, self.stream.page_size, remaining, self.stream.remaining);
     }
 
-    pub fn page(self: *Round, a: std.mem.Allocator, response: Node) !void {
+    pub fn page(self: *Round, a: std.mem.Allocator, response: Node, requested: u32) !void {
         // The host may cut a page short after 16,000 entity samples.
         // Every completed tick has zero or more fires then one state event.
         const last = try response.read(u32, "tick");
-        if (self.ended or last <= self.tick or last - self.tick > try self.requestSize()) return error.InvalidClock;
+        if (self.ended or last <= self.tick or last - self.tick > try self.requestSize(requested)) return error.ClockFailure;
         const length = last - self.tick;
         const totals = &self.stream.totals;
         for (try response.items("events")) |event| {
             if (self.ended or self.tick == last or try event.read(u32, "round") != self.number) return error.UnexpectedEvent;
-            if (try event.read(u32, "tick") != self.tick + 1) return error.InvalidClock;
+            if (try event.read(u32, "tick") != self.tick + 1) return error.ClockFailure;
             const kind = try event.read(enum { fire, frame, end, defeat, victory }, "kind");
             if (kind == .fire) {
                 _ = try event.read(u32, "RateFrames");
@@ -90,9 +120,12 @@ pub const Round = struct {
                 self.tick += 1;
                 inline for (.{ "lives", "shield", "cash" }) |key| _ = try event.read(f64, key);
                 if (kind == .frame) {
-                    _ = try event.read(u32, "frame");
+                    if (try event.read(u32, "frame") != self.tick - self.origin) return error.ClockFailure;
                     totals.sampledFrames += 1;
-                    totals.bloonStates += (try (try event.need("bloons")).list()).len;
+                    const bloons = try (try event.need("bloons")).list();
+                    totals.bloonStates += bloons.len;
+                    if (self.tick == last and (self.stream.remaining == length or last - self.origin == round_ceiling))
+                        self.survivors = try Survivors.measure(bloons);
                     totals.shotStates += (try (try event.need("shots")).list()).len;
                 } else self.ended = true;
             }
@@ -132,16 +165,16 @@ test "private pages preserve fire order across a short page, reject gaps and ver
         var hashed = sink.hashed(Sha.init(.{}), &hash_buf);
         var stream = Stream{ .writer = &hashed.writer, .remaining = 3, .page_size = 1024 };
         var round = try stream.start(3, 10);
-        try std.testing.expectEqual(3, try round.requestSize());
-        try round.page(a, page);
-        try std.testing.expectEqual(2, try round.requestSize());
-        try std.testing.expectError(error.IncompletePrivatePage, round.page(a, gap));
+        try std.testing.expectEqual(3, try round.requestSize(1024));
+        try round.page(a, page, 1024);
+        try std.testing.expectEqual(2, try round.requestSize(1024));
+        try std.testing.expectError(error.IncompletePrivatePage, round.page(a, gap, 1024));
         stream.remaining = 1;
-        try std.testing.expectEqual(1, try round.requestSize());
-        try std.testing.expectError(error.InvalidClock, round.page(a, gap));
-        try round.page(a, end);
+        try std.testing.expectEqual(1, try round.requestSize(1024));
+        try std.testing.expectError(error.ClockFailure, round.page(a, gap, 1024));
+        try round.page(a, end, 1024);
         try std.testing.expect(round.ended);
-        try std.testing.expectError(error.TickLimit, round.requestSize());
+        try std.testing.expectError(error.RecordingBudgetExhausted, round.requestSize(1024));
         try hashed.writer.flush();
         try sink.flush();
         try capture.finish(stream.totals, hashed.hasher.finalResult());

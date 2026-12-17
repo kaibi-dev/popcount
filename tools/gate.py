@@ -28,7 +28,7 @@ PC_REL = ROOT / "zig-out" / "popcount.exe"
 # Architecture budgets — tighten these at every refactor milestone; NEVER loosen!
 BUDGETS = {
     "world_scc": 13,
-    "attack_fields": 191,
+    "attack_fields": 70,
     "world_fields": 94,
 }
 

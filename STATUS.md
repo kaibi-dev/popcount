@@ -23,12 +23,12 @@ python tools/gate.py --cross   # Include x86_64-linux-gnu, aarch64-linux-gnu, aa
 
 ## Architecture Refactor Progress
 
-| Metric | Pre-Refactor (`093f29b`) | Current (`17aff3d`) | Target |
+| Metric | Pre-Refactor (`093f29b`) | Current (`4a4de89`) | Target |
 | --- | ---: | ---: | --- |
 | `World` SCC cycle size | 116 files | **13 files** | < 15 files (zero `catalog/`/`assets/`/`ingest/` in cycle) — **DONE** |
 | Cross-platform math | Windows `ucrtbase` only | **Pure-Zig UCRT-exact f32 (0 ULP)** | Bit-exact on Win/Linux/macOS, zero `ucrtbase` link — **DONE** |
 | `World` fields / scheduling | 96 fields, 5-stream merge | **94 fields, unified `ProcessList`** | Unified creation-ordered `ProcessList` — **DONE** |
-| `model.Attack` fields | 191 flat fields | 191 flat fields | Composable `AttackBehavior` pipeline (Step 5) |
+| `model.Attack` fields | 191 flat fields | **70 fields + 122 `AttackBehavior` variants** | Composable `AttackBehavior` pipeline (PCAT 117) — **DONE** |
 
 ## Open Parity Failures (12 Active + 1 Unbound Owner)
 

@@ -62,7 +62,7 @@ fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
 
 // BadImmunity.FilterMutation (131d2a0) reads the two string lists from
 // BloonMutatorData in the build 27219645 game_data_assets_all bundle.
-fn badRejects(id: []const u8) bool {
+pub fn badRejects(id: []const u8) bool {
     if (std.mem.startsWith(u8, id, "Wind")) return true;
     const tags = [_][]const u8{
         "Slow",                         "Knockback",                "Stun",              "Ice:Regular",       "Ice:Super",               "AbsoluteZero:Regular",

@@ -60,6 +60,164 @@ fn setup(a: std.mem.Allocator, layers: []const model.Layer, effects: []const sta
     }, &.{.{ .count = 0, .height_count = 0, .heights = null, .points = &.{} }});
 }
 
+test "offset attack aims from its independent origin and can eject there" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var local = attack;
+    local.eject = .{ 0, 2, 0 };
+    var primary = w.data.weapons[0];
+    primary.controller = true;
+    var secondary = primary;
+    secondary.controller = false;
+    secondary.slot = 1;
+    secondary.attack = 1;
+    w.data.weapons = &.{ primary, secondary };
+    var cycles = [_]weapons.Cycle{ w.cycles[0], w.cycles[0] };
+    w.cycles = &cycles;
+    cycles[0].heading = 90;
+    w.bloons.items[0].pos = .{ .x = 3, .y = 5 };
+    for ([_]bool{ false, true }, 0..) |eject, i| {
+        local.behaviors = &.{.{ .attack_origin = .{ .offset = .{ 3, 0 }, .independent = true, .eject = eject } }};
+        w.data.attacks = &.{ attack, local };
+        try weapons.advance(&cycles[1], &w, 1, .{ .id = host.id });
+        try equal(90, cycles[0].heading);
+        try equal(0, cycles[1].heading);
+        try equal(@as(f32, if (eject) 3 else 0), w.shots.items[i].pos.x);
+        try equal(2, w.shots.items[i].pos.y);
+        w.tick += attack.period;
+    }
+}
+
+test "a secondary using main rotation borrows the heading during a throw" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var primary = attack;
+    primary.behaviors = &.{.{ .rotate_during_throw = true }};
+    var secondary = attack;
+    secondary.behaviors = &.{.{ .use_main_rotation = true }};
+    w.data.attacks = &.{ primary, secondary };
+    var pair = [_]model.Weapon{ w.data.weapons[0], w.data.weapons[0] };
+    pair[0].controller = true;
+    pair[1].attack = 1;
+    pair[1].slot = 1;
+    pair[1].scrapper = 0;
+    w.data.weapons = &pair;
+    var states = [_]@import("../towers/scrapper.zig").State{.{ .direction = .{}, .scrap = 0 }};
+    w.scrappers = &states;
+    var cycles = [_]weapons.Cycle{ w.cycles[0], w.cycles[0] };
+    w.cycles = &cycles;
+    cycles[0].heading = 90;
+    cycles[0].pending = .{ .id = host.id };
+    w.bloons.items[0].pos.y = 5;
+    try weapons.advance(&cycles[1], &w, 1, .{ .id = host.id });
+    try equal(1, w.shots.items[0].dir.x);
+    cycles[0].pending = null;
+    w.tick += attack.period;
+    try weapons.advance(&cycles[1], &w, 1, .{ .id = host.id });
+    try equal(1, w.shots.items[1].dir.y);
+}
+
+test "air rotation yields to a shorter live attack and releases it on target loss" {
+    const air = @import("../towers/air/air.zig");
+    const specs = @import("../catalog/types/air.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    const cfg = specs.Config{ .circle = 20, .speed = 60, .turn = 1 };
+    const wing = try cfg.setup(.First, .{}, 0, &.{}, 0);
+    var aircraft = [_]specs.State{wing.initial};
+    w.aircraft = &aircraft;
+    aircraft[0].pos = .{ .x = 7 };
+    var gun = attack;
+    gun.behaviors = &.{.{ .rotate_air_unit = .{ .center = false } }};
+    var missile = gun;
+    missile.reach *= 2;
+    w.data.attacks = &.{gun};
+    var pilot = w.data.weapons[0];
+    pilot.air = 0;
+    w.data.weapons = &.{pilot};
+    w.cycles[0].tracked = .{ .id = host.id, .offset = .{} };
+    air.faceTarget(&w, pilot, &gun, .{ .x = 7, .y = 1 });
+    air.faceTarget(&w, pilot, &missile, .{ .x = 8 });
+    try equal(0, aircraft[0].angle);
+    w.bloons.items[0].hp = 0;
+    air.faceTarget(&w, pilot, &missile, .{ .x = 8 });
+    try equal(90, aircraft[0].angle);
+    const edge = air.pursuitPoint(.{ .x = 147 }, .{ .x = 153, .y = 8 }).?;
+    try equal(150, edge.x);
+    try equal(9, edge.y);
+    try expect(air.pursuitPoint(.{ .x = 151 }, .{ .x = 160 }) == null);
+}
+
+test "Strong potion morph credits the removed subtree and preserves the final red" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var strong = layer;
+    strong.danger = 2;
+    strong.morphable = true;
+    strong.total_layers = 7;
+    strong.below = 6;
+    var w = try setup(arena.allocator(), &.{ layer, strong }, &.{});
+    var potion = attack;
+    potion.behaviors = &.{.{ .morph = 0 }};
+    w.data.attacks = &.{potion};
+    var weapon = w.data.weapons[0];
+    weapon.mode = .Strong;
+    w.data.weapons = &.{weapon};
+    try w.addBloon(.{ .id = 2, .path = 0, .layer = 1, .hp = 1, .pos = .{ .x = 5 }, .distance = 10 });
+    try weapons.advance(&w.cycles[0], &w, 0, null);
+    try equal(2, w.shots.items[0].target);
+    try damage.strike(&w, &w.shots.items[0], 1);
+    try equal(0, w.bloons.items[1].layer);
+    try equal(1, w.bloons.items[1].hp);
+    try equal(6, w.cycles[0].pops);
+    try equal(6, w.cycles[0].damage);
+}
+
+test "scrap display draws XYZ for each nonzero addition even at capacity" {
+    const scrapper = @import("../towers/scrapper.zig");
+    var rng = @import("../core/random.zig").Stream.init(42);
+    var expected = rng;
+    var state = scrapper.State{ .direction = .{}, .scrap = 0 };
+    scrapper.addScrap(&state, &rng, 1, 0, 3);
+    scrapper.addScrap(&state, &rng, 1, 1, null);
+    try equal(expected.draws, rng.draws);
+    scrapper.addScrap(&state, &rng, 1, 3, 0);
+    for (0..3) |_| _ = expected.double();
+    try equal(1, state.scrap);
+    try equal(expected.next(), rng.next());
+}
+
+test "a slow mutation rejected by BAD immunity excludes only the BAD tag" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Node = @import("../ingest/json.zig").Node;
+    var layers = @import("../ingest/layers.zig").Table{ .a = a, .source = .{}, .info = &.{}, .layers = &.{}, .order = &.{} };
+    var bad = layer;
+    bad.tags = try layers.tag("Bad");
+    bad.bad = true;
+    var w = try setup(arena.allocator(), &.{ layer, bad }, &.{});
+    var zone = w.data.zones[0];
+    zone.grow = false;
+    zone.scale = 0.5;
+    const rule = try Node.parse(a,
+        \\{"name":"ScrapperSlow","exclude":["Boss"],"grow":false}
+    );
+    zone.exclude = try @import("../ingest/support.zig").zoneExclusions(&layers, rule);
+    try expect(zone.exclude & try layers.tag("Boss") != 0);
+    w.data.zones = &.{zone};
+    var ordinary = host;
+    var immune = host;
+    immune.layer = 1;
+    _ = try bloon.move(&ordinary, &w);
+    _ = try bloon.move(&immune, &w);
+    try equal(0.5, ordinary.zone_scale);
+    try equal(1, immune.zone_scale);
+}
+
 test "locked process registrations and their forks drain independently in creation order" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

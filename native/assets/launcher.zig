@@ -82,6 +82,7 @@ pub fn loadout(c: *const Compiler, w: Record, p: ?Record, e: ?Record) !Node {
         .ejectX = w.value("ejectX"),
         .ejectY = w.value("ejectY"),
         .ejectZ = w.value("ejectZ"),
+        .useAttackPosition = w.truth("useAttackPosition"),
         .fireWithoutTarget = w.value("fireWithoutTarget"),
         .salvo = try emit.sequence(c, w, e),
         .emission = if (e) |v| v.kind() else null,
@@ -207,7 +208,8 @@ pub fn attack(c: *const Compiler, model: Record, marking: bool) !Node {
     const required = if (gate) |q| try q.find("filters", "FilterIfAttackHasTargetModel") else null;
     const minimum = try model.behavior("AttackMinimumRangeModel");
     const invisible = if (gate) |q| try q.find("filters", "FilterInvisibleModel") orelse try q.find("filters", "FilterInvisibleSubIntelModel") else null;
-    const rotation = try model.behavior("RotateToTargetModel");
+    const local = try model.behavior("RotateToTargetAttackOffsetModel");
+    const rotation = local orelse try model.behavior("RotateToTargetModel");
     const elite = try model.behavior("TargetEliteTargettingModel");
     const pointer = try model.behavior("RotateToPointerModel");
     const track = try model.behavior("TargetTrackModel");
@@ -243,6 +245,12 @@ pub fn attack(c: *const Compiler, model: Record, marking: bool) !Node {
     var it = try model.children("weapons");
     while (try it.next()) |w| try out.add(a, &weapons, try weapon(c, w, model));
     var result = try out.fields(a, model, &.{ "range", "offsetX", "offsetY", "attackThroughWalls", "fixedRange", "framesBeforeRetarget" });
+    if (local) |q| try out.put(a, &result, "independentRotation", q.truth("alwaysIgnoreParentRotation"));
+    if (try model.behavior("RotateToTargetAirUnitModel") != null) try out.put(a, &result, "rotateAirUnit", true);
+    if (rotation) |q| {
+        if (q.truth("useMainAttackRotation")) try out.put(a, &result, "useMainRotation", true);
+        if (q.truth("onlyRotateDuringThrow")) try out.put(a, &result, "rotateDuringThrow", true);
+    }
     if (try model.behavior("TargetFirstWithPreferenceModel")) |v| try out.put(a, &result, "preference", try v.values("priorityBloonTagsList"));
     try out.extend(a, &result, .{
         .name = model.name(),

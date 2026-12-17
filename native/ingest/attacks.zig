@@ -430,6 +430,10 @@ fn base(a: Allocator, r: Node, role: Role, slots: *model.AttackBehavior.Builder)
     try r.assign(a, slots, .{
         .projectile_fan = "projectileFan",
         .share_sight = "shareSight",
+        .rotate_air_unit = "rotateAirUnit",
+        .attack_origin = "attackOrigin",
+        .use_main_rotation = "useMainRotation",
+        .rotate_during_throw = "rotateDuringThrow",
         .trojan = "trojan",
         .random_rate = "randomRate",
         .below_life = "belowLife",

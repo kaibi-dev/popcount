@@ -557,6 +557,10 @@ pub const Inputs = struct {
                     if (id != none and id >= inputs.attacks.len) return error.InvalidLine;
                 }
             }
+            if (a.get(.scrap_collection)) |c| {
+                if (c.layers.len != inputs.layers.len) return error.InvalidScrapper;
+                for (c.layers) |id| if (id != none and id >= inputs.layers.len) return error.InvalidScrapper;
+            }
             for (a.value(.cleanses)) |c| {
                 if (c.layers.len != inputs.layers.len or (c.lead != 0 and c.pop >= inputs.attacks.len)) return error.InvalidCleanse;
                 for (c.layers) |id| if (id != none and id >= inputs.layers.len) return error.InvalidCleanse;

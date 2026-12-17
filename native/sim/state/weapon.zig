@@ -29,6 +29,7 @@ pub const Cycle = struct {
     limited_until: u32 = 0,
     next_site: u32 = 0,
     heading: f32 = 0,
+    tracked: ?struct { id: u32, offset: Vec } = null,
     spin: f32 = 0,
     psi_ready: u32 = 0,
     ready: u32,

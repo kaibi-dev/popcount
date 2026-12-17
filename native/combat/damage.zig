@@ -73,6 +73,9 @@ fn morph(world: *World, shot: *const Shot, b: *bloon.Bloon, to: u32) !void {
             health = original.hp;
         }
         world.cycles[shot.weapon].damage += (original.below + health) -| 1;
+        // MorphBloon.Collide (ff4a00) follows the tracking credit with
+        // Bloon.Damage for the full subtree except the surviving red.
+        world.cycles[shot.weapon].pops += layer.total_layers -| 1;
     }
     b.restored = 0;
     b.orient(180);
@@ -291,9 +294,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         if (c.storage and collector != model.none) {
             const cycle = &world.cycles[shot.weapon];
             const quantity = if (c.on_damage) cycle.damage - before else cycle.pops - pops;
-            const state = &world.scrappers[collector];
-            const added: f32 = @floatFromInt(quantity * c.per_layer);
-            state.scrap = @min(world.data.scrappers[collector].max_scrap, state.scrap + added);
+            @import("../towers/scrapper.zig").collect(world, collector, a, &world.bloons.items[target], hit_id, c.per_layer, quantity);
         }
     }
     if (momentum != model.none) {

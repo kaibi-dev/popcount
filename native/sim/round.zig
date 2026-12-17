@@ -207,9 +207,9 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             for (self.sequences) |s| if (s.owner == w.owner and s.phase < s.count) continue :weapons;
         }
         // FireFromAirUnit.EmitPosition/EmitRotation (f9c9e0/f9caf0)
-        // read the live transform. The path controller's weapon runs
-        // before PathMovement.Process (10a57a0), including at placement.
-        const path_controller = w.controller and w.air != model.none and self.data.aircraft[w.air].plane != null;
+        // read the live transform. The controller fires before path
+        // or target-facing heli movement, then sibling weapons fire.
+        const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or self.attack(w.attack).has(.rotate_air_unit));
         defer if (path_controller) air.advance(&self.aircraft[w.air], self, w.*);
         // TowerCreateTower registers the permanent flyer during
         // the first pass, after the path has reserved its wave.
@@ -239,7 +239,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         if (w.scrapper != model.none) {
             const state = &self.scrappers[w.scrapper];
             if (w.controller) try @import("../towers/scrapper.zig").advance(state, self, &self.data.scrappers[w.scrapper]);
-            if (state.paused) continue;
+            if (state.paused and w.controller) continue;
         }
         const winding = cycle.pending != null;
         try weapon.advance(cycle, self, @intCast(i), null);
@@ -369,9 +369,9 @@ fn process(self: *World, comptime between_rounds: bool) !void {
     try list.indexShots(self.shots.items);
     var next_sentry: usize = 0;
     const sentry_end = self.sentries.items.len;
-    for (list.active.items) |entry| {
-        if (between_rounds and entry != .shot) continue;
-        switch (entry) {
+    for (list.active.items) |*entry| {
+        if (between_rounds and entry.* != .shot) continue;
+        switch (entry.*) {
             .bloon => |id| try moveBloon(self, list.bloons.get(id) orelse continue),
             .shot => |id| {
                 const i = list.shots.get(id) orelse continue;
@@ -400,6 +400,15 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                 const wing = &self.aircraft[slot.air];
                 if (slot.controller) air.advance(wing, self, slot);
                 if (!wing.parked) try weapon.advance(&self.cycles[i], self, i, null);
+            },
+            .suction => |id| {
+                const i = list.bloons.get(id) orelse continue;
+                const b = &self.bloons.items[i];
+                if (b.held_by == model.none or b.wind_step != 0 or b.hp == 0) {
+                    // Wind joins after release and takes its first step next tick.
+                    b.held_by = model.none;
+                    entry.suction = model.none;
+                } else @import("../towers/scrapper.zig").move(&self.scrappers[b.held_by], self, b);
             },
             .timed_effect => |timer| {
                 const i = list.bloons.get(timer.bloon) orelse continue;

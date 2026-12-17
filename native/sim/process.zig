@@ -12,6 +12,7 @@ pub const Entry = union(enum) {
     shot: u32,
     sentry: u32,
     child_weapon: u32,
+    suction: u32,
     timed_effect: struct { bloon: u32, order: u64 },
 };
 
@@ -113,6 +114,10 @@ pub const ProcessList = struct {
             switch (entry) {
                 .bloon => |id| if (!list.bloons.contains(id)) continue,
                 .shot => |id| if (!list.shots.contains(id)) continue,
+                .suction => |id| {
+                    const i = list.bloons.get(id) orelse continue;
+                    if (world.bloons.items[i].held_by == none) continue;
+                },
                 .sentry => |id| _ = sentryIndex(world.sentries.items, &sentry, id) orelse continue,
                 .child_weapon => |slot| if (slot == none) continue,
                 .timed_effect => |timer| {
@@ -178,6 +183,9 @@ pub const ProcessList = struct {
         }
         for (bloons[bi..]) |*b| try list.register(.{ .bloon = b.id });
         for (shots[si..]) |*shot| try list.register(.{ .shot = shot.id });
+        for (bloons) |*b| if (b.held_by != none) {
+            try list.register(.{ .suction = b.id });
+        };
         // PCAT 96 has deadlines but no delegate identity. Give each live
         // timer a private identity without mutating the shared catalog.
         for (bloons) |*b| {

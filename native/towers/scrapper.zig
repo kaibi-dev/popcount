@@ -15,6 +15,36 @@ pub const Snapshot = specs.Snapshot;
 pub const Setup = specs.Setup;
 pub const State = @import("../sim/state/towers.zig").Scrapper.State;
 
+// AddScrap (102b4e0) spawns a particle even if the addition is clamped.
+// SpawnFromBloon (102a980) draws XYZ before multiplying by randomSpread.
+pub fn addScrap(self: *State, rng: *@import("../core/random.zig").Stream, cap: f32, amount: u64, spread: ?f32) void {
+    if (amount == 0) return;
+    self.scrap = @min(cap, self.scrap + @as(f32, @floatFromInt(amount)));
+    if (spread != null) {
+        for (0..3) |_| _ = rng.double();
+    }
+}
+
+// AddToScrapper.Collide (fa9490) awards scrap for removing camo or
+// regrow separately from the amount credited for damage or pops.
+pub fn collect(world: *World, index: u32, a: *const model.Attack, victim: *Bloon, hit_id: u32, per_layer: u32, quantity: u64) void {
+    const state = &world.scrappers[index];
+    const cap = world.data.scrappers[index].max_scrap;
+    const collection = a.get(.scrap_collection);
+    const spread = if (collection) |c| c.spread else null;
+    if (collection != null and victim.id == hit_id and victim.hp != 0) {
+        const replacement = collection.?.layers[victim.layer];
+        if (replacement != victim.layer and replacement != model.none) {
+            victim.changeLayer(world.data.layers, replacement, false);
+            victim.speed = null;
+            victim.regrow_in = 0;
+            victim.lost = &.{};
+            addScrap(state, &world.rng, cap, per_layer, spread);
+        }
+    }
+    addScrap(state, &world.rng, cap, quantity * per_layer, spread);
+}
+
 fn heldSlot(self: *State, id: u32) ?*Held {
     for (self.queue.items) |*item| if (item.id == id) return item;
     return null;
@@ -35,6 +65,9 @@ pub fn attach(self: *State, world: *World, index: u32, enemy: *Bloon) !void {
     if (enemy.offTrack() or !hasRoom(self, world, &world.data.scrappers[index], world.data.layers[enemy.layer].moab)) return;
     try self.queue.append(world.alloc, .{ .id = enemy.id });
     enemy.held_by = index;
+    // ScrapperBloonBehavior.Process joins the locked process list on
+    // contact. Normal path movement stops immediately, suction starts next tick.
+    try world.process_list.register(.{ .suction = enemy.id });
 }
 
 pub fn inherit(self: *State, world: *World, parent: u32, enemy: *Bloon) !void {
@@ -47,13 +80,17 @@ pub fn inherit(self: *State, world: *World, parent: u32, enemy: *Bloon) !void {
             var copy = source.*;
             copy.id = enemy.id;
             try self.queue.append(world.alloc, copy);
+            try world.process_list.register(.{ .suction = enemy.id });
             return;
         }
     }
     if (moab) {
         enemy.held_by = model.none;
         enemy.pos = world.data.paths[enemy.path].point(world.caches[enemy.path], enemy.distance);
-    } else release(world, setup, enemy, 0);
+    } else {
+        release(world, setup, enemy, 0);
+        enemy.held_by = model.none;
+    }
 }
 
 fn suction(world: *const World, s: *const Setup) f32 {
@@ -86,8 +123,10 @@ pub fn move(self: *State, world: *World, b: *Bloon) void {
 }
 
 fn release(world: *World, s: *const Setup, b: *Bloon, elapsed: u32) void {
-    b.held_by = model.none;
-    if (b.hp == 0) return;
+    if (b.hp == 0) {
+        b.held_by = model.none;
+        return;
+    }
     const layer = world.data.layers[b.layer];
     const roll = world.rng.single();
     var distance: f32 = undefined;
@@ -169,7 +208,14 @@ pub fn advance(self: *State, world: *World, s: *const Setup) !void {
     }
     const cap: f32 = @floatFromInt(s.capacity);
     if (self.scrap > cap) self.scrap = @max(cap, self.scrap - s.decay);
-    self.paused = !hasRoom(self, world, s, false);
+    const pause = !hasRoom(self, world, s, false);
+    if (pause and !self.paused) {
+        // SetMainAttackPaused clears the frame targets of all sibling attacks.
+        for (world.data.weapons[0..world.data.firing], 0..) |other, slot| {
+            if (other.owner == owner.owner) world.cycles[slot].tracked = null;
+        }
+    }
+    self.paused = pause;
 }
 
 // ConvertScrapToCash (102ba50) splits generated income from deposited

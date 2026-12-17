@@ -69,6 +69,12 @@ fn cleanse(b: *Builder, projectile: Node, r: Node) !impact.Cleanse {
     const camo = try flags.hasString("cleanseCamo");
     if (!camo and !regrow and !fortified and !lead) return error.InvalidCleanse;
     const t = b.layers;
+    const ids = try replacements(b, camo, regrow, fortified);
+    return .{ .layers = ids, .damage = try requiresDamage(projectile, r), .exclude = try t.mask(r.get("exclude")) | try t.tag("Reanimated"), .require = try t.mask(r.get("explicit")), .lead = if (lead) try t.tag("Lead") else 0, .pop = if (lead) try b.periodic(1, 0, false, &.{}) else model.none };
+}
+
+fn replacements(b: *Builder, camo: bool, regrow: bool, fortified: bool) ![]const u32 {
+    const t = b.layers;
     const ids = try b.a.alloc(u32, t.info.len);
     for (t.info, ids) |q, *i| {
         var name = q.name;
@@ -77,13 +83,16 @@ fn cleanse(b: *Builder, projectile: Node, r: Node) !impact.Cleanse {
         if (fortified) name = try std.mem.replaceOwned(u8, b.a, name, "Fortified", "");
         i.* = t.lookup(name) orelse model.none;
     }
-    return .{ .layers = ids, .damage = try requiresDamage(projectile, r), .exclude = try t.mask(r.get("exclude")) | try t.tag("Reanimated"), .require = try t.mask(r.get("explicit")), .lead = if (lead) try t.tag("Lead") else 0, .pop = if (lead) try b.periodic(1, 0, false, &.{}) else model.none };
+    return ids;
 }
 
 pub fn apply(b: *Builder, r: Node, slots: *model.AttackBehavior.Builder) !void {
     const t = b.layers;
     const capture = r.get("scrapper");
     if (capture.exists()) slots.capture = .{ .ignore = try t.mask(capture.get("ignore")), .storage = try capture.read(bool, "scrap"), .per_layer = try capture.read(u32, "perLayer"), .on_damage = try capture.read(bool, "onDamage") };
+    if (slots.capture) |c| if (c.storage) {
+        slots.scrap_collection = .{ .spread = try r.read(?f32, "scrapSpread"), .layers = try replacements(b, true, true, false) };
+    };
     const scrap = r.get("scrapShot");
     if (scrap.exists()) slots.scrap = .{
         .threshold = try (try scrap.at(0)).number(f32),

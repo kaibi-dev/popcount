@@ -112,6 +112,7 @@ fn scrapper(c: *const Compiler, t: Record, b: Record) !Node {
         .blocks = b.value("moabsBlockBloons"),
         .damageCap = b.value("maxMoabDamage"),
         .displacement = b.value("moabDistanceMultiplier"),
+        .spread = if (display) |d| d.value("randomSpread") else .none,
         .storage = b.value("isScrapMode"),
         .maxScrap = try b.number("maxCapacity") * (1 + try b.number("overfillPercentage") / 100),
         .decay = try b.number("overfillDecayPerSecond") * @as(f32, 1.0 / 60.0),

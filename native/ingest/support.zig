@@ -10,6 +10,16 @@ const fx = @import("effects.zig");
 const Builder = @import("attacks.zig").Builder;
 const kind = enum { buff, zone, discount, stack, cashback };
 
+// SlowBloonsZone.BloonEnter (10c0f80) applies a named mutation.
+// Compile BAD immunity into the same tag test as explicit filters.
+pub fn zoneExclusions(layers: *@import("layers.zig").Table, q: Node) !u64 {
+    var exclude = try layers.mask(q.get("exclude"));
+    if (!try q.flag("grow") and @import("../bloons/status.zig").badRejects(try q.str("name"))) {
+        exclude |= try layers.tag("Bad");
+    }
+    return exclude;
+}
+
 pub const Groups = struct {
     tables: [5]std.StringHashMapUnmanaged(u8) = @splat(.empty),
 
@@ -65,7 +75,7 @@ pub const Groups = struct {
         for (zones, areas) |*out, q| out.* = try q.record(b.a, support.Zone, .{
             .group = try g.group(b, .zone, q),
             .include = try b.layers.mask(q.get("include")),
-            .exclude = try b.layers.mask(q.get("exclude")),
+            .exclude = try zoneExclusions(b.layers, q),
         });
         cfg.zones = zones;
         const dc = try t.items("discounts");

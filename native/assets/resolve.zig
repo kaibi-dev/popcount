@@ -68,6 +68,29 @@ fn zero(n: Node, key: Text) Node {
     return otherwise(n, key, out.integral(0));
 }
 
+// A single provider owns its priority even when the tower offers several.
+// With multiple providers the current tower selection still controls the attack.
+fn fixedTarget(behaviors: Node) !?Text {
+    var target: ?Text = null;
+    inline for (.{ "First", "Last", "Close", "Strong" }) |mode| {
+        if (try behaviors.hasString("Target" ++ mode ++ "Model") or try behaviors.hasString("Target" ++ mode ++ "PrioCamoModel")) {
+            if (target != null) return null;
+            target = mode;
+        }
+    }
+    return target;
+}
+
+test "sole attack provider overrides the tower selection" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const strong = try Node.parse(a, "[\"RotateToTargetModel\",\"TargetStrongModel\"]");
+    try std.testing.expectEqualStrings("Strong", (try fixedTarget(strong)).?);
+    const choice = try Node.parse(a, "[\"TargetFirstModel\",\"TargetStrongModel\"]");
+    try std.testing.expect(try fixedTarget(choice) == null);
+}
+
 pub fn weapon(a: Allocator, tower: Node, attack: Node, input: Node) anyerror!Node {
     return single(a, tower, attack, input, 0);
 }
@@ -147,6 +170,16 @@ fn single(a: Allocator, source: Node, attack: Node, input: Node, depth: u8) anye
     }
     try checkTarget(t, attack, w, air);
     var shot = try projectile.resolve(a, w, 0);
+    if (!air) if (try fixedTarget(attack.get("behaviors"))) |mode| try out.put(a, &shot, "fixedTarget", mode);
+    if (truth(w.get("scrapper"))) try out.put(a, &shot, "scrapSpread", t.get("traits").get("scrapper").get("spread"));
+    if (air and try attack.flag("rotateAirUnit")) try out.put(a, &shot, "rotateAirUnit", .{ .center = attack.get("priority").exists() });
+    if (try attack.flag("rotateDuringThrow")) try out.put(a, &shot, "rotateDuringThrow", true);
+    if (try attack.flag("useMainRotation")) try out.put(a, &shot, "useMainRotation", true);
+    if (attack.has("independentRotation")) try out.put(a, &shot, "attackOrigin", .{
+        .offset = .{ zero(attack, "offsetX"), zero(attack, "offsetY") },
+        .independent = try attack.flag("independentRotation"),
+        .eject = try w.flag("useAttackPosition"),
+    });
     if (truth(w.get("psi"))) {
         if (attack.get("elite").exists()) try out.put(a, &shot, "fixedTarget", "Elite");
         if (attack.get("preference").nonempty()) {
@@ -166,7 +199,7 @@ fn single(a: Allocator, source: Node, attack: Node, input: Node, depth: u8) anye
     if (try attack.flag("orbit")) try out.put(a, &shot, "orbit", true);
     if (attack.has("orbitDisplay")) try out.put(a, &shot, "orbitDisplay", attack.get("orbitDisplay"));
     if (attack.has("gateMana")) try out.extend(a, &shot, .{ .gateMana = attack.get("gateMana"), .manaChange = zero(w, "manaChange") });
-    const rotation = air or try attack.get("behaviors").hasString("RotateToTargetModel");
+    const rotation = air or attack.has("independentRotation") or try attack.get("behaviors").hasString("RotateToTargetModel");
     const sees = try shot.flag("camo");
     if (try attack.flag("inactiveCamoFilter")) try out.put(a, &shot, "inactiveCamoFilter", true);
     try out.put(a, &shot, "checkEject", !air and !try attack.get("behaviors").hasString("CheckTargetsWithoutOffsetsModel"));

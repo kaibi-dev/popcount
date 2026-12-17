@@ -29,6 +29,20 @@ pub const Heli = specs.Heli;
 const Fighter = specs.Fighter;
 const Pilot = specs.Pilot;
 
+// RotateToTargetAirUnit.ApplyRotation (110bdf0) faces the live target
+// from the aircraft transform. A shorter-range attack has priority.
+pub fn faceTarget(world: *World, w: model.Weapon, a: *const model.Attack, point: Vec) void {
+    for (world.data.weapons[0..world.data.firing], 0..) |other, i| {
+        if (other.air != w.air) continue;
+        const tracked = world.cycles[i].tracked orelse continue;
+        if (world.indexOf(tracked.id) == null) continue;
+        const sibling = world.attack(other.attack);
+        if (sibling.reach < a.reach and sibling.has(.rotate_air_unit)) return;
+    }
+    const air = &world.aircraft[w.air];
+    air.angle = point.sub(air.pos).rotation();
+}
+
 fn pilotTarget(p: Pilot, world: *const World) ?Vec {
     const i = world.indexOf(p.locked) orelse return null;
     const b = &world.bloons.items[i];
@@ -172,6 +186,31 @@ fn plane(self: *State, s: Setup, p: Plane, origin: Vec) void {
         @abs(deltaAngle(self.angle, angle)) < 25) self.following = true;
 }
 
+// PursuitSetting.GetPursuitDestination (1106350) wraps the remaining
+// travel along the first edge hit, in Map.WrapLineAroundMapEdge order.
+pub fn pursuitPoint(from: Vec, to: Vec) ?Vec {
+    if (@abs(to.x) <= 150 and @abs(to.y) <= 116) return to;
+    const delta = to.sub(from);
+    const edges = [_][4]f32{ .{ -150, -116, 300, 0 }, .{ 150, 116, 0, -232 }, .{ -150, 116, 300, 0 }, .{ -150, 116, 0, -232 } };
+    for (edges) |edge| {
+        const start = Vec{ .x = edge[0], .y = edge[1] };
+        const side = Vec{ .x = edge[2], .y = edge[3] };
+        const d = side.cross(delta);
+        if (d == 0) continue;
+        const diff = from.sub(start);
+        const t = (1 / d) * diff.cross(delta);
+        const u = (1 / d) * diff.cross(side);
+        if (t < 0 or t > 1 or u < 0 or u > 1) continue;
+        var hit = start.add(side.scaled(t));
+        const remaining = @sqrt(delta.len2()) - @sqrt(hit.sub(from).len2());
+        if (side.x == 0) {
+            hit.y += if (delta.y < 0) -remaining else remaining;
+        } else hit.x += if (delta.x < 0) -remaining else remaining;
+        return hit;
+    }
+    return null;
+}
+
 fn goalFor(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) Vec {
     if (s.drone) |drone| {
         const goal = @import("drones.zig").guide(&self.drone, world, drone, w, self.pos, h.pursuit.?, self.destination);
@@ -180,6 +219,7 @@ fn goalFor(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) Vec 
     }
     if (s.mode == .Pursuit and h.pursuit != null) {
         var best: f64 = std.math.inf(f64);
+        const last = self.destination;
         for (world.bloons.items) |b| {
             if (b.hp == 0 or b.invulnerable) continue;
             const layer = world.data.layers[b.layer];
@@ -191,7 +231,8 @@ fn goalFor(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) Vec 
             const reach = h.pursuit.? + layer.radius * 0.5;
             const d = @min(b.distance + reach, path.length);
             const cache = world.caches[b.path];
-            self.destination = if (world.cached) cache.sample(d) else path.point(cache, d);
+            const to = if (world.cached) cache.sample(d) else path.point(cache, d);
+            self.destination = pursuitPoint(b.pos, to) orelse last;
         }
         const target = self.destination orelse self.pos;
         return .{ .x = std.math.clamp(target.x, -150, 150), .y = std.math.clamp(target.y, -116, 116) };
@@ -245,6 +286,12 @@ fn heli(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) void {
     if (!s.reinforcement) {
         self.pos.x = std.math.clamp(self.pos.x, -150, 150);
         self.pos.y = std.math.clamp(self.pos.y, -116, 116);
+    }
+    // HeliMovement.UpdateRotation yields to applied attack rotations.
+    for (world.data.weapons[0..world.data.firing], 0..) |other, i| {
+        if (other.air != w.air) continue;
+        const tracked = world.cycles[i].tracked orelse continue;
+        if (world.indexOf(tracked.id) != null) return;
     }
     if (goal.sub(self.pos).len2() >= h.strafe * h.strafe)
         self.angle += deltaAngle(self.angle, unit.rotation()) * std.math.clamp(s.turn, 0, 1);

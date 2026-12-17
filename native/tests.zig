@@ -8,6 +8,7 @@ test {
     _ = @import("core/track.zig");
     _ = @import("core/random.zig");
     _ = @import("core/probe.zig");
+    _ = @import("assets/resolve.zig");
     _ = @import("ingest/impact.zig");
     _ = @import("offline/round_program.zig");
     _ = @import("sim/behavior_test.zig");

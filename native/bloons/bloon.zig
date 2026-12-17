@@ -51,11 +51,9 @@ pub fn approach(b: *Bloon, world: anytype, to: Vec, z: f32, step: f32, wind: boo
     const altitude = geometry.height(b, world);
     const dz = z - altitude;
     const squared = delta.len2() + dz * dz;
-    if (wind and squared <= step * 1.2 * step * 1.2) {
-        b.pos = to;
-        b.altitude = null;
-        return true;
-    }
+    // MoveWithWind.Process (135a620) removes the mutator without
+    // snapping. The next ordinary path step writes the track position.
+    if (wind and squared <= step * 1.2 * step * 1.2) return true;
     if (squared == 0) return true;
     const length = @sqrt(squared);
     const dir = Vec{ .x = delta.x / length, .y = delta.y / length };
@@ -238,10 +236,7 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     }
     if (b.lift != null) return true;
     if (b.trance) |*state| if (@import("../towers/heroes/trance.zig").move(state, b, world, layer)) return true;
-    if (b.held_by != model.none) {
-        @import("../towers/scrapper.zig").move(&world.scrappers[b.held_by], world, b);
-        return true;
-    }
+    if (b.held_by != model.none) return true;
     if (b.wind_step > 0) {
         const to = path.point(world.caches[b.path], b.distance);
         if (b.gliding) {

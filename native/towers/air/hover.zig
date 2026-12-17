@@ -56,9 +56,13 @@ pub fn advance(wing: *air.State, world: *const World, s: air.Setup, h: Setup, w:
     if (v.charged != 0) scale *= h.speed;
     const dt = scale * (1.0 / 60.0);
     const heading = @rem(wing.angle, 360);
-    const delta = air.deltaAngle(heading, target.sub(wing.pos).rotation());
+    const desired = target.sub(wing.pos).rotation();
+    const delta = air.deltaAngle(heading, desired);
     const turn = s.turn + (h.min_turn - s.turn) * (v.speed / s.speed);
-    wing.angle = heading + std.math.clamp(delta, -turn * dt, turn * dt);
+    // Math.MoveTowardsAngle (125f4d0) returns the original target when
+    // the turn fits in one step, even when crossing the wrap boundary.
+    const limit = turn * dt;
+    wing.angle = if (@abs(delta) < limit) desired else heading + std.math.clamp(delta, -limit, limit);
     const accel = if (@abs(delta) > h.decelerate * 0.5) -h.brake else h.accel;
     v.speed = std.math.clamp(v.speed + accel * dt, h.minimum, s.speed);
     // ApplyMovement samples forward before changing the rotation.

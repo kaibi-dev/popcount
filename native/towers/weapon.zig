@@ -34,8 +34,19 @@ const Target = struct {
     }
 };
 
+fn localOrigin(world: *const World, w: model.Weapon, a: *const model.Attack) Vec {
+    const origin = a.get(.attack_origin) orelse return w.pos;
+    var offset = Vec{ .x = origin.offset[0], .y = origin.offset[1] };
+    if (!origin.independent) {
+        if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main|
+            offset = offset.rotated(world.cycles[main].heading);
+    }
+    return w.pos.add(offset);
+}
+
 fn direction(world: *const World, w: model.Weapon, point: Vec) Vec {
-    const origin = Vec{ .x = w.pos.x, .y = if (world.cached) w.pos.y - 10 / track.camera else w.pos.y };
+    var origin = localOrigin(world, w, world.attack(w.attack));
+    if (world.cached) origin.y -= 10 / track.camera;
     return point.sub(origin);
 }
 
@@ -162,7 +173,18 @@ pub fn refreshRate(self: *Cycle, world: *const World, w: model.Weapon) void {
 
 pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !void {
     const w = &world.data.weapons[index];
-    if (world.attack(w.attack).get(.orbit_display)) |display| try self.blades.process(world, index, display);
+    const attack = world.attack(w.attack);
+    if (attack.get(.orbit_display)) |display| try self.blades.process(world, index, display);
+    // Rotation behaviors follow the frame target even during reload.
+    if (self.tracked) |t| if (world.indexOf(t.id)) |j| {
+        const point = world.bloons.items[j].pos.add(t.offset);
+        if (attack.has(.rotate_air_unit) and w.controller) {
+            @import("air/air.zig").faceTarget(world, w.*, attack, point);
+        } else if (attack.value(.use_main_rotation)) {
+            self.heading = direction(world, w.*, point).rotation();
+            if (w.scrapper != model.none) world.scrappers[w.scrapper].direction = Vec.forward(self.heading);
+        }
+    };
     // Weapon.Emit (f40350) carries frameTarget.lastBloonPosition.
     // During the windup keep the last valid position, before movement.
     if (self.pending) |aim| trackThrow(self, world, w.*, aim);
@@ -380,11 +402,28 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         }
     }
     if (!animation_done) self.had_valid_target = target != null;
+    if (a.get(.rotate_air_unit)) |rotation| {
+        // TargetFirstAirUnit.GetTarget (1114c00) supplies the center.
+        // The other aircraft settings may select a collision circle.
+        if (rotation.center) {
+            if (target) |*t| t.offset = .{};
+        }
+        // Several weapon slots can share one attack and frame target.
+        for (world.data.weapons[0..world.data.firing], 0..) |other, j| {
+            if (w.air != other.air or !std.mem.eql(u8, world.attack(other.attack).attack_name, a.attack_name)) continue;
+            world.cycles[j].tracked = if (target) |t| .{ .id = t.id, .offset = t.offset } else null;
+            break;
+        }
+    } else if (a.value(.use_main_rotation)) {
+        self.tracked = if (target) |t| .{ .id = t.id, .offset = t.offset } else null;
+    }
     const selected = target orelse {
         if (a.get(.ward)) |ward| self.ready = world.tick +| ward.retry;
         return;
     };
     var b = Target.resolve(world, selected) orelse return;
+    if (a.has(.rotate_air_unit) and b.index != null)
+        @import("air/air.zig").faceTarget(world, w, a, b.pos.add(selected.offset));
     if (self.sentry != model.none and a.rotates and b.index != null) parent_rotation = self.sentry_rotation;
     if (parent_rotation) |base| {
         // RotateToTarget.ApplyRotation (110ce60) stores the local
@@ -690,18 +729,30 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         null;
     const previous = if (!w.controller and display != null) world.cycles[display.?].heading else 0;
     var rotation: f32 = b.rotation orelse if (a.rotates or !world.cached) delta.rotation() else previous;
+    if (a.value(.use_main_rotation) and display != null) {
+        const main = &world.cycles[display.?];
+        // RotateToTarget.Process (110d630) lets a throwing main weapon
+        // turn the shared transform. Between throws it retains the last
+        // secondary aim until this emission updates the tower.
+        const primary = world.attack(world.data.weapons[display.?].attack);
+        rotation = if (main.pending != null or !primary.value(.rotate_during_throw)) previous else world.cycles[slot].heading;
+        world.cycles[slot].heading = delta.rotation();
+        if (w.scrapper != model.none) world.scrappers[w.scrapper].direction = Vec.forward(delta.rotation());
+    }
     const markers = a.value(.markers);
     const closest_marker = a.value(.closest_marker);
     // EmissionWithOffsets.Emit (f2d230) resolves FireFromAirUnit before
     // rotating both the marker offsets and the projectile direction.
-    if (a.airborne and (a.aim_at_bloon or (w.controller and world.aircraft[w.air].pilot != null) or
+    if (a.airborne and (a.has(.rotate_air_unit) or a.aim_at_bloon or (w.controller and world.aircraft[w.air].pilot != null) or
         (markers.len != 0 and !closest_marker))) rotation = world.aircraft[w.air].angle;
     // RotateToTarget.ApplyRotation (110ce60) adds additionalRotation
     // in degrees. GetEjectPosition (f40cb0) rotates by that stored angle
     // once. Composing two unit vectors rounds the ejection point twice.
     const mounted = rotation + a.mount;
     var dir = Vec.forward(mounted);
-    if (a.rotates and display != null) {
+    if (a.has(.attack_origin)) {
+        world.cycles[slot].heading = rotation;
+    } else if (a.rotates and display != null) {
         world.cycles[display.?].heading = rotation;
     } else if (w.controller and slot < world.cycles.len and b.index != null and !a.aim_at_bloon) {
         world.cycles[slot].heading = delta.rotation();
@@ -730,7 +781,8 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     const side = ejectOffset(if (circular) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
     // RandomTargetSpread.Emit (f3d0d0) passes its rotated marker to
     // BaseEmit directly. Without markers it uses the world eject point.
-    var pos = if (a.has(.dispersion) and markers.len != 0) side else w.pos.add(side);
+    const origin = if (a.get(.attack_origin)) |q| (if (q.eject) localOrigin(world, w, a) else w.pos) else w.pos;
+    var pos = if (a.has(.dispersion) and markers.len != 0) side else origin.add(side);
     if (circular and b.index != null and !a.arc_emission)
         dir = Vec.forward(point.sub(pos).rotation());
     if (a.mount != 0 or a.bearing != 0) {
@@ -748,6 +800,9 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         dir = emission.direction(a, roll, facing, i);
         pos = pos.add(roll.pos);
     }
+    // EmissionWithOffsets (f2d230) uses the direct target vector for
+    // the projectile while the marker follows the aircraft transform.
+    if (a.has(.rotate_air_unit) and markers.len != 0 and b.index != null) dir = normalized(point.sub(w.pos));
     // EmissionRotationOffBloonDirection.OnEmit (f2b5d0) reads the
     // live center from the bloon after resolving the eject transform.
     // This changes the projectile's direction without turning its owner.

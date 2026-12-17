@@ -7,8 +7,8 @@ Run the single authoritative gate:
 ```powershell
 python tools/gate.py           # Build + unit tests + architecture budgets + core replay suites
 python tools/gate.py --fast    # Build + unit tests + architecture budgets only
-python tools/gate.py --full    # Include long round-61 / round-100 / late-frame suites
-python tools/gate.py --cross   # Include x86_64-linux-gnu and aarch64-macos cross-compile checks
+python tools/gate.py --full    # Include long age104 / round-61 / round-100 / late-frame suites
+python tools/gate.py --cross   # Include x86_64-linux-gnu, aarch64-linux-gnu, aarch64-macos cross-compile
 ```
 
 | Suite | Baseline | Scope |
@@ -23,12 +23,12 @@ python tools/gate.py --cross   # Include x86_64-linux-gnu and aarch64-macos cros
 
 ## Architecture Refactor Progress
 
-| Metric | Pre-Refactor (`093f29b`) | Current | Target |
-| --- | ---: | ---: | ---: |
-| `World` SCC cycle size | 116 files | 116 files | < 15 files (zero `catalog/` in cycle) |
-| `model.Attack` fields | 191 | 191 | Composable behavior pipeline |
-| `World` fields | 96 | 96 | Unified `ProcessList` + subsystems |
-| Cross-platform math | Windows `ucrtbase` only | Windows `ucrtbase` only | Pure-Zig UCRT-exact f32 on Win/Linux/macOS |
+| Metric | Pre-Refactor (`093f29b`) | Current (`9cdaad0`) | Target |
+| --- | ---: | ---: | --- |
+| `World` SCC cycle size | 116 files | **13 files** | < 15 files (zero `catalog/`/`assets/`/`ingest/` in cycle) — **DONE** |
+| Cross-platform math | Windows `ucrtbase` only | **Pure-Zig UCRT-exact f32 (0 ULP)** | Bit-exact on Win/Linux/macOS, zero `ucrtbase` link — **DONE** |
+| `World` fields / scheduling | 96 fields, 5-stream merge | 96 fields | Unified creation-ordered `ProcessList` (Step 4) |
+| `model.Attack` fields | 191 flat fields | 191 flat fields | Composable behavior pipeline (Step 5) |
 
 ## Open Parity Failures (12 Active + 1 Unbound Owner)
 

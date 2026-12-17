@@ -27,7 +27,7 @@ PC_REL = ROOT / "zig-out" / "popcount.exe"
 
 # Architecture budgets — tighten these at every refactor milestone; NEVER loosen!
 BUDGETS = {
-    "world_scc": 116,
+    "world_scc": 13,
     "attack_fields": 191,
     "world_fields": 96,
 }
@@ -151,6 +151,7 @@ def check_build(release: bool) -> tuple[bool, str]:
         "cli",
         "lib",
         "tools",
+        "test",
         "check",
         "check-tools",
         "-Drecording=runs/calibration/logs-medium",
@@ -165,7 +166,7 @@ def check_build(release: bool) -> tuple[bool, str]:
 
 def check_cross() -> tuple[bool, list[str]]:
     errors = []
-    for target in ("x86_64-linux-gnu", "aarch64-macos"):
+    for target in ("x86_64-linux-gnu", "aarch64-linux-gnu", "aarch64-macos"):
         res = run_cmd(["zig", "build", "cli", "lib", "-Ddev", f"-Dtarget={target}"])
         if res.returncode != 0:
             errors.append(f"{target}: {(res.stderr or res.stdout).strip()[:400]}")

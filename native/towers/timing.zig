@@ -112,13 +112,17 @@ pub fn adjust(self: *State, world: *const World, w: model.Weapon, a: *const mode
     return .fromSeconds(seconds);
 }
 
-pub fn select(self: *State, world: *World, payload: u32) u32 {
+pub fn select(self: *State, world: *World, payload: u32, double_shot: bool) u32 {
     const rules = world.attack(payload).get(.rules) orelse return payload;
     const critical = rules.critical orelse return payload;
-    self.attempts += 1;
-    if (self.attempts > self.next_critical) {
-        self.next_critical = world.rng.between(critical.lower, critical.upper + 1);
-        self.attempts = 1;
+    // SpawnDart (f42d40) passes doubleShot through Emit (f40350).
+    // CritMultiplier.GetProjectile (f96120) reuses the first roll.
+    if (!double_shot) {
+        self.attempts += 1;
+        if (self.attempts > self.next_critical) {
+            self.next_critical = world.rng.between(critical.lower, critical.upper + 1);
+            self.attempts = 1;
+        }
     }
-    return if (self.attempts == self.next_critical) critical.payload else payload;
+    return if (self.attempts >= self.next_critical) critical.payload else payload;
 }

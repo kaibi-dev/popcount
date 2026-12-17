@@ -41,6 +41,38 @@ fn direction(world: *const World, w: model.Weapon, point: Vec) Vec {
 
 pub const Cycle = @import("../sim/state/weapon.zig").Cycle;
 
+const off_hand = "AttackModel_OffHandAttack_";
+
+fn normalized(v: Vec) Vec {
+    const length = @sqrt(v.len2());
+    return if (length == 0) .{} else .{ .x = v.x / length, .y = v.y / length };
+}
+
+// TargetRightHand.GetTargets (1120490) queries both suppliers on the
+// main attack. TargetLeftHand (1119930, 1119790) defaults to Strong
+// and reads the aim assigned to its side of the combined direction.
+fn handTargets(off: *Cycle, world: *World, w: model.Weapon, a: *const model.Attack) ?bloon.Aim {
+    const last = off.signal;
+    off.signal = null;
+    const right = bloon.select(world, w, a, null, null) orelse return null;
+    var other = w;
+    other.mode = .Strong;
+    const left = bloon.select(world, other, a, null, null) orelse return null;
+    const r = world.bloons.items[world.indexOf(right.id).?].pos.add(right.offset).sub(w.pos);
+    const l = world.bloons.items[world.indexOf(left.id).?].pos.add(left.offset).sub(w.pos);
+    const swap = r.cross(w.pos.add(normalized(r.add(l))).sub(w.pos)) > 0;
+
+    // RotateToMiddleOfTargets (110a530) runs during the main attack's
+    // setup, while the off hand still tracks its previous live target.
+    var facing = normalized(if (swap) l else r);
+    if (last) |s| if (world.indexOf(s.aim.id)) |i| {
+        facing = facing.add(normalized(world.bloons.items[i].pos.add(s.aim.offset).sub(w.pos)));
+    };
+    off.heading = facing.rotation();
+    off.signal = .{ .tick = world.tick, .aim = if (swap) right else left };
+    return if (swap) left else right;
+}
+
 fn alternate(self: *Cycle, world: *World, w: model.Weapon, a: *const model.Attack) ?bloon.Aim {
     for (world.data.weapons[0..world.data.firing], 0..) |*other, i| {
         if (other.owner != w.owner or world.attack(other.attack).value(.enables) != a.value(.requires)) continue;
@@ -235,6 +267,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             break;
         } else return;
     }
+    var parent_rotation: ?f32 = null;
     var target = if (forced != null) forced else self.pending;
     var lost_during_windup = false;
     if (a.airborne) {
@@ -312,6 +345,18 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         }
     } else if (target == null and world.corvus != null and world.corvus.?.slot == index) {
         target = @import("heroes/corvus.zig").hauntTarget(&world.corvus.?, world, w, a);
+    } else if (target == null and w.controller and index + 1 < world.data.firing and
+        world.data.weapons[index + 1].owner == w.owner and
+        std.mem.eql(u8, world.attack(world.data.weapons[index + 1].attack).attack_name, off_hand))
+    {
+        const off = &world.cycles[index + 1];
+        target = handTargets(off, world, w, a);
+        parent_rotation = off.heading;
+    } else if (target == null and std.mem.eql(u8, a.attack_name, off_hand)) {
+        if (self.signal) |signal| {
+            if (signal.tick == world.tick) target = signal.aim;
+        }
+        parent_rotation = self.heading;
     } else if (target == null) {
         const count_visible = a.has(.rules) and a.get(.rules).?.factors.len > 0;
         target = if (a.value(.requires) != 0) alternate(self, world, w, a) else bloon.select(world, w, a, null, if (count_visible) &count else null);
@@ -340,10 +385,10 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         return;
     };
     var b = Target.resolve(world, selected) orelse return;
-    if (self.sentry != model.none and a.rotates and b.index != null) {
+    if (self.sentry != model.none and a.rotates and b.index != null) parent_rotation = self.sentry_rotation;
+    if (parent_rotation) |base| {
         // RotateToTarget.ApplyRotation (110ce60) stores the local
         // angle first. UpdatePositionFromParent then adds the base.
-        const base = self.sentry_rotation;
         const heading = direction(world, w, b.pos.add(selected.offset)).rotation();
         b.rotation = base + (heading - base);
     }
@@ -456,7 +501,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         }
         var selected_weapon = w;
         if (alternate_attack != model.none) selected_weapon.attack = alternate_attack;
-        selected_weapon.attack = @import("timing.zig").select(&self.timing, world, selected_weapon.attack);
+        selected_weapon.attack = @import("timing.zig").select(&self.timing, world, selected_weapon.attack, self.volley != first_volley);
         const payload = world.attack(selected_weapon.attack);
         if (payload.get(.delayed)) |burst| {
             var pending = @import("air/air.zig").Burst{

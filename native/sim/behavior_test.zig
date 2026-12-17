@@ -363,6 +363,30 @@ test "falling projectiles expire before writing the contact height" {
     try equal(2, shot.height);
 }
 
+test "a split projectile inherits scale only on its first travel turn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var target = layer;
+    target.radius = 5;
+    var w = try setup(arena.allocator(), &.{target}, &.{});
+    var child = attack;
+    child.step = 0;
+    child.behaviors = &.{.{ .size_growth = .{ 1, 10, 60 } }};
+    w.data.attacks = &.{child};
+    try (projectile.Emission{ .weapon = 0, .attack = 0, .pos = .{ .x = 8 } }).release(&w);
+    try w.flush();
+    const shot = &w.shots.items[0];
+    shot.motion.size_base = 3;
+    try w.collisions.beginFill(w.alloc, 1);
+    w.collisions.add(0, host.pos, target.radius);
+    try projectile.checkCollisions(shot, &w);
+    try equal(1, w.bloons.items[0].hp);
+    try projectile.travel(shot, &w);
+    try equal(4, shot.radius);
+    try projectile.checkCollisions(shot, &w);
+    try equal(0, w.bloons.items[0].hp);
+}
+
 test "time scaled damage counts the emission frame and caps the multiplier" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -753,6 +777,58 @@ test "a split places siblings on their own bend and writes the shared collision 
     try equal(w.bloons.items[1].id, w.process_list.active.items[2].bloon);
 }
 
+test "paired hands assign First and Strong by side and turn from the previous off-hand aim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var strong = layer;
+    strong.danger = 2;
+    var w = try setup(arena.allocator(), &.{ layer, strong }, &.{});
+    var off = attack;
+    off.attack_name = "AttackModel_OffHandAttack_";
+    w.data.attacks = &.{ attack, off };
+    var pair = [_]model.Weapon{ w.data.weapons[0], w.data.weapons[0] };
+    pair[0].controller = true;
+    pair[1].attack = 1;
+    pair[1].slot = 1;
+    w.data.weapons = &pair;
+    w.data.firing = 2;
+    var cycles = [_]weapons.Cycle{ w.cycles[0], w.cycles[0] };
+    w.cycles = &cycles;
+    w.bloons.items[0].pos.y = 5;
+    try w.addBloon(.{ .id = 2, .path = 0, .layer = 1, .hp = 1, .pos = .{ .x = -5 }, .distance = 10 });
+    try weapons.advance(&cycles[0], &w, 0, null);
+    try weapons.advance(&cycles[1], &w, 1, null);
+    try equal(2, w.shots.items[0].target);
+    try equal(1, w.shots.items[1].target);
+    w.tick += attack.period;
+    w.bloons.items[1].pos.x = 5;
+    try weapons.advance(&cycles[0], &w, 0, null);
+    try weapons.advance(&cycles[1], &w, 1, null);
+    try equal(1, w.shots.items[2].target);
+    try equal(2, w.shots.items[3].target);
+    try equal(0, cycles[1].heading);
+}
+
+test "extra fractional emissions share the critical payload and counter" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.rate = 0.045;
+    a.behaviors = &.{.{ .rules = .{ .critical = .{ .lower = 2, .upper = 2, .payload = 1 } } }};
+    w.data.attacks = &.{ a, attack };
+    const cycle = &w.cycles[0];
+    cycle.fraction = 0.95;
+    cycle.timing.attempts = 1;
+    cycle.timing.next_critical = 2;
+    const draws = w.rng.draws;
+    try weapons.fireAs(cycle, &w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    try equal(2, w.shots.items.len);
+    for (w.shots.items) |shot| try equal(1, shot.attack);
+    try equal(2, cycle.timing.attempts);
+    try equal(draws, w.rng.draws);
+}
+
 test "the last brew charge buffs the projectile and expires before fire observation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -916,6 +992,54 @@ test "parallel volleys start on the right and apply both longitudinal offsets" {
     try equal(@as(f32, -1.5), last.x);
     try equal(@as(f32, -2), first.y);
     try equal(@as(f32, 0), offset(.{ .y = 1 }, .{ 0, 0, 0 }, 1, 0).x);
+}
+
+test "exhaust pierce enables the collision clock before landing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.collision_interval = 5;
+    a.behaviors = &.{.{ .arrival = .{
+        .samples = &.{ 0, 1 },
+        .collide = false,
+        .time = 0.03,
+        .speed = 0,
+        .expire = false,
+        .follow = false,
+        .rotate = false,
+    } }};
+    a.triggers = &.{.{
+        .kind = .exhaust_pierce,
+        .child = 1,
+        .at_bloon = false,
+        .pass_hits = false,
+        .every = 1,
+        .count = 2,
+        .cooldown = 2,
+        .rotation = false,
+        .pierce_fraction = 0,
+        .duration_fraction = 0,
+        .target_position = false,
+    }};
+    w.data.attacks = &.{ a, attack };
+    try (projectile.Emission{ .weapon = 0, .attack = 0, .pos = .{} }).release(&w);
+    try w.flush();
+    const shot = &w.shots.items[0];
+    shot.motion.duration = a.get(.arrival).?.time;
+    try w.collisions.beginFill(w.alloc, 0);
+    try projectile.checkCollisions(shot, &w);
+    try equal(0, shot.last_collision_check);
+    try projectile.travel(shot, &w);
+    try expect(!shot.motion.landed);
+    w.tick += 1;
+    try projectile.checkCollisions(shot, &w);
+    try equal(w.tick, shot.last_collision_check);
+    try projectile.travel(shot, &w);
+    try expect(shot.motion.landed);
+    w.tick += 1;
+    try projectile.checkCollisions(shot, &w);
+    try equal(w.tick - 1, shot.last_collision_check);
 }
 
 test "refresh and collision history reset on the projectile turn at the interval" {

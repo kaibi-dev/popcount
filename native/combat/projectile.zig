@@ -78,20 +78,16 @@ fn rejection(self: *const Shot, world: *const World, b: *const Bloon, a: *const 
 
 fn contact(self: *const Shot, world: *const World, b: *const Bloon, a: *const model.Attack) ?f64 {
     const layer = world.data.layers[b.layer];
-    return contactAt(self, world, b, a, &layer, self.radius * a.scale(self.elapsed + 1, self.motion.size_base));
-}
-
-fn contactAt(self: *const Shot, world: *const World, b: *const Bloon, a: *const model.Attack, layer: *const model.Layer, size: f32) ?f64 {
     if (layer.circles.len != 0) {
         for (layer.circles) |circle| {
-            const radius = size + (if (a.pierce_point) @as(f32, 0) else circle[2]);
+            const radius = self.radius + (if (a.pierce_point) @as(f32, 0) else circle[2]);
             if (b.pos.add(b.offset(world.collisionAxis(b.layer).*, circle)).sub(self.pos).len2() <= radius * radius) return 0;
         }
         return null;
     }
     const dx = @as(f64, b.pos.x) - self.pos.x;
     const dy = @as(f64, b.pos.y) - self.pos.y;
-    const radius = @as(f64, size) + (if (a.pierce_point) @as(f32, 0) else layer.radius);
+    const radius = @as(f64, self.radius) + (if (a.pierce_point) @as(f32, 0) else layer.radius);
     return if (dx * dx + dy * dy <= radius * radius) 0 else null;
 }
 
@@ -268,6 +264,18 @@ fn trackBurst(self: *Shot, w: *World, t: model.Trigger) !void {
     }
 }
 
+fn collisionEnabled(self: *const Shot, a: *const model.Attack, clock: u32) bool {
+    if (cooling(self, a, true)) return false;
+    // ExhaustPierce.Process (fca810) writes the flag after ArriveAtTarget
+    // (face00), even in flight. The previous turn's round clock plus one
+    // is today's clock. Before the first creation the timestamp is zero.
+    if (self.elapsed != 0) for (a.triggers) |rule| {
+        if (rule.kind == .exhaust_pierce) return clock >= rule.cooldown;
+    };
+    const arrival = a.get(.arrival) orelse return true;
+    return arrival.collide or self.motion.landed;
+}
+
 fn cooling(self: *const Shot, a: *const model.Attack, all: bool) bool {
     if (self.events.len == 0) return false;
     // CreateProjectileOnExhaustPierce.Collide and Process (fc9fc0,
@@ -307,14 +315,13 @@ fn hit(self: *Shot, world: *World, a: *const model.Attack, i: usize) !bool {
 }
 
 fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
-    const size = self.radius * a.scale(self.elapsed + 1, self.motion.size_base);
     {
         // CollideBloons (fb1290) advances the iterator only while
         // CollideBloon permits. Failed pierce cannot consume more RNG.
         // FilterOutTag.CantTargetMoab (f31160) also narrows the grid
         // search, before the per-contact filters are evaluated.
         const excludes_moabs = a.collision.moab == false or (a.collision.moab != true and a.collision.exclude & world.moab_tag != 0);
-        var contacts = world.collisions.query(self.pos, size, excludes_moabs, a.pierce_point);
+        var contacts = world.collisions.query(self.pos, self.radius, excludes_moabs, a.pierce_point);
         while (contacts.candidate()) |i| {
             // An inactive pooled object can become a live child during
             // this pass, before the old grid is refilled.
@@ -361,7 +368,7 @@ pub fn checkCollisions(self: *Shot, world: *World) !void {
         self.ttl = 0;
         return;
     }
-    if (a.owner_required and world.data.weapons[self.weapon].sold or a.scale(self.elapsed + 1, self.motion.size_base) <= 0) {
+    if (a.owner_required and world.data.weapons[self.weapon].sold) {
         self.ttl = 0;
         return;
     }
@@ -446,8 +453,8 @@ pub fn checkCollisions(self: *Shot, world: *World) !void {
     if (a.has(.trance)) @import("../towers/heroes/trance.zig").reposition(world, self);
     const waiting = if (a.get(.frost_tracking)) |q| self.elapsed <= q.delay else false;
     const blocked = waiting or a.value(.mine_delay) != 0 and @import("../towers/mines.zig").blocked(world, self);
-    if (self.pierce > 0 and !blocked and a.collidable and (!a.has(.arrival) or self.motion.landed or a.get(.arrival).?.collide) and
-        self.collisionDue(world.tick, a.collision_interval) and !cooling(self, a, true))
+    if (self.pierce > 0 and !blocked and a.collidable and collisionEnabled(self, a, world.clock) and
+        self.collisionDue(world.tick, a.collision_interval))
         try collide(self, world, a);
     // CollideBloon (fb0f30) calls Exhausted (fb1b00) before returning
     // from collision. Children start at the impact point, before the
@@ -561,6 +568,13 @@ pub fn travel(self: *Shot, world: *World) !void {
     if (self.motion.shard) |key| @import("../towers/frost.zig").orbit(world, self, key) else if (a.get(.frost_tracking)) |q| @import("../towers/frost.zig").advance(q, world, self, a) else flight.advance(&self.motion, self, world, a);
     if (world.map_actor) |s| if (s.active == self.id) @import("../maps/map_actor.zig").track(s, world, self);
     self.ttl -= 1;
+    // Initialise (fb2a40) sets the model radius. CreateBonusProjectile
+    // (fffa00) only transfers baseScale. Process (1000870) writes the
+    // radius seen by the next CollisionChecker pass (1271b20).
+    if (self.ttl != 0 and a.has(.size_growth)) {
+        const scale = a.scale(self.elapsed, self.motion.size_base);
+        if (scale <= 0) self.ttl = 0 else self.radius = a.radius * scale;
+    }
     if (self.ttl == 0 and self.motion.ally != 0 and a.has(.mixture)) {
         if (@import("../towers/mixture.zig").find(world, self.motion.ally)) |ally|
             ally.receive(a.get(.mixture).?, world.data.weapons[self.weapon].owner);

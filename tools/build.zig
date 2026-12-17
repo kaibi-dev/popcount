@@ -1,13 +1,12 @@
 //! Keep offline simulation builds independent of platform-specific tools.
 const std = @import("std");
 
-pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, dev: bool) void {
+pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, dev: bool) *std.Build.Step {
     const mod = b.createModule(.{
         .root_source_file = b.path("native/tools_main.zig"),
         .target = target,
         .optimize = optimize,
     });
-    if (target.result.os.tag == .windows) mod.linkSystemLibrary("ucrtbase", .{ .use_pkg_config = .no });
     const exe = b.addExecutable(.{
         .name = if (dev) "popcount-tools-dev" else "popcount-tools",
         .use_llvm = if (dev) false else null,
@@ -21,5 +20,7 @@ pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .root_module = mod,
     });
     const run = b.addRunArtifact(tests);
-    b.step("check-tools", "Exercise the local protocols without opening the game").dependOn(&run.step);
+    const check = b.step("check-tools", "Exercise simulation and local protocols without opening the game");
+    check.dependOn(&run.step);
+    return check;
 }

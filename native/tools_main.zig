@@ -49,19 +49,6 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test {
-    _ = @import("core/probe.zig");
-    _ = @import("ingest/impact.zig");
-    _ = @import("offline/round_program.zig");
-    _ = @import("sim/behavior_test.zig");
-    _ = @import("replay/evidence.zig");
-    _ = @import("economy/economy.zig");
-    _ = @import("combat/damage.zig");
-    _ = @import("towers/variants.zig");
-    _ = @import("towers/weapon.zig");
-    _ = @import("towers/deployment.zig");
-    _ = @import("bloons/status.zig");
-    _ = @import("combat/grid.zig");
-    _ = @import("combat/flight.zig");
     _ = @import("bridge/binding.zig");
     _ = @import("bridge/view.zig");
     _ = @import("bridge/checks.zig");

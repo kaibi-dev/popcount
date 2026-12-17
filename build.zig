@@ -5,7 +5,8 @@ pub fn build(b: *std.Build) void {
     const optimize = b.option(std.builtin.Optimize, "optimize", "debug, safe, fast or small") orelse .fast;
     const dev = b.option(bool, "dev", "Use Zig's fast development backend and separate outputs") orelse false;
     const name = if (dev) "popcount-dev" else "popcount";
-    const backend: ?bool = if (dev) false else null;
+    // Zig 0.17's AArch64 development backend can exhaust memory on this engine.
+    const backend: ?bool = if (dev) target.result.cpu.arch != .x86_64 else null;
     const lib = b.addLibrary(.{
         .name = name,
         .linkage = .dynamic,
@@ -25,11 +26,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    // Prefer the same single-precision math implementation as the Windows game.
-    if (target.result.os.tag == .windows) {
-        for ([_]*std.Build.Module{ lib.root_module, exe.root_module }) |module|
-            module.linkSystemLibrary("ucrtbase", .{ .use_pkg_config = .no });
-    }
     const library = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .prefix } });
     const cli = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .prefix }, .pdb_dir = .disabled });
     b.step("lib", "Build only the native library").dependOn(&library.step);
@@ -39,7 +35,18 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     checks(b, exe);
-    @import("tools/build.zig").install(b, target, optimize, dev);
+    const tests = b.addTest(.{
+        .name = "simulation",
+        .use_llvm = backend,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("native/tests.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const test_step = b.step("test", "Run core and simulation tests");
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+    @import("tools/build.zig").install(b, target, optimize, dev).dependOn(test_step);
     b.step("run", "Run the standalone simulator").dependOn(&run.step);
 }
 

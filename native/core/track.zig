@@ -9,15 +9,8 @@ pub const interval: f32 = 0.01;
 // Vector2.AngleBetween (12850f0) and Rotate (1285890) use single
 // precision CRT calls in the Windows build. Rounding a double instead
 // can change a homing shot by one float, then change a later collision.
-const windows = @import("builtin").os.tag == .windows;
-extern "ucrtbase" fn atan2f(y: f32, x: f32) callconv(.c) f32;
-extern "ucrtbase" fn sinf(angle: f32) callconv(.c) f32;
-extern "ucrtbase" fn cosf(angle: f32) callconv(.c) f32;
-
-fn bearing(y: f32, x: f32) f32 {
-    if (windows) return atan2f(y, x);
-    return @floatCast(std.math.atan2(@as(f64, y), @as(f64, x)));
-}
+const trig = @import("trig.zig");
+const bearing = trig.atan2f;
 
 pub const Vec = extern struct {
     x: f32 = 0,
@@ -42,9 +35,8 @@ pub const Vec = extern struct {
         return bearing(a.x, a.y) * degrees;
     }
     pub fn forward(angle: f32) Vec {
-        const r = angle * radians;
-        if (windows) return .{ .x = sinf(r), .y = cosf(r) };
-        return .{ .x = @floatCast(@sin(@as(f64, r))), .y = @floatCast(@cos(@as(f64, r))) };
+        const dir = trig.sincos(angle * radians);
+        return .{ .x = dir.sin, .y = dir.cos };
     }
     pub fn rotated(a: Vec, angle: f32) Vec {
         const dir = forward(angle);

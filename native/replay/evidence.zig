@@ -42,6 +42,96 @@ const Child = struct {
     damageDealt: u64,
     pops: u64,
 };
+// Match the observer's compact actor arrays without tokenizing every field
+// name. Only accept this exact JSON subset. The normal parser handles older
+// layouts, escapes, unknown fields and all syntax/type errors.
+const Compact = struct {
+    rest: Text,
+
+    fn take(c: *Compact, comptime literal: Text) bool {
+        if (!std.mem.startsWith(u8, c.rest, literal)) return false;
+        c.rest = c.rest[literal.len..];
+        return true;
+    }
+
+    fn digits(c: *Compact) bool {
+        const start = c.rest.len;
+        while (c.rest.len != 0 and std.ascii.isDigit(c.rest[0])) c.rest = c.rest[1..];
+        return c.rest.len != start;
+    }
+
+    fn value(c: *Compact, comptime T: type) ?T {
+        if (T == Text) {
+            if (!c.take("\"")) return null;
+            for (c.rest, 0..) |ch, i| {
+                if (ch == '"') {
+                    const text = c.rest[0..i];
+                    c.rest = c.rest[i + 1 ..];
+                    return text;
+                }
+                if (ch == '\\' or ch < 0x20 or ch >= 0x80) return null;
+            }
+            return null;
+        }
+        const start = c.rest;
+        _ = c.take("-");
+        if (!c.take("0") and !c.digits()) return null;
+        if (@typeInfo(T) == .int) return std.fmt.parseInt(T, start[0 .. start.len - c.rest.len], 10) catch null;
+        if (c.take(".") and !c.digits()) return null;
+        if (c.take("e") or c.take("E")) {
+            if (!c.take("-")) _ = c.take("+");
+            if (!c.digits()) return null;
+        }
+        return std.fmt.parseFloat(T, start[0 .. start.len - c.rest.len]) catch null;
+    }
+
+    fn array(c: *Compact, comptime T: type, a: Allocator) !?[]const T {
+        if (!c.take("[")) return null;
+        var items: std.ArrayList(T) = .empty;
+        if (c.take("]")) return &.{};
+        while (true) {
+            var row: T = undefined;
+            inline for (@typeInfo(T).@"struct".field_names, 0..) |key, i| {
+                const prefix = if (i == 0) "{\"" else ",\"";
+                const Field = @TypeOf(@field(row, key));
+                const Scalar = if (@typeInfo(Field) == .optional) @typeInfo(Field).optional.child else Field;
+                if (c.take(prefix ++ key ++ "\":")) {
+                    @field(row, key) = c.value(Scalar) orelse return null;
+                } else if (comptime std.mem.eql(u8, key, "z")) {
+                    row.z = null;
+                } else return null;
+            }
+            if (!c.take("}")) return null;
+            try items.append(a, row);
+            if (c.take("]")) return items.items;
+            if (!c.take(",")) return null;
+        }
+    }
+};
+
+fn ActorList(comptime T: type) type {
+    return struct {
+        items: []const T,
+
+        pub fn jsonParse(a: Allocator, scanner: *std.json.Scanner, options: std.json.ParseOptions) !@This() {
+            // Optional fields have already peeked the next token. Advance
+            // only on a complete match, letting Scanner handle both brackets
+            // so its nesting stack and surrounding object state stay intact.
+            var compact = Compact{ .rest = scanner.input[scanner.cursor..] };
+            if (try compact.array(T, a)) |items| {
+                _ = try scanner.next();
+                scanner.cursor = scanner.input.len - compact.rest.len - 1;
+                _ = try scanner.next();
+                return .{ .items = items };
+            }
+            return .{ .items = try std.json.innerParse([]const T, a, scanner, options) };
+        }
+    };
+}
+
+const RecordedBloon = struct { id: ?u32 = null, name: Text, hp: i64, x: f32, y: f32, z: ?f32 = null, distance: f32, path: Text, leak: f32 };
+const RecordedShot = struct { id: ?u32 = null, tower: u32, name: Text, pierce: f32, x: f32, y: f32, z: ?f32 = null };
+
 const Event = struct {
     children: ?[]const Child = null,
     parent: ?u32 = null,
@@ -59,8 +149,8 @@ const Event = struct {
     animationOffsetFrames: ?i32 = null,
     lastEmission: ?i32 = null,
     animationStartedAt: ?i32 = null,
-    bloons: ?[]const struct { id: ?u32 = null, name: Text, path: Text, hp: i64, distance: f32, x: f32, y: f32, z: ?f32 = null, leak: f32 } = null,
-    shots: ?[]const struct { id: ?u32 = null, tower: u32, name: Text, pierce: f32, x: f32, y: f32, z: ?f32 = null } = null,
+    bloons: ?ActorList(RecordedBloon) = null,
+    shots: ?ActorList(RecordedShot) = null,
 };
 test "native weapon clock can precede tick zero" {
     const event = try std.json.parseFromSlice(Event, std.testing.allocator,
@@ -88,12 +178,12 @@ const History = struct {
     }
 
     fn deinit(h: *History) void {
-        h.simulated.deinit(std.heap.page_allocator);
-        h.observed.deinit(std.heap.page_allocator);
+        h.simulated.deinit(std.heap.smp_allocator);
+        h.observed.deinit(std.heap.smp_allocator);
     }
 
     fn record(map: *Map, id: u32, label: u32) !void {
-        const slot = try map.getOrPut(std.heap.page_allocator, id);
+        const slot = try map.getOrPut(std.heap.smp_allocator, id);
         if (slot.found_existing) return error.DuplicateEntityId;
         slot.value_ptr.* = label;
     }
@@ -112,6 +202,18 @@ fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, history:
         }
     }
     const order = struct {
+        fn equal(x: T, y: T) bool {
+            inline for (@typeInfo(T).@"struct".field_names) |k| {
+                if (comptime std.mem.eql(u8, k, "id")) continue;
+                const a = @field(x, k);
+                const b = @field(y, k);
+                if (@TypeOf(a) == Text) {
+                    if (!std.mem.eql(u8, a, b)) return false;
+                } else if (a != b) return false;
+            }
+            return true;
+        }
+
         fn less(_: void, x: T, y: T) bool {
             inline for (@typeInfo(T).@"struct".field_names) |k| {
                 if (comptime std.mem.eql(u8, k, "id")) continue;
@@ -123,9 +225,18 @@ fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, history:
             return false;
         }
     };
-    std.mem.sortUnstable(T, actual, {}, order.less);
-    std.mem.sortUnstable(T, expected, {}, order.less);
-    for (actual, expected) |x, y| if (order.less({}, x, y) or order.less({}, y, x)) {
+    // Matching factory order proves multiset equality. Histories still
+    // require sorted equivalence classes even when rows already match.
+    if (history == null) {
+        for (actual, expected) |x, y| {
+            if (!order.equal(x, y)) break;
+        } else return;
+    }
+    if (actual.len > 1) {
+        std.mem.sortUnstable(T, actual, {}, order.less);
+        std.mem.sortUnstable(T, expected, {}, order.less);
+    }
+    for (actual, expected) |x, y| if (!order.equal(x, y) and (order.less({}, x, y) or order.less({}, y, x))) {
         inline for (@typeInfo(T).@"struct".field_names) |k| {
             if (comptime std.mem.eql(u8, k, "id")) continue;
             const a = @field(x, k);
@@ -181,8 +292,8 @@ const SentryShots = struct {
     current: History.Map = .empty,
 
     fn deinit(self: *SentryShots) void {
-        self.previous.deinit(std.heap.page_allocator);
-        self.current.deinit(std.heap.page_allocator);
+        self.previous.deinit(std.heap.smp_allocator);
+        self.current.deinit(std.heap.smp_allocator);
     }
 
     fn begin(self: *SentryShots) void {
@@ -226,7 +337,7 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
     const track = s.continuity;
     const d = m.data();
     const world = if (m.world) |*w| w else return error.MissingWorld;
-    const live = event.bloons orelse return error.MissingBloons;
+    const live = (event.bloons orelse return error.MissingBloons).items;
     const bloon_z = try hasHeight(live);
     if (level == .internal and live.len != 0 and !bloon_z) return error.MissingHeightEvidence;
     const expected = try a.alloc(Bloon, live.len);
@@ -268,7 +379,7 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
     };
     try compareRows(Bloon, "bloon", actual, expected[0..count], if (track) &s.bloons else null, &report.bloonContinuations);
     if (bloon_z) report.bloonHeights += count;
-    const shots = event.shots orelse return error.MissingShots;
+    const shots = (event.shots orelse return error.MissingShots).items;
     const shot_z = try hasHeight(shots);
     if (level == .internal and shots.len != 0 and !shot_z) return error.MissingHeightEvidence;
     const observed = try a.alloc(Shot, shots.len);
@@ -392,8 +503,8 @@ pub const Stream = struct {
     hasher: std.crypto.hash.sha2.Sha256 = .init(.{}),
     has_rng: ?bool = null,
     names: std.ArrayList(Text) = .empty,
-    strings: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
-    scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+    strings: std.heap.ArenaAllocator = .init(std.heap.smp_allocator),
+    scratch: std.heap.ArenaAllocator = .init(std.heap.smp_allocator),
     pending: std.ArrayList(Fire) = .empty,
     clocks: bool = false,
     last_round: u32 = 0,
@@ -404,11 +515,11 @@ pub const Stream = struct {
         s.bloons.deinit();
         s.shots.deinit();
         s.sentry_shots.deinit();
-        s.retired.deinit(std.heap.page_allocator);
+        s.retired.deinit(std.heap.smp_allocator);
         s.scratch.deinit();
-        s.names.deinit(std.heap.page_allocator);
+        s.names.deinit(std.heap.smp_allocator);
         s.strings.deinit();
-        s.pending.deinit(std.heap.page_allocator);
+        s.pending.deinit(std.heap.smp_allocator);
     }
 
     fn next(s: *Stream) !?Event {
@@ -615,7 +726,7 @@ pub const Stream = struct {
                 if (sentry.key(unit.id) == key) break;
             } else {
                 const raw = entry.key_ptr.*;
-                try s.retired.put(std.heap.page_allocator, raw, key);
+                try s.retired.put(std.heap.smp_allocator, raw, key);
                 _ = ids.remove(raw);
             }
         }
@@ -666,9 +777,9 @@ pub const Stream = struct {
                 if (s.level != .standard) {
                     if (!timed) return error.MissingFireClocks;
                     const name = e.name orelse return error.MissingWeaponName;
-                    try s.names.append(std.heap.page_allocator, try s.strings.allocator().dupe(u8, name));
+                    try s.names.append(std.heap.smp_allocator, try s.strings.allocator().dupe(u8, name));
                 }
-                try s.pending.append(std.heap.page_allocator, .{
+                try s.pending.append(std.heap.smp_allocator, .{
                     .owner = if (s.level == .internal) try fireOwner(m, ids, e) else 0,
                     .rate = e.RateFrames orelse return error.MissingRate,
                     .offset = e.animationOffsetFrames orelse return error.MissingOffset,

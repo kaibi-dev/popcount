@@ -249,8 +249,7 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
     m.events = events;
     const file = if (frames) |name| try cwd.openFile(io, name, .{}) else null;
     defer if (file) |f| f.close(io);
-    var buffer: [65536]u8 = undefined;
-    var reader: Io.File.Reader = if (file) |f| f.readerStreaming(io, &buffer) else undefined;
+    var reader: Io.File.Reader = if (file) |f| f.readerStreaming(io, try a.alloc(u8, 512 * 1024)) else undefined;
     var stream = evidence.Stream{ .reader = &reader.interface, .level = options.level, .continuity = options.level == .internal or options.continuity, .expected_hash = if (profile) |v| v.frame_hash else null };
     defer stream.deinit();
     if (progress.audit) |*audit| {

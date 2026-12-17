@@ -33,7 +33,7 @@ const usage =
     \\popcount run CATALOG [SEED]          write a greedy episode to stdout
     \\popcount verify CATALOG TRACE [--checkpoint FRAME]  check every decision boundary
     \\popcount compare CATALOG TRACE [FRAMES] [--events FIRST[:LAST[:SHOT]]]  validate agent or private engine evidence
-    \\popcount compare-suite MANIFEST     replay all recorded cases, emit JSONL
+    \\popcount compare-suite MANIFEST [--jobs N]  replay cases, emit JSONL in manifest order
     \\popcount live-labels CATALOG TRACE FRAMES  emit checked demonstrations
     \\popcount labels CATALOG TRACE        emit verified decision rows as JSONL
     \\popcount dataset NEW_DIR FIRST_SEED COUNT CATALOG... [--holdout MAP]
@@ -92,8 +92,10 @@ pub fn main(init: std.process.Init) !void {
         return w.flush();
     }
     if (std.mem.eql(u8, args[1], "compare-suite")) {
-        if (args.len != 3) return error.InvalidArguments;
-        return @import("replay/comparison_suite.zig").run(a, io, args[2], w);
+        if (args.len != 3 and (args.len != 5 or !std.mem.eql(u8, args[3], "--jobs"))) return error.InvalidArguments;
+        const jobs = if (args.len == 5) try std.fmt.parseInt(u32, args[4], 10) else 1;
+        if (jobs == 0) return error.InvalidArguments;
+        return @import("replay/comparison_suite.zig").run(a, io, args[2], jobs, w);
     }
     if (std.mem.eql(u8, args[1], "pack")) {
         if (args.len != 5) return error.InvalidArguments;

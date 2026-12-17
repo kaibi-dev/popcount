@@ -1,11 +1,7 @@
-"""Single authoritative build, architecture, and parity regression gate for Popcount.
+"""Build, check architecture budgets, and replay pinned parity suites.
 
-Replaces ad-hoc group* directory sprawl with one fast, parallel, deterministic gate:
-1. Static architecture guardrails (World SCC size, Attack/World struct field caps)
-2. Zig build + format + fixture checks (`zig build cli lib tools check check-tools -Ddev`)
-3. Zig unit tests (`zig build check-tools -Ddev`, or `zig build test` once extracted)
-4. Optional cross-platform compilation (`--cross`: x86_64-linux-gnu, aarch64-macos)
-5. Pinned parity regression suites executed in parallel chunks across CPU cores
+By default, use the dev backend for checks and Zig's cached ReleaseFast CLI
+for replays. Use --dev to avoid a cold LLVM build, or --fast to skip suites.
 """
 from __future__ import annotations
 
@@ -22,8 +18,9 @@ import time
 from collections import defaultdict
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PC_DEV = ROOT / "zig-out" / "popcount-dev.exe"
-PC_REL = ROOT / "zig-out" / "popcount.exe"
+EXE = ".exe" if os.name == "nt" else ""
+PC_DEV = ROOT / "zig-out" / f"popcount-dev{EXE}"
+PC_REL = ROOT / "zig-out" / f"popcount{EXE}"
 
 # Architecture budgets — tighten these at every refactor milestone; NEVER loosen!
 BUDGETS = {
@@ -79,8 +76,8 @@ LONG_SUITES = {
 }
 
 
-def run_cmd(cmd: list[str], *, check: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, check=check)
+def run_cmd(cmd: list[str], *, cwd: pathlib.Path = ROOT) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
 
 
 def measure_architecture() -> dict[str, int]:
@@ -149,7 +146,7 @@ def measure_architecture() -> dict[str, int]:
     }
 
 
-def check_build(release: bool) -> tuple[bool, str]:
+def check_build(release: bool, recordings_root: pathlib.Path = ROOT) -> tuple[bool, str]:
     cmd = [
         "zig",
         "build",
@@ -159,7 +156,7 @@ def check_build(release: bool) -> tuple[bool, str]:
         "test",
         "check",
         "check-tools",
-        "-Drecording=runs/calibration/logs-medium",
+        f"-Drecording={recordings_root / 'runs/calibration/logs-medium'}",
     ]
     if not release:
         cmd.append("-Ddev")
@@ -170,57 +167,47 @@ def check_build(release: bool) -> tuple[bool, str]:
 
 
 def check_cross() -> tuple[bool, list[str]]:
-    errors = []
-    for target in ("x86_64-linux-gnu", "aarch64-linux-gnu", "aarch64-macos"):
-        res = run_cmd(["zig", "build", "cli", "lib", "-Ddev", f"-Dtarget={target}"])
-        if res.returncode != 0:
-            errors.append(f"{target}: {(res.stderr or res.stdout).strip()[:400]}")
-    return len(errors) == 0, errors
+    targets = ("x86_64-linux-gnu", "aarch64-linux-gnu", "aarch64-macos")
+    with tempfile.TemporaryDirectory(prefix="popcount-cross-") as tmp:
+        def build(target: str) -> str:
+            res = run_cmd([
+                "zig", "build", "cli", "lib", "-Ddev", f"-Dtarget={target}",
+                "--prefix", str(pathlib.Path(tmp) / target),
+            ])
+            if res.returncode:
+                return f"{target}: {(res.stderr or res.stdout).strip()[:400]}"
+            return ""
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
+            errors = list(filter(None, pool.map(build, targets)))
+    return not errors, errors
 
 
-def _run_chunk(pc: pathlib.Path, chunk_path: pathlib.Path) -> tuple[int, int, str]:
-    res = run_cmd([str(pc), "compare-suite", str(chunk_path)])
-    rows = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
-    if not rows or "passed" not in rows[-1]:
-        return 0, 0, (res.stderr or res.stdout).strip()[:400]
-    summary = rows[-1]
-    return int(summary["passed"]), int(summary["failed"]), ""
-
-
-def run_suite_parallel(pc: pathlib.Path, name: str, cfg: dict, jobs: int) -> dict:
-    manifest = ROOT / cfg["manifest"]
-    if not manifest.exists():
+def run_suite_parallel(
+    pc: pathlib.Path, name: str, cfg: dict, jobs: int, recordings_root: pathlib.Path = ROOT,
+) -> dict:
+    manifest = recordings_root / cfg["manifest"]
+    if not manifest.is_file():
         return {"name": name, "ok": False, "error": f"Missing manifest {manifest}"}
-    cases = json.loads(manifest.read_text(encoding="utf-8-sig"))
     t0 = time.perf_counter()
-    workers = max(1, min(jobs, len(cases)))
-    # Round-robin shard so heavy cases spread across workers
-    shards: list[list[dict]] = [[] for _ in range(workers)]
-    for i, item in enumerate(cases):
-        shards[i % workers].append(item)
-
-    passed = 0
-    failed = 0
-    err = ""
-    with tempfile.TemporaryDirectory(prefix=f"popcount-gate-{name}-") as tmp:
-        tmp_dir = pathlib.Path(tmp)
-        chunk_paths = []
-        for idx, shard in enumerate(shards):
-            cp = tmp_dir / f"shard-{idx}.json"
-            cp.write_text(json.dumps(shard), encoding="utf-8")
-            chunk_paths.append(cp)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [pool.submit(_run_chunk, pc, cp) for cp in chunk_paths]
-            for fut in concurrent.futures.as_completed(futs):
-                p, f, e = fut.result()
-                passed += p
-                failed += f
-                if e and not err:
-                    err = e
-
+    res = run_cmd([str(pc), "compare-suite", str(manifest), "--jobs", str(jobs)], cwd=recordings_root)
     dt = time.perf_counter() - t0
-    if err:
-        return {"name": name, "ok": False, "seconds": round(dt, 2), "error": err}
+    try:
+        rows = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+        summary = rows.pop()
+        passed, failed = summary["passed"], summary["failed"]
+        # Legacy suites have known failures. Require a complete report even
+        # when the CLI exits with ComparisonFailed for those cases.
+        if (
+            passed != sum("report" in row for row in rows)
+            or failed != sum("failure" in row for row in rows)
+            or passed + failed != len(rows)
+            or bool(res.returncode) != bool(failed)
+        ):
+            raise ValueError("Inconsistent comparison summary")
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        error = (res.stderr or res.stdout).strip()[:400]
+        return {"name": name, "ok": False, "error": f"{exc}: {error}"}
     ok = passed >= cfg["min_pass"] and (passed + failed) == cfg["total"]
     return {
         "name": name,
@@ -238,10 +225,16 @@ def main() -> int:
     p.add_argument("--fast", action="store_true", help="Build + unit tests + architecture budgets only (no replay)")
     p.add_argument("--full", action="store_true", help="Also run long age104/round-61/round-100/late-frame suites")
     p.add_argument("--cross", action="store_true", help="Verify Linux & macOS cross-compilation")
-    p.add_argument("--release", action="store_true", help="Build & replay with LLVM ReleaseFast binary")
-    p.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4), help="Parallel compare-suite shards")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--release", action="store_true", help="Use LLVM ReleaseFast for checks and replays")
+    mode.add_argument("--dev", action="store_true", help="Use the development backend for checks and replays")
+    p.add_argument("--jobs", type=int, default=min(12, os.cpu_count() or 4), help="Native workers per suite")
+    p.add_argument("--recordings-root", type=pathlib.Path, default=ROOT, help="Directory containing runs/")
     p.add_argument("--suite", choices=list(SUITES) + list(LONG_SUITES), help="Run a single named replay suite")
     args = p.parse_args()
+    if args.jobs < 1:
+        p.error("--jobs must be positive")
+    recordings_root = args.recordings_root.resolve()
 
     failed = False
 
@@ -259,7 +252,7 @@ def main() -> int:
         print("  FAIL:", "; ".join(arch_violations), flush=True)
         failed = True
 
-    ok, msg = check_build(args.release)
+    ok, msg = check_build(args.release, recordings_root)
     print(f"[build+unit] {'PASS' if ok else 'FAIL'}", flush=True)
     if not ok:
         print(msg, flush=True)
@@ -274,7 +267,13 @@ def main() -> int:
             failed = True
 
     if not args.fast:
-        pc = PC_REL if args.release else PC_DEV
+        if not args.dev and not args.release:
+            # Let Zig validate the dependency graph, including build flags.
+            res = run_cmd(["zig", "build", "cli", "-Doptimize=fast"])
+            if res.returncode:
+                print((res.stderr or res.stdout).strip(), flush=True)
+                return 1
+        pc = PC_DEV if args.dev else PC_REL
         selected = {}
         if args.suite:
             pool = {**SUITES, **LONG_SUITES}
@@ -284,7 +283,7 @@ def main() -> int:
             if args.full:
                 selected.update(LONG_SUITES)
         for name, cfg in selected.items():
-            r = run_suite_parallel(pc, name, cfg, args.jobs)
+            r = run_suite_parallel(pc, name, cfg, args.jobs, recordings_root)
             status = "PASS" if r["ok"] else "FAIL"
             if "passed" in r:
                 print(

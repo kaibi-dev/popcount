@@ -1,0 +1,328 @@
+//! Replay BloonsAgent decisions with IDs scoped to the recording.
+//! Raw observer events are independent evidence. They never seed the world.
+const std = @import("std");
+const sentry = @import("../towers/sentry.zig");
+const Phoenix = @import("../towers/subtower.zig").Phoenix;
+const sim = @import("../sim/match.zig");
+const ingest = @import("../ingest.zig");
+const evidence = @import("evidence.zig");
+const masks = @import("calibration_masks.zig");
+const Labels = @import("../offline/rollout.zig").Labels;
+const View = @import("../actions/decisions.zig").View;
+const Selection = struct { index: u32, idle: u32 = 0 };
+const Decision = @import("../actions/command.zig").Decision;
+const digest = @import("../ingest/digest.zig").digest;
+const out = @import("../assets/output.zig");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const Text = []const u8;
+const Node = ingest.Node;
+
+const reference = @import("reference.zig");
+const Report = struct {
+    rngBoundaries: usize,
+    level: reference.Level,
+    continuity: bool,
+    decisions: usize,
+    tickDeltas: []const i64,
+    phase: sim.Phase,
+    rounds: []const evidence.Report,
+    source: Text,
+};
+
+fn binding(a: Allocator, metadata: Text, trace: Node) !Text {
+    const meta = try (try ingest.parse(a, metadata)).need("meta");
+    const live = try trace.need("meta");
+    const private = live.get("backend").is("popcount-headless-v1");
+    if (meta.has("probe") or live.has("probe")) {
+        const Probe = @import("../core/probe.zig").Probe;
+        if (!private or !meta.has("probe") or !live.has("probe") or
+            !std.meta.eql(try Probe.parse(meta.get("probe")), try Probe.parse(live.get("probe"))))
+            return error.TraceBinding;
+    }
+    if (try trace.read(u32, "schema") != 1 or !(private or live.get("backend").is("bloons-agent"))) return error.ExpectedLiveTrace;
+    const local = meta.get("patchSource").is("local") and meta.has("sources");
+    if (local or private) {
+        for ([_]Text{ "source", "patch", "revision", "map", "mode", "difficulty", "customMapCode" }) |key| {
+            if (!std.mem.eql(u8, try digest(a, meta.get(key)), try digest(a, live.get(key)))) return error.TraceBinding;
+        }
+        if (!private) return "popcount-catalog";
+        // Private simulation has an exact seed and no idle UI clock drift.
+        // Imported catalogs must belong to the same observer capture.
+        if ((try live.str("session")).len == 0 or (try live.str("captureHash")).len != 64 or
+            !std.mem.eql(u8, try digest(a, meta.get("hero")), try digest(a, live.get("hero")))) return error.TraceBinding;
+        if (local) {
+            if ((try live.read(i32, "seed")) != try meta.read(i32, "seed")) return error.TraceBinding;
+        } else if (!live.get("captureHash").is(try meta.str("captureHash"))) return error.TraceBinding;
+        return "popcount-headless-v1";
+    }
+    var expected = try out.copy(a, meta);
+    out.remove(&expected, "captureHash");
+    out.remove(&expected, "modelsHash");
+    try out.put(a, &expected, "backend", "bloons-agent");
+    if (!std.mem.eql(u8, try digest(a, expected), try digest(a, live))) return error.TraceBinding;
+    return "bloons-agent";
+}
+
+fn check(field: Text, actual: anytype, expected: @TypeOf(actual)) !void {
+    if (!std.meta.eql(actual, expected)) {
+        std.log.err("{s}: simulated {any}, observed {any}", .{ field, actual, expected });
+        return error.BoundaryMismatch;
+    }
+}
+
+// Bind only the opaque actor identifier, just as for a purchase. No
+// counters, positions or timing from the recording enter the simulation.
+fn bindPhoenix(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: Node) !void {
+    for (try after.items("towers")) |row| {
+        if (!row.get("model").is(Phoenix.name)) continue;
+        const id = try row.read(i64, "id");
+        if (ids.contains(id)) continue;
+        var child: ?i64 = null;
+        for (m.towers.items) |*t| {
+            if (!Phoenix.applies(m.profile(t))) continue;
+            if (child != null) return error.AmbiguousPhoenix;
+            child = Phoenix.id(t.id);
+        }
+        try ids.put(a, id, child orelse return error.MissingPhoenix);
+    }
+}
+
+fn checkPhoenix(a: Allocator, m: *const sim.Match, key: i64, row: Node) !void {
+    for (m.towers.items) |*t| {
+        if (Phoenix.id(t.id) != key) continue;
+        const child = @import("observe.zig").phoenixTower(m, t, t.phoenix orelse return error.MissingPhoenix);
+        if (!row.get("tower").is(child.tower) or !row.get("model").is(child.model)) return error.TowerModelMismatch;
+        if (row.get("targets").exists() or !row.get("target").is("None")) return error.TargetModeMismatch;
+        try check("tiers", child.tiers, try row.get("tiers").decode(a, [3]u32));
+        inline for (.{ "owner", "damageDealt", "pops", "range", "camo", "cashEarned", "canSell", "worth", "sellFor" }) |field| {
+            const value = @field(child, field);
+            try check(field, value, try row.read(@TypeOf(value), field));
+        }
+        inline for (.{ "x", "y" }) |field| {
+            if (@abs(@as(f64, @field(child, field)) - try row.read(f64, field)) >= 0.01) return error.PositionMismatch;
+        }
+        return;
+    }
+    return error.MissingPhoenix;
+}
+
+fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: Node, private: bool) !i64 {
+    try check("phase", m.phase, try state.read(sim.Phase, "phase"));
+    // NativeGame.State reports the one-based spawner cursor. Victory has
+    // already advanced that cursor past the last completed round.
+    const round = if (private and m.phase == .victory) m.number + 1 else m.number;
+    try check("round", round, try state.read(u32, "round"));
+    try check("lives", m.lives, try state.read(f64, "lives"));
+    try check("shield", m.shield, try state.read(f64, "shield"));
+    try check("cash", m.cash, try state.read(f64, "availableCash"));
+    const towers = try (try state.need("towers")).list();
+    var bound_sentries: usize = 0;
+    var values = ids.valueIterator();
+    while (values.next()) |key| {
+        if (key.* >= sentry.key(0)) bound_sentries += 1;
+    }
+    check("tower count", m.towers.items.len + Phoenix.count(m) + bound_sentries, towers.len) catch |err| {
+        // Sentries are world units. Listing them here distinguishes a missing
+        // binding from a missing deployment without inventing owner IDs.
+        if (m.world) |*world| {
+            const units = world.sentries.items;
+            if (units.len != 0) {
+                std.log.err("{d} simulated sentries outside the tower list", .{units.len});
+                for (units[0..@min(units.len, 8)]) |unit| {
+                    std.log.err("sentry for tower {d} at ({d}, {d}), expires {d}", .{
+                        world.data.weapons[unit.slot].owner, unit.pos.x, unit.pos.y, unit.expires,
+                    });
+                }
+            }
+        }
+        return err;
+    };
+    try check("mapped towers", towers.len, @as(usize, ids.count()));
+    var seen: std.AutoHashMapUnmanaged(i64, void) = .empty;
+    for (towers) |row| {
+        const id = try row.read(i64, "id");
+        const key = ids.get(id) orelse return error.UnknownRecordedTower;
+        if ((try seen.getOrPut(a, key)).found_existing) return error.DuplicateRecordedTower;
+        if (row.get("model").is(Phoenix.name)) {
+            try checkPhoenix(a, m, key, row);
+            continue;
+        }
+        if (key >= sentry.key(0)) {
+            const w = if (m.world) |*w| w else return error.MissingWorld;
+            for (w.sentries.items) |unit| {
+                if (sentry.key(unit.id) != key) continue;
+                const design = w.attack(unit.spawner).sentries[unit.choice];
+                const attack = w.attack(design.attack);
+                if (!row.get("model").is(design.name) or !row.get("tower").is(design.name)) return error.TowerModelMismatch;
+                try check("owner", m.data().player, try row.read(i64, "owner"));
+                try check("tiers", [3]u32{ 0, 0, 0 }, try row.get("tiers").decode(a, [3]u32));
+                try check("damageDealt", unit.damage, try row.read(u64, "damageDealt"));
+                try check("pops", unit.pops, try row.read(u64, "pops"));
+                try check("x", unit.pos.x, try row.read(f32, "x"));
+                try check("y", unit.pos.y, try row.read(f32, "y"));
+                try check("range", attack.reach, try row.read(f32, "range"));
+                try check("camo", attack.camo, try row.flag("camo"));
+                try check("target", unit.mode, try row.read(@import("../catalog/model.zig").Target, "target"));
+                for ([_]Text{ "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
+                break;
+            } else return error.MissingTower;
+            continue;
+        }
+        const t = m.tower(key) orelse return error.MissingTower;
+        const d = m.data();
+        errdefer std.log.err("recorded tower {d}, simulated tower {d}", .{ id, key });
+        if (!row.get("tower").is(d.shop[t.shop].name) or !row.get("model").is(m.profile(t).name)) return error.TowerModelMismatch;
+        try check("owner", d.player, try row.read(i64, "owner"));
+        try check("tiers", t.tiers, try row.get("tiers").decode(a, [3]u32));
+        // The private bridge exports TargetType.id even for an unarmed
+        // tower. "None" is the native sentinel when targetTypes is null.
+        if (private and t.modesFor(m.profile(t)).len == 0 and !row.get("targets").exists() and row.get("target").is("None")) {
+            if (t.mode != null) return error.TargetModeMismatch;
+        } else try check("target", t.mode, try row.read(?@import("../catalog/model.zig").Target, "target"));
+        try check("damageDealt", t.damage, try row.read(u64, "damageDealt"));
+        try check("pops", t.pops, try row.read(u64, "pops"));
+        try check("worth", t.worth, try row.read(f32, "worth"));
+        try check("sellFor", t.sale(d.sell), try row.read(f32, "sellFor"));
+        try check("range", m.effectiveRange(t), try row.read(f32, "range"));
+        try check("camo", m.canTargetCamo(t), try row.read(bool, "camo"));
+        try check("canSell", t.sellable and !t.lifted, try row.read(bool, "canSell"));
+        if (row.has("cashEarned")) try check("cashEarned", t.earned, try row.read(f64, "cashEarned"));
+        inline for (.{ "x", "y" }) |k| {
+            const observed = try row.read(f64, k);
+            if (@abs(@as(f64, @field(t.pos, k)) - observed) >= 0.01) return error.PositionMismatch;
+        }
+    }
+    return @as(i64, m.tick) - try state.read(u32, "tick");
+}
+
+fn recordPurchase(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: Node) !void {
+    var added: ?i64 = null;
+    for (try after.items("towers")) |t| {
+        const id = try t.read(i64, "id");
+        if (ids.contains(id)) continue;
+        if (added != null or id < 0 or id > 0xffffffff) return error.UnexpectedPurchase;
+        added = id;
+    }
+    try ids.put(a, added orelse return error.MissingPurchase, m.next_id - 1);
+}
+
+pub const Progress = struct {
+    audit: ?evidence.Audit = null,
+    decision: ?usize = null,
+    round: ?u32 = null,
+    tick: ?u32 = null,
+    evidenceLine: ?usize = null,
+    eventTick: ?u32 = null,
+};
+
+pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catalog, meta: Text, path: Text, frames: ?Text, writer: ?*Io.Writer, progress: *Progress, events: ?*@import("../sim/events.zig").Buffer, options: reference.Options) !Report {
+    const cwd = Io.Dir.cwd();
+    const trace = try ingest.parse(a, try cwd.readFileAlloc(io, path, a, .limited(128 * 1024 * 1024)));
+    const source = try binding(a, meta, trace);
+    if ((options.level != .standard or options.continuity) and frames == null) return error.MissingFrames;
+    if (options.level == .internal and options.reference == null) return error.MissingReference;
+    const profile = if (options.reference) |p| try reference.Reference.load(a, io, p, trace, frames != null) else null;
+    if (writer != null and (frames == null or !std.mem.eql(u8, source, "bloons-agent"))) return error.MissingIndependentEvidence;
+    const private = std.mem.eql(u8, source, "popcount-headless-v1");
+    const m = try sim.Match.create(c, if (private) try trace.get("meta").read(i32, "seed") else null);
+    defer m.destroy();
+    m.events = events;
+    const file = if (frames) |name| try cwd.openFile(io, name, .{}) else null;
+    defer if (file) |f| f.close(io);
+    var buffer: [65536]u8 = undefined;
+    var reader: Io.File.Reader = if (file) |f| f.readerStreaming(io, &buffer) else undefined;
+    var stream = evidence.Stream{ .reader = &reader.interface, .level = options.level, .continuity = options.level == .internal or options.continuity, .expected_hash = if (profile) |v| v.frame_hash else null };
+    defer stream.deinit();
+    if (progress.audit) |*audit| {
+        if (frames == null) return error.MissingFrames;
+        stream.audit = audit;
+    }
+    errdefer {
+        progress.tick = m.tick;
+        if (stream.line != 0) {
+            progress.evidenceLine = stream.line;
+            progress.eventTick = stream.last_tick;
+        }
+    }
+    var ids: evidence.Ids = .empty;
+    for (m.towers.items) |t| try ids.put(a, t.id, t.id);
+    const steps = try (try trace.need("steps")).list();
+    const selections = if (writer != null) try a.alloc(Selection, steps.len) else null;
+    const timing = try a.alloc(i64, steps.len + 1);
+    var reports: std.ArrayList(evidence.Report) = .empty;
+    var state = try trace.need("initial");
+    timing[0] = try boundary(a, m, &ids, state, private);
+    if (profile) |v| try v.check(0, m.tick, m.rng.pending);
+    if (events) |buf| buf.boundary(0, m.tick, &m.rng);
+    for (steps, 1..) |step, i| {
+        progress.decision = i;
+        progress.round = m.number;
+        const command = try std.json.parseFromValueLeaky(Decision, a, (try step.need("action")).v, .{});
+        errdefer std.log.err("decision {d} ({s}), round {d}", .{ i, @tagName(command.op), m.number });
+        var action = try command.action(m.data());
+        if (command.id) |id| action.id = ids.get(id) orelse return error.UnknownRecordedTower;
+        if (private) try masks.check(a, m, &ids, state, try View.read(m), action);
+        const before = m.tick;
+        if (selections) |list| list[i - 1] = .{ .index = try Labels.lookup(try View.read(m), action) };
+        if (command.op == .start) try bindPhoenix(a, m, &ids, try step.need("after"));
+        if (file != null and command.op == .start) {
+            const report = try stream.check(a, m, &ids);
+            try reports.append(a, report);
+            if (selections) |list| list[i - 1].idle = m.tick - before - report.ticks;
+        } else {
+            try m.apply(action);
+            if (m.active) try m.advance(@import("../catalog/model.zig").max_frames, true);
+            if (m.active) return error.RoundLimit;
+        }
+        const after = try step.need("after");
+        switch (command.op) {
+            .place => try recordPurchase(a, m, &ids, after),
+            .sell => {
+                const child = Phoenix.id(ids.get(command.id.?).?);
+                _ = ids.remove(command.id.?);
+                var it = ids.iterator();
+                while (it.next()) |item| if (item.value_ptr.* == child) {
+                    _ = ids.remove(item.key_ptr.*);
+                    break;
+                };
+            },
+            else => {},
+        }
+        if (events) |buf| buf.boundary(i, m.tick, &m.rng);
+        state = after;
+        timing[i] = try boundary(a, m, &ids, state, private);
+        if (private) try check("elapsed ticks", timing[i], timing[0]);
+        if (profile) |v| try v.check(i, m.tick, m.rng.pending);
+    }
+    if (file != null) {
+        if (reports.items.len == 0) return error.MissingRecordedRound;
+        try stream.finish(m);
+        try stream.verifyHash();
+    }
+    if (private) try masks.check(a, m, &ids, state, try View.read(m), null);
+    if (stream.audit) |audit| if (audit.mismatchedFrames != 0) return error.CollectedEntityMismatch;
+    const phase = m.phase;
+    if (writer) |w| {
+        const rows = Labels{ .catalog = m.data(), .seed = m.data().setup.seed, .outcome = phase, .recording = try digest(a, trace) };
+        try m.reset(null);
+        for (selections.?, 0..) |selection, i| {
+            const v = try View.read(m);
+            try rows.write(w, v, selection.index, i);
+            const action = v.actions[selection.index];
+            if (selection.idle != 0) try m.advance(selection.idle, false);
+            try m.apply(action);
+            if (m.active) try m.advance(@import("../catalog/model.zig").max_frames, true);
+        }
+    }
+    return .{
+        .decisions = steps.len,
+        .tickDeltas = timing,
+        .rngBoundaries = if (profile) |v| v.samples.len else 0,
+        .level = options.level,
+        .continuity = stream.continuity,
+        .phase = phase,
+        .rounds = reports.items,
+        .source = source,
+    };
+}

@@ -1,0 +1,2745 @@
+{
+  "build": "27219645",
+  "reviews": [
+    {
+      "namespace": "Models",
+      "token": "0x6006ef9",
+      "rva": "0x1519F40",
+      "name": "get_CappedPierce",
+      "owner": "native/towers/variants.zig",
+      "rule": "Positive maxPierce caps the result after projectile buffs.",
+      "evidence": "Cubism cub61 frame 353, GlueGunner with Stronger Stimulant. Independent capped and uncapped variants test.",
+      "remaining": "In-flight model changes, negative modifiers and uncapped base values discarded by previous exports."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024e8",
+      "rva": "0xFB2A40",
+      "name": "Initialise",
+      "owner": "native/ingest/attacks.zig",
+      "rule": "The emitted projectile starts with capped pierce. Retain the cap for subsequent variants.",
+      "evidence": "Cubism cub61 frame 353, GlueGunner with Stronger Stimulant. Independent capped and uncapped variants test.",
+      "remaining": "In-flight model changes, negative modifiers and uncapped base values discarded by previous exports."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024ea",
+      "rva": "0xFB44D0",
+      "name": "UpdatedModel",
+      "owner": "native/towers/variants.zig",
+      "rule": "A replacement projectile model reevaluates capped pierce.",
+      "evidence": "Cubism cub61 frame 353, GlueGunner with Stronger Stimulant. Independent capped and uncapped variants test.",
+      "remaining": "In-flight model changes, negative modifiers and uncapped base values discarded by previous exports."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024fc",
+      "rva": "0xFB0F30",
+      "name": "CollideBloon",
+      "owner": "native/combat/damage.zig",
+      "rule": "An immune contact can spend ordinary pierce without exhausting the projectile.",
+      "evidence": "Logs air61 pineapple against Zebras and MOABs. Independent depletion mask test.",
+      "remaining": "Pierce overrides and suppressed contact callbacks."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b1e",
+      "rva": "0x12EF7F0",
+      "name": "Damage",
+      "owner": "native/combat/damage.zig",
+      "rule": "An immune property blocks damage. BloonPropertyHelper at 5165e0 distinguishes depleting properties.",
+      "evidence": "Logs air61 pineapple against Zebras and MOABs. Independent depletion mask test.",
+      "remaining": "Damage tasks, boss restrictions and simultaneous immunity overrides."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d59",
+      "rva": "0x1324450",
+      "name": "Process",
+      "owner": "native/bloons/status.zig",
+      "rule": "Check the live deadline at delegate execution and advance that clock before dealing damage. A prior callback can rewrite it.",
+      "evidence": "Queued deadline test in behavior_test.zig and Cubism cub61.",
+      "remaining": "Immediate initialization, pauses and destruction on expiry."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d5d",
+      "rva": "0x13242C0",
+      "name": "PostDegrade",
+      "owner": "native/bloons/status.zig",
+      "rule": "Each source DoT writes its last tick to the first live matching behavior on each survivor. The original bloon also participates.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Removed delegates and suppressed copies during the same transaction."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b44",
+      "rva": "0x12EF650",
+      "name": "CopyMutatorsFromBloon",
+      "owner": "native/bloons/status.zig",
+      "rule": "Copy the sorted mutator list by insertion and apply it once. A sibling registers its own damage delegates.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Noncopyable effects, temporary suppressions and charged mutator removal."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d5b",
+      "rva": "0x1323DA0",
+      "name": "CheckTick",
+      "owner": "native/bloons/status.zig",
+      "rule": "Check the live deadline at delegate execution and advance that clock before dealing damage. A prior callback can rewrite it.",
+      "evidence": "Queued deadline test in behavior_test.zig and Cubism cub61.",
+      "remaining": "Immediate initialization, pauses and destruction on expiry."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002160",
+      "rva": "0xF31160",
+      "name": "CantTargetMoab",
+      "owner": "native/sim/world.zig",
+      "rule": "An exclusion of the Moabs tag limits the broad phase search.",
+      "evidence": "Logs air61 round 60 Glue at ticks 98995 through 98997.",
+      "remaining": "PCAT 96 can recover the tag only when the layer masks distinguish it."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002890",
+      "rva": "0xFF7D80",
+      "name": "CantHitMoab",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Any excluding projectile filter can narrow the search.",
+      "evidence": "Logs air61 round 60 Glue at ticks 98995 through 98997.",
+      "remaining": "The model projection flattens the original filter types."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024ed",
+      "rva": "0xFB0AB0",
+      "name": "CalcCantTargetMoab",
+      "owner": "native/combat/projectile.zig",
+      "rule": "The projectile considers behavior-level exclusions unless restricted to MOABs.",
+      "evidence": "Logs air61 round 60 Glue at ticks 98995 through 98997.",
+      "remaining": "Other behaviors and differing onlyHitMoab sources."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004224",
+      "rva": "0x1271B20",
+      "name": "Process",
+      "owner": "native/combat/grid.zig",
+      "rule": "The MOAB exclusion changes the collision grid query margin from 40 to zero. The checker skips models with dontUseCollisionChecker even if direct collisions are permitted.",
+      "evidence": "Logs air61 round 60 Glue at ticks 98995 through 98997. Bomb 205 isolated round 150 on Cubism with seed 424242.",
+      "remaining": "Blockers, simultaneous spawns and boundary points."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004235",
+      "rva": "0x2AC0640",
+      "name": "Initialize",
+      "owner": "native/combat/grid.zig",
+      "rule": "The half span uses the truncated sum of margin, five and projectile radius divided by ten.",
+      "evidence": "Logs air61 round 60 Glue at ticks 98995 through 98997.",
+      "remaining": "Large radii and grid edges."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d9f",
+      "rva": "0x1328E30",
+      "name": "PostDegrade",
+      "owner": "native/combat/damage.zig",
+      "rule": "The pop reward is credited to the live source tower before shared cash settlement.",
+      "evidence": "Per-tower rounding and reset test. Logs air61 round 61 frame 97.",
+      "remaining": "Trojan, tower removal and additional income multipliers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001ef1",
+      "rva": "0xD08C40",
+      "name": "AddPoppedCash",
+      "owner": "native/economy/economy.zig",
+      "rule": "Accumulate payouts from the same tower in single precision.",
+      "evidence": "Per-tower rounding and reset test. Logs air61 round 61 frame 97.",
+      "remaining": "Subtowers, sold towers and ownerless effects."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001ef3",
+      "rva": "0xD0BB30",
+      "name": "GetAppliedCash",
+      "owner": "native/economy/economy.zig",
+      "rule": "Read and clear accumulated tower rewards at settlement.",
+      "evidence": "Per-tower rounding and reset test. Logs air61 round 61 frame 97.",
+      "remaining": "Mid-tick removal and inactive towers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001de0",
+      "rva": "0xBFC570",
+      "name": "UpdateStagedCash",
+      "owner": "native/economy/economy.zig",
+      "rule": "Widen subtotals before summing and perform a single positive shared payment.",
+      "evidence": "Per-tower rounding and reset test. Logs air61 round 61 frame 97.",
+      "remaining": "Factory order for extreme sums, loan repayment and cooperative allocation."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001ddf",
+      "rva": "0xBF99D0",
+      "name": "Simulate",
+      "owner": "native/sim/world.zig",
+      "rule": "Settle staged rewards once after processing the tick.",
+      "evidence": "Per-tower rounding and reset test. Logs air61 round 61 frame 97.",
+      "remaining": "Remaining root objects, ordering of spawn hooks and end-of-round triggers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003201",
+      "rva": "0x10CFBC0",
+      "name": "Initialise",
+      "owner": "native/towers/support.zig",
+      "rule": "A support zone registers separately from the weapons of its recipients.",
+      "evidence": "Cubism cub61 rate changed from 384 to 326 and first brew emitted at tick 89515.",
+      "remaining": "Other buff kinds and recipients placed during the same tick."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600501c",
+      "rva": "0x29AB3A0",
+      "name": "Process",
+      "owner": "native/sim/match.zig",
+      "rule": "A newly registered rate zone processes its initial membership after previously registered weapons.",
+      "evidence": "Cubism cub61 rate changed from 384 to 326 and first brew emitted at tick 89515.",
+      "remaining": "Interleaved placement and zone removal, moving sources and mid-round changes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003096",
+      "rva": "0x10B1F60",
+      "name": "UpdatedModel",
+      "owner": "native/towers/support.zig",
+      "rule": "Updating a rate zone reapplies the mutator to its existing recipients.",
+      "evidence": "Cubism cub61 rate changed from 384 to 326 and first brew emitted at tick 89515.",
+      "remaining": "Stacking and replacements sharing a buff group."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002a5e",
+      "rva": "0x100C7D0",
+      "name": "Attatched",
+      "owner": "native/towers/air/air.zig",
+      "rule": "AirUnit copies the owner transform on attachment.",
+      "evidence": "Logs tick 86542. The base Ace fires at ground height with an eject offset of -3.6 before the first flight update. Bloonscrapper 205 inherits a zero heading after hover initialization and emits both shots at (0, -11.75) on tick 1.",
+      "remaining": "Heli offset, rotated parents and ground repositioning."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002ff6",
+      "rva": "0x10A57A0",
+      "name": "Process",
+      "owner": "native/sim/world.zig",
+      "rule": "The primary flight-pattern attack observes the transform before aircraft movement. Later registered weapons can observe it after movement.",
+      "evidence": "Logs ticks 86542 and 86643. The initial Ace volley is at -3.6 and the next at 246.4. Check secondary weapons after movement.",
+      "remaining": "Other flight patterns, changes in registration order and delayed launch."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002fef",
+      "rva": "0x10A6A90",
+      "name": "UpdatedModel",
+      "owner": "native/sim/binding.zig",
+      "rule": "Updating a path movement model invalidates its supplier.",
+      "evidence": "Logs air61 path change from base to upgraded aircraft at tick 90959.",
+      "remaining": "Upgrades during takeoff and upgrades with no movement change."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002ff4",
+      "rva": "0x10A4FD0",
+      "name": "FindCurrSupplier",
+      "owner": "native/sim/binding.zig",
+      "rule": "Reacquiring an orbit preserves phase and enters catch-up.",
+      "evidence": "Logs air61 round 57 secondary eject coordinates distinguish the catch-up step.",
+      "remaining": "Reversal and reassignment of custom paths."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60023b8",
+      "rva": "0xF9C9E0",
+      "name": "EmitPosition",
+      "owner": "native/towers/weapon.zig",
+      "rule": "FireFromAirUnit uses the current aircraft position.",
+      "evidence": "Logs air61 frames 1 and 102 on round 55.",
+      "remaining": "Subtower ownership and multiple air units."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60023b9",
+      "rva": "0xF9CAF0",
+      "name": "EmitRotation",
+      "owner": "native/towers/weapon.zig",
+      "rule": "FireFromAirUnit supplies the aircraft rotation for ejection.",
+      "evidence": "Logs air61 volley at tick 86747.",
+      "remaining": "Display overrides, additional weapon behaviors."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002192",
+      "rva": "0xF27180",
+      "name": "GetDirection",
+      "owner": "native/towers/weapon.zig",
+      "rule": "ArcEmission can use attack heading independently of the airborne eject transform. Exhaustion children can also read the firing attack heading.",
+      "evidence": "Logs air61 round 55 frame 103 identifies the unrotated radial pattern. Bomb 205 isolated round 150 on Cubism with seed 424242.",
+      "remaining": "Projectile rotation overrides, modified attacks and independent evidence for air rotation opt-in."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021c2",
+      "rva": "0xF2D230",
+      "name": "Emit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "EmissionWithOffsets rotates markers using the FireFromAirUnit heading when available. Double shots retain the marker.",
+      "evidence": "Logs air61 round 57 frame 2, two missile origins. Both Desperado 501 shots at tick 174 have the same origin.",
+      "remaining": "Mixed marker and nonzero weapon offsets and multiple pellets per marker."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600229d",
+      "rva": "0xF43470",
+      "name": "UpdatedModel",
+      "owner": "native/sim/binding.zig",
+      "rule": "Weapon recomputes reload period after a model update.",
+      "evidence": "Logs air61 upgrade reduced primary period from 101 to 38 ticks.",
+      "remaining": "Explicit reset behaviors, replacement weapons and burst cooldowns."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600229f",
+      "rva": "0xF41F80",
+      "name": "Process",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Ordinary weapons stamp lastEmission with active round time when beginning the animation. SpawnDart observes the cleared animation state. Reload uses the current period.",
+      "evidence": "Logs Medium tick 11522 has lastEmission 8722 and animation offset 6 after idle time. Logs air61 fires at 90959 after the period changes.",
+      "remaining": "Fire-between-rounds variants, concurrent behavior overrides and pauses during a windup."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002972",
+      "rva": "0x1019AA0",
+      "name": "CalculateDirection",
+      "owner": "native/combat/flight.zig",
+      "rule": "TrackTarget clamps steering against the rate visible at its process slot.",
+      "evidence": "Logs air61 round 57 missile turn on frame 4.",
+      "remaining": "Moving targets, zero vectors and alternate process order."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600252b",
+      "rva": "0xFA5900",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "Accelerate updates future speed and steering after travel and tracking. Deceleration clamps only at zero.",
+      "evidence": "All 26 Accelerate entries in the local Logs CHIMPS export list travel then tracking then acceleration.",
+      "remaining": "Deceleration and alternate order need independent witnesses."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6006f0b",
+      "rva": "0x1503AF0",
+      "name": ".ctor",
+      "owner": "native/ingest/travel.zig",
+      "rule": "AccelerateModel converts per-second acceleration to per-frame change by two multiplications.",
+      "evidence": "Native constructor and local Logs projectile parameters.",
+      "remaining": "Nonintegral parameters and conversion rounding."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004dfd",
+      "rva": "0x1350DF0",
+      "name": "Process",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Grow records overrides only when the active layer processes. UpdatedModel resets its selected destination but retains the parent and child colors. Fortification is removed from the replacement color.",
+      "evidence": "Logs seed 397233841, ticks 141461 through 141479, tests for a skipped override and a White override retained after Zebra and Black.",
+      "remaining": "Overlapping growth blockers, transformations, layer ceilings and modified regrowth rates."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004dfa",
+      "rva": "0x1351330",
+      "name": "UpdatedModel",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Grow records overrides only when the active layer processes. UpdatedModel resets its selected destination but retains the parent and child colors. Fortification is removed from the replacement color.",
+      "evidence": "Logs seed 397233841, ticks 141461 through 141479, tests for a skipped override and a White override retained after Zebra and Black.",
+      "remaining": "Overlapping growth blockers, transformations, layer ceilings and modified regrowth rates."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004dfc",
+      "rva": "0x1350D80",
+      "name": "PreDegrade",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "A hit at the growth ceiling starts the countdown. Hits below it keep the remaining time.",
+      "evidence": "Logs air61 at tick 100483 and the fortified camo parent test in behavior_test.zig.",
+      "remaining": "Same-tick timing when the ceiling has not initialized."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b92",
+      "rva": "0x1307330",
+      "name": "GetCashForLayers",
+      "owner": "native/combat/damage.zig",
+      "rule": "Resolve cash and new damage from the incoming lowest layer through all branches of one damage result.",
+      "evidence": "Synthetic regrown split through two layers and Logs air61 at tick 100493.",
+      "remaining": "Partial damage on regrown armored layers, distribution blockers and unusual reward factors."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b93",
+      "rva": "0x1307BD0",
+      "name": "GetNonRegrowDamageForLayers",
+      "owner": "native/combat/damage.zig",
+      "rule": "Resolve cash and new damage from the incoming lowest layer through all branches of one damage result.",
+      "evidence": "Synthetic regrown split through two layers and Logs air61 at tick 100493.",
+      "remaining": "Partial damage on regrown armored layers, distribution blockers and unusual reward factors."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b96",
+      "rva": "0x1308E40",
+      "name": "UpdateDamageResult",
+      "owner": "native/combat/damage.zig",
+      "rule": "Resolve cash and new damage from the incoming lowest layer through all branches of one damage result.",
+      "evidence": "Synthetic regrown split through two layers and Logs air61 at tick 100493.",
+      "remaining": "Partial damage on regrown armored layers, distribution blockers and unusual reward factors."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004ee6",
+      "rva": "0x1362320",
+      "name": "CreatedChildren",
+      "owner": "native/combat/damage.zig",
+      "rule": "Reuse the first survivor. Extra published siblings of a regrown parent no longer pay on later hits. With zero surviving states the stored model remains the one from before the transaction.",
+      "evidence": "Synthetic regrown split through two layers and Logs air61 at tick 100493. Bomb 205 isolated round 150 on Cubism with seed 424242.",
+      "remaining": "Special child suppression and state transfers on deleted roots."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004297",
+      "rva": "0x1B94010",
+      "name": "GetBehavior",
+      "owner": "native/bloons/status.zig",
+      "rule": "Each source DoT writes its last tick to the first live matching behavior on each survivor. The original bloon also participates.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Removed delegates and suppressed copies during the same transaction."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600436d",
+      "rva": "0x1275FB0",
+      "name": "CopyMutatorsFrom",
+      "owner": "native/bloons/status.zig",
+      "rule": "Copy the sorted mutator list by insertion and apply it once. A sibling registers its own damage delegates.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Noncopyable effects, temporary suppressions and charged mutator removal."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600437f",
+      "rva": "0x1277880",
+      "name": "SortMutators",
+      "owner": "native/bloons/status.zig",
+      "rule": "Equal priorities insert at the first midpoint. The insertion happens before mutation limiters are applied.",
+      "evidence": "SortedListLite Add and SortedInsert disassembly in NinjaKiwi.Common and the duplicate slot test.",
+      "remaining": "Other priorities, exclusive entries, and cascading duration updates."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600436c",
+      "rva": "0x1275420",
+      "name": "AddMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "A cascading application refreshes the first shorter matching timer to its original duration without replacing its model. A non-cascading application enters the sorted list. This permits overlapping non-cascading freezes with independent expiry times.",
+      "evidence": "Staggered timer and cascading burn tests with distinct durations and payloads. A second shard freeze remains active after the first expires in the staggered chill test.",
+      "remaining": "Priority groups, non-periodic charged mutators, filters and aura removal."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004383",
+      "rva": "0x12758B0",
+      "name": "ApplyMutation",
+      "owner": "native/bloons/status.zig",
+      "rule": "A unique modifier limits the number applied to one. Identical timed applications can occupy multiple positions when copying.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Distinct expiration times, stack limits above one and last-applies-first."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004247",
+      "rva": "0x1271650",
+      "name": ".ctor",
+      "owner": "native/bloons/status.zig",
+      "rule": "A unique modifier limits the number applied to one. Identical timed applications can occupy multiple positions when copying.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Distinct expiration times, stack limits above one and last-applies-first."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6006f29",
+      "rva": "0x15189B0",
+      "name": ".ctor",
+      "owner": "native/bloons/status.zig",
+      "rule": "The added behavior, slow, and zone constructors pass priority one to the mutator base.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Other mutator classes may have different priorities."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6007292",
+      "rva": "0x154C8C0",
+      "name": ".ctor",
+      "owner": "native/bloons/status.zig",
+      "rule": "The added behavior, slow, and zone constructors pass priority one to the mutator base.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Other mutator classes may have different priorities."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6007343",
+      "rva": "0x153A540",
+      "name": ".ctor",
+      "owner": "native/bloons/status.zig",
+      "rule": "The added behavior, slow, and zone constructors pass priority one to the mutator base.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Other mutator classes may have different priorities."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002a1a",
+      "rva": "0x1007DF0",
+      "name": "AddMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "Grow Blocker adds an untimed mutation on zone entry and removes it on exit. Its slot affects periodic delegate order.",
+      "evidence": "Mixed 30 and 120 frame timers, duplicate timed slots and Cubism cub61 ticks 90058 through 90090.",
+      "remaining": "Overlapping villages and immediate exits during map or tower transformations."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002a19",
+      "rva": "0x1008310",
+      "name": "RemoveMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "Zoned tracks each entity separately. Exit removes the first matching mutator object, including when a new child has both inherited and locally registered slots.",
+      "evidence": "Cubism seeds 288359968 and 590771201, ticks 90037 and 90808, plus the child registration test.",
+      "remaining": "Distinct overlapping zone providers, sale, entry filters and neutralization."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6006f1e",
+      "rva": "0x1504640",
+      "name": "Mutate",
+      "owner": "native/towers/variants.zig",
+      "rule": "Acidic Mixture Dip removes Lead immunity and inserts the recipe modifiers into descendant periodic payloads.",
+      "evidence": "Cubism cub61 at tick 90381 and the independent variant clone test.",
+      "remaining": "Recipe changes on an already active DoT and special damage modifier types."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600338f",
+      "rva": "0x10D6AB0",
+      "name": "GetPathSegmentsInRange",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Stationary target brackets check terrain from the owner and a rotated weapon offset. CheckTargetsWithoutOffsetsModel suppresses the second offset.",
+      "evidence": "Logs air61 ticks 89214 and 100677, plus the obstructed eject ray test.",
+      "remaining": "Varying platform heights, shared grids, multiple weapons and moving suppliers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600339c",
+      "rva": "0x10D58E0",
+      "name": "CheckFromOffset",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Stationary target brackets check terrain from the owner and a rotated weapon offset. CheckTargetsWithoutOffsetsModel suppresses the second offset.",
+      "evidence": "Logs air61 ticks 89214 and 100677, plus the obstructed eject ray test.",
+      "remaining": "Varying platform heights, shared grids, multiple weapons and moving suppliers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004509",
+      "rva": "0x129BD30",
+      "name": "IsTargetLineClear",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Stationary target brackets check terrain from the owner and a rotated weapon offset. CheckTargetsWithoutOffsetsModel suppresses the second offset.",
+      "evidence": "Logs air61 ticks 89214 and 100677, plus the obstructed eject ray test.",
+      "remaining": "Varying platform heights, shared grids, multiple weapons and moving suppliers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004377",
+      "rva": "0x1277250",
+      "name": "RemoveMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "Zoned tracks each entity separately. Exit removes the first matching mutator object, including when a new child has both inherited and locally registered slots.",
+      "evidence": "Cubism seeds 288359968 and 590771201, ticks 90037 and 90808, plus the child registration test.",
+      "remaining": "Distinct overlapping zone providers, sale, entry filters and neutralization."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002a16",
+      "rva": "0x1007E60",
+      "name": "Attatched",
+      "owner": "native/bloons/status.zig",
+      "rule": "Zoned tracks each entity separately. Exit removes the first matching mutator object, including when a new child has both inherited and locally registered slots.",
+      "evidence": "Cubism seeds 288359968 and 590771201, ticks 90037 and 90808, plus the child registration test.",
+      "remaining": "Distinct overlapping zone providers, sale, entry filters and neutralization."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d5a",
+      "rva": "0x1324270",
+      "name": "OnDestroy",
+      "owner": "native/bloons/status.zig",
+      "rule": "A due tick removed by SpawnChildren samples modifiers before UpdateRootModel. Its damage task can reach the surviving original after the split.",
+      "evidence": "Cubism 288359968 tick 90099 and the outgoing tag test with one tick remaining versus a due tick.",
+      "remaining": "Forced damage on destruction, multiple simultaneous removals, armour, cancellation and expiry order."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d5c",
+      "rva": "0x1323F90",
+      "name": "DealDamage",
+      "owner": "native/bloons/status.zig",
+      "rule": "A due tick removed by SpawnChildren samples modifiers before UpdateRootModel. Its damage task can reach the surviving original after the split.",
+      "evidence": "Cubism 288359968 tick 90099 and the outgoing tag test with one tick remaining versus a due tick.",
+      "remaining": "Forced damage on destruction, multiple simultaneous removals, armour, cancellation and expiry order."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b3d",
+      "rva": "0x12F46C0",
+      "name": "RemoveAllMutators",
+      "owner": "native/bloons/status.zig",
+      "rule": "A due tick removed by SpawnChildren samples modifiers before UpdateRootModel. Its damage task can reach the surviving original after the split.",
+      "evidence": "Cubism 288359968 tick 90099 and the outgoing tag test with one tick remaining versus a due tick.",
+      "remaining": "Forced damage on destruction, multiple simultaneous removals, armour, cancellation and expiry order."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024f6",
+      "rva": "0xFB2770",
+      "name": "HasValidBloonCollision",
+      "owner": "native/combat/projectile.zig",
+      "rule": "The first collision timestamp is zero. Checks use simulation time. A successful BeginCollision resets it, allowing a scan on the next tick.",
+      "evidence": "Cubism 649125254 ticks 94383 and 94384 and a saved collision clock test.",
+      "remaining": "Prop collisions, maps, disabled collision filters and transitions between rounds."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024e9",
+      "rva": "0xFB0720",
+      "name": "Attatched",
+      "owner": "native/combat/projectile.zig",
+      "rule": "The first collision timestamp is zero. Checks use simulation time. A successful BeginCollision resets it, allowing a scan on the next tick.",
+      "evidence": "Cubism 649125254 ticks 94383 and 94384 and a saved collision clock test.",
+      "remaining": "Prop collisions, maps, disabled collision filters and transitions between rounds."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6006efb",
+      "rva": "0x1519C90",
+      "name": ".ctor",
+      "owner": "native/assets/payload.zig",
+      "rule": "The projectile constructor truncates checkCollisionInterval times 60 to an integer frame interval.",
+      "evidence": "The Glue Linger model on build 27219645 produces a 19-frame interval.",
+      "remaining": "Negative inputs, serialization and updates to already attached projectiles."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600258e",
+      "rva": "0xFACB50",
+      "name": "OnBloonDestroyEvent",
+      "owner": "native/towers/weapon.zig",
+      "rule": "A stale ID fails validity but a recycled live object may still receive the destruction subscription. Destruction can supply a fixed arrival target before travel.",
+      "evidence": "Cubism seed 288359968 at ticks 113160-113161. Slot 25 becomes slot 24 and is destroyed on the first travel tick.",
+      "remaining": "Stored-position models, delayed callbacks and multiple generations of reuse."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600258b",
+      "rva": "0xFAD7E0",
+      "name": "SetTarget",
+      "owner": "native/towers/weapon.zig",
+      "rule": "A stale ID fails validity but a recycled live object may still receive the destruction subscription. Destruction can supply a fixed arrival target before travel.",
+      "evidence": "Cubism seed 288359968 at ticks 113160-113161. Slot 25 becomes slot 24 and is destroyed on the first travel tick.",
+      "remaining": "Stored-position models, delayed callbacks and multiple generations of reuse."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600258f",
+      "rva": "0xFACE00",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "An earlier target death can reset the arc endpoint during the travel tick. The projectile keeps its age and recalculates duration from the original launch position.",
+      "evidence": "Cubism 649125254 tick 91573, an Alchemist potion landing after a periodic kill.",
+      "remaining": "Reassignment, live tracking, moving emitters, rotation limits and non-expiring arcs."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004db5",
+      "rva": "0x132B8B0",
+      "name": "LayersExhaused",
+      "owner": "native/towers/variants.zig",
+      "rule": "LayersExhaused emits the projectile model from the behavior. Nested projectile effects keep the parent emission modifiers and publish in the same tick.",
+      "evidence": "Cubism 649125254 ticks 94230, 94361 and 94488 and the variant clone test.",
+      "remaining": "Inherited layer hit history, nonstandard emissions, variable attribution, and effect removal without a pop."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004db6",
+      "rva": "0x132B180",
+      "name": "Emit",
+      "owner": "native/towers/variants.zig",
+      "rule": "LayersExhaused emits the projectile model from the behavior. Nested projectile effects keep the parent emission modifiers and publish in the same tick.",
+      "evidence": "Cubism tick 94138. Linger starts at 20. Elevated-host unit test and nested modifier test.",
+      "remaining": "Inherited layer hit history, nonstandard emissions, variable attribution, and effect removal without a pop."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024ef",
+      "rva": "0xFB3880",
+      "name": "SetCollisionPasses",
+      "owner": "native/assets/payload.zig",
+      "rule": "SetCollisionPasses walks collisionPasses in array order, retaining the original order within each pass. The compiler preserves that sequence for attached projectile mutations.",
+      "evidence": "Cubism 649125254 tick 96375. LiquifierDot follows both Glue and Glue:Linger before an acid hit and split.",
+      "remaining": "Interleaving damage, triggers and filters in the same pass, dynamic reordering and effects applied on later frames."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001fab",
+      "rva": "0xE20A30",
+      "name": "GetClosestTowerInRange",
+      "owner": "native/towers/mixture.zig",
+      "rule": "Brew targeting replaces the current closest eligible ally when the next candidate is at equal squared distance, including the edge of range.",
+      "evidence": "Brew equal-distance test and Cubism seed 649125254 at tick 111927.",
+      "remaining": "Additional target predicates, transformed positions and ally ordering across sells."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60033f6",
+      "rva": "0x10ED220",
+      "name": "GetTarget",
+      "owner": "native/towers/mixture.zig",
+      "rule": "Brew targeting replaces the current closest eligible ally when the next candidate is at equal squared distance, including the edge of range.",
+      "evidence": "Brew equal-distance test and Cubism seed 649125254 at tick 111927.",
+      "remaining": "Additional target predicates, transformed positions and ally ordering across sells."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600219a",
+      "rva": "0xF2DD80",
+      "name": "BaseEmit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Raise the launch height to the resolved target surface using the active model offset. A split may leave the previous elevation in the target position. Set EjectRotation from the emitted direction after computing the vector.",
+      "evidence": "Cubism seed 288359968 tick 97280 launches at 100. Focused split emission test. Boomerang 004 at tick 2602 distinguishes the stored angle from the original vector.",
+      "remaining": "Check forced targets, delayed emissions and paths at nonzero heights."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600457c",
+      "rva": "0x12AD690",
+      "name": "DistanceToPointInfoBloon",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Raise the launch height to the resolved target surface using the active model offset. A split may leave the previous elevation in the target position.",
+      "evidence": "Cubism seed 288359968 tick 97280 launches at 100. Focused split emission test.",
+      "remaining": "Check forced targets, delayed emissions and paths at nonzero heights."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60048e7",
+      "rva": "0x1EAAA50",
+      "name": "Flush",
+      "owner": "native/sim/factory.zig",
+      "rule": "Flush swaps destroyed actors into the inactive suffix. Creation reuses objects in ascending order before the collision grid is filled again.",
+      "evidence": "Logs seed 397233841 tick 86460. Recycled object test on a cloned collision grid.",
+      "remaining": "Inspect full flush callers, cross-round reuse and references outside the collision grid and weapon windups."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60048ed",
+      "rva": "0x1EAA170",
+      "name": "Create",
+      "owner": "native/sim/factory.zig",
+      "rule": "Flush swaps destroyed actors into the inactive suffix. Creation reuses objects in ascending order before the collision grid is filled again.",
+      "evidence": "Logs seed 397233841 tick 86460. Recycled object test on a cloned collision grid.",
+      "remaining": "Inspect full flush callers, cross-round reuse and references outside the collision grid and weapon windups."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001ebe",
+      "rva": "0xD06B60",
+      "name": "get_IsValid",
+      "owner": "native/towers/weapon.zig",
+      "rule": "A stale ID fails validity but a recycled live object may still receive the destruction subscription. Destruction can supply a fixed arrival target before travel.",
+      "evidence": "Cubism seed 288359968 at ticks 113160-113161. Slot 25 becomes slot 24 and is destroyed on the first travel tick.",
+      "remaining": "Stored-position models, delayed callbacks and multiple generations of reuse."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001ec6",
+      "rva": "0xD063E0",
+      "name": "GetPosition",
+      "owner": "native/combat/flight.zig",
+      "rule": "A copied Target can read a live replacement at the same pool slot. A destroyed target returns its saved position even after a model change.",
+      "evidence": "Copied target test with elevation, destruction and pool reuse. Cubism tick 103000, Glue windup. Logs tick 236234 exercises reuse before a flush with no intervening compaction.",
+      "remaining": "Target offset Z and replacement during nested callbacks."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b20",
+      "rva": "0x12F1020",
+      "name": "ExecuteDamageTask",
+      "owner": "native/combat/damage.zig",
+      "rule": "Incoming immunity and distribution are resolved before walking descendants. Intermediate models do not perform a new immunity test.",
+      "evidence": "Logs seed 397233841 tick 103024 and immune intermediate child test.",
+      "remaining": "Damage queues, shields and armour handling."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b22",
+      "rva": "0x12F43D0",
+      "name": "RecieveDamage",
+      "owner": "native/combat/damage.zig",
+      "rule": "Incoming immunity and distribution are resolved before walking descendants. Intermediate models do not perform a new immunity test.",
+      "evidence": "Logs seed 397233841 tick 103024 and immune intermediate child test.",
+      "remaining": "Damage queues, shields and armour handling."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b3e",
+      "rva": "0x12EEF40",
+      "name": "AdditionalCollisions",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Rotation writes shared additional collision offsets. Asset array identity selects the last writer across model variants within a simulation.",
+      "evidence": "Moab and MoabFortified use array 73772. Logs seed 397233841 tick 107121.",
+      "remaining": "Mutable model replacement, partial circle aliases and observer projections without group identity."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b48",
+      "rva": "0x12F4E20",
+      "name": "SetRotation",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Rotation writes shared additional collision offsets. Asset array identity selects the last writer across model variants within a simulation.",
+      "evidence": "Moab and MoabFortified use array 73772. Logs seed 397233841 tick 107121.",
+      "remaining": "Mutable model replacement, partial circle aliases and observer projections without group identity."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b13",
+      "rva": "0x12F4C10",
+      "name": "SetPath",
+      "owner": "native/combat/damage.zig",
+      "rule": "SetPath samples the path heading and track effects at a new siblingÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢s spaced distance. The original actor keeps its previous heading.",
+      "evidence": "Logs seed 397233841 tick 112924 and split on a bend test.",
+      "remaining": "Off-track parents, negative distance across linked lanes and non-targetable segments."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b45",
+      "rva": "0x12F1D70",
+      "name": "GetModifiedTotalLeakDamage",
+      "owner": "native/replay/observe.zig",
+      "rule": "The observed leak field sums maximum health across all active descendant steps, independent of current layer injury and the separate loss-of-lives rule.",
+      "evidence": "Cubism seed 649125254 BFB at tick 145691 after super ceramic scaling.",
+      "remaining": "Boss armour, fixed leak models, overflow and custom steps."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b89",
+      "rva": "0x1306860",
+      "name": "GetEffectiveHealth",
+      "owner": "native/replay/observe.zig",
+      "rule": "The observed leak field sums maximum health across all active descendant steps, independent of current layer injury and the separate loss-of-lives rule.",
+      "evidence": "Cubism seed 649125254 BFB at tick 145691 after super ceramic scaling.",
+      "remaining": "Boss armour, fixed leak models, overflow and custom steps."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002b27",
+      "rva": "0x10072E0",
+      "name": "UseBerserkerBrew",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Consuming the final brew charge removes the modifier before the SpawnDart observation reads the live period.",
+      "evidence": "Wizard tick 128054 and the final brew charge test.",
+      "remaining": "Multi-weapon bursts, transformed payloads and other simultaneous rate changes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60022a5",
+      "rva": "0xF42D40",
+      "name": "SpawnDart",
+      "owner": "native/towers/weapon.zig",
+      "rule": "A SpawnDart call can emit again to catch up on missed reload time. The notification that spends a coating charge follows the loop.",
+      "evidence": "Last brew charge test with two emissions in one firing cycle and Cubism seed 649125254 at tick 177008.",
+      "remaining": "Other burst controllers, mixed weapon coatings and emission callbacks."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002539",
+      "rva": "0xFA6400",
+      "name": "Collide",
+      "owner": "native/bloons/status.zig",
+      "rule": "A non-cascading damage mutator enters the timed list even when its unique behavior is already installed. A surviving application keeps the delegate when the first slot expires.",
+      "evidence": "Cubism seed 288359968 at tick 128153 has acid timers of 210 and 137 on one child. Also checked staggered expiry in a synthetic test.",
+      "remaining": "Cascading applications, limited layer charges, overlapping source towers and modifier priority."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b3a",
+      "rva": "0x12EE900",
+      "name": "AddMutatorForNumLayers",
+      "owner": "native/bloons/status.zig",
+      "rule": "A non-cascading damage mutator enters the timed list even when its unique behavior is already installed. A surviving application keeps the delegate when the first slot expires.",
+      "evidence": "Cubism seed 288359968 at tick 128153 has acid timers of 210 and 137 on one child. Also checked staggered expiry in a synthetic test.",
+      "remaining": "Cascading applications, limited layer charges, overlapping source towers and modifier priority."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004564",
+      "rva": "0x12AF4B0",
+      "name": "Process",
+      "owner": "native/sim/world.zig",
+      "rule": "Path proxies preserve factory order. Reserve scheduled spawns before later damage callbacks allocate siblings. The next flush can change the winner of a closest-segment tie.",
+      "evidence": "Cubism seed 590771201 has a scheduled rainbow before six children at 140129. Its position after the flush at 140160 controls selection at 140196 and steering at 140230.",
+      "remaining": "Off-track proxies, alternate paths and same-tick spawn listeners."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004bb2",
+      "rva": "0x1309FB0",
+      "name": "GetClosestTarget",
+      "owner": "native/sim/world.zig",
+      "rule": "Path proxies preserve factory order. Reserve scheduled spawns before later damage callbacks allocate siblings. The next flush can change the winner of a closest-segment tie.",
+      "evidence": "Cubism seed 590771201 has a scheduled rainbow before six children at 140129. Its position after the flush at 140160 controls selection at 140196 and steering at 140230.",
+      "remaining": "Off-track proxies, alternate paths and same-tick spawn listeners."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60037b3",
+      "rva": "0x112EEB0",
+      "name": "GetTarget",
+      "owner": "native/combat/targeting.zig",
+      "rule": "Strong air-unit targeting asks for the Strong proxy. Ties on one path use exact progress. The cross-path comparator uses danger alone.",
+      "evidence": "Logs seed 397233841, three same-segment BFBs at tick 139637 and missile direction at tick 139728.",
+      "remaining": "Cross-lane visibility and fallback ranking after filter rejection."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004566",
+      "rva": "0x12ADCA0",
+      "name": "FindBestBloon",
+      "owner": "native/combat/targeting.zig",
+      "rule": "Strong air-unit targeting asks for the Strong proxy. Ties on one path use exact progress. The cross-path comparator uses danger alone.",
+      "evidence": "Logs seed 397233841, three same-segment BFBs at tick 139637 and missile direction at tick 139728.",
+      "remaining": "Cross-lane visibility and fallback ranking after filter rejection."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004585",
+      "rva": "0x12B86E0",
+      "name": "<Init>b__27_2",
+      "owner": "native/combat/targeting.zig",
+      "rule": "Strong air-unit targeting asks for the Strong proxy. Ties on one path use exact progress. The cross-path comparator uses danger alone.",
+      "evidence": "Logs seed 397233841, three same-segment BFBs at tick 139637 and missile direction at tick 139728.",
+      "remaining": "Cross-lane visibility and fallback ranking after filter rejection."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60022a6",
+      "rva": "0xF40CB0",
+      "name": "GetEjectPosition",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Ground weapons can read a display heading left by another rotating attack on the same tower. The stored heading rotates the local eject point. Apply the mount offset to the angle before computing the eject vector.",
+      "evidence": "Cubism seed 649125254, the DragonÃ¢â‚¬â„¢s Breath heading at 179756 sets ShimmerÃ¢â‚¬â„¢s launch point at 179758. Cubism Buccaneer 320 round 500 distinguishes the arithmetic order at tick 158.",
+      "remaining": "Animated rotations, paused parents and independent displays on subtowers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60035db",
+      "rva": "0x110CE60",
+      "name": "ApplyRotation",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Ground weapons can read a display heading left by another rotating attack on the same tower. The stored heading rotates the local eject point. Apply the mount offset to the angle before computing the eject vector. A sentry computes the local angle relative to its inherited deployment rotation.",
+      "evidence": "Cubism seed 649125254, the DragonÃ¢â‚¬â„¢s Breath heading at 179756 sets ShimmerÃ¢â‚¬â„¢s launch point at 179758. Cubism Buccaneer 320 round 500 distinguishes the arithmetic order at tick 158. Five sentry recordings now match every projectile state.",
+      "remaining": "Animated rotations, paused parents and independent displays on subtowers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003390",
+      "rva": "0x10D6270",
+      "name": "GetPathSegmentsInRangeFast",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "The segment query is bounded before testing individual additional circles. The segment can supply line of sight even when its center is out of ordinary range.",
+      "evidence": "Cubism seed 649125254 at 195309 to 195315, Logs seed 397233841 at 156497, and a synthetic test separating the segment and circle rays.",
+      "remaining": "World-width range, shared sight, target filters and off-track units."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004563",
+      "rva": "0x12AF0A0",
+      "name": "IsSegmentInRange",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "The segment query is bounded before testing individual additional circles. The segment can supply line of sight even when its center is out of ordinary range.",
+      "evidence": "Cubism seed 649125254 at 195309 to 195315, Logs seed 397233841 at 156497, and a synthetic test separating the segment and circle rays.",
+      "remaining": "World-width range, shared sight, target filters and off-track units."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004bca",
+      "rva": "0x1319FF0",
+      "name": "CanHitMoab",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "The segment query is bounded before testing individual additional circles. The segment can supply line of sight even when its center is out of ordinary range.",
+      "evidence": "Cubism seed 649125254 at 195309 to 195315, Logs seed 397233841 at 156497, and a synthetic test separating the segment and circle rays.",
+      "remaining": "World-width range, shared sight, target filters and off-track units."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60045af",
+      "rva": "0x12AC690",
+      "name": ".ctor",
+      "owner": "native/towers/supply.zig",
+      "rule": "The path segment midpoint has its sampled path Z plus two. The track target keeps this height through horizontal scatter.",
+      "evidence": "Elevated segment test and Logs tick 34909, first moving caltrop after upgrade.",
+      "remaining": "Visibility and targetability at path junctions and elevation discontinuities."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60045b5",
+      "rva": "0x12AC650",
+      "name": "ToVector3",
+      "owner": "native/towers/supply.zig",
+      "rule": "The path segment midpoint has its sampled path Z plus two. The track target keeps this height through horizontal scatter.",
+      "evidence": "Elevated segment test and Logs tick 34909, first moving caltrop after upgrade.",
+      "remaining": "Visibility and targetability at path junctions and elevation discontinuities."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002631",
+      "rva": "0xFC89D0",
+      "name": "Collide",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Contact emission copies the victim XYZ unless the victim is absent, destroyed or the model specifies the parent.",
+      "evidence": "Cubism tick 89738, Glue splat at 120. Contact test also checks fallback to the parent.",
+      "remaining": "Chance, directional inheritance and nonstandard target positions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004dbd",
+      "rva": "0x132BEF0",
+      "name": "PreDegrade",
+      "owner": "native/bloons/status.zig",
+      "rule": "The outgoing bloon supplies the projectile emission transform during degradation.",
+      "evidence": "The lingering emission test distinguishes an elevated host from default Z. Individual pop and unstable effects still need native witnesses.",
+      "remaining": "Emission order with several effects and additional damage, and removal without a pop."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004f4a",
+      "rva": "0x13793D0",
+      "name": "PreDegrade",
+      "owner": "native/bloons/status.zig",
+      "rule": "The outgoing bloon supplies the projectile emission transform during degradation.",
+      "evidence": "The lingering emission test distinguishes an elevated host from default Z. Individual pop and unstable effects still need native witnesses.",
+      "remaining": "Emission order with several effects and additional damage, and removal without a pop."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d1f",
+      "rva": "0x13204A0",
+      "name": "Emit",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Carried projectile emission and follow updates copy the host position in three dimensions.",
+      "evidence": "Check against the shared elevated-host test. Live carrier movement still needs an independent observer case.",
+      "remaining": "Removal while carried, multiple repeated hosts and the layer switch boundary."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d1e",
+      "rva": "0x1320B70",
+      "name": "Process",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Carried projectile emission and follow updates copy the host position in three dimensions.",
+      "evidence": "Check against the shared elevated-host test. Live carrier movement still needs an independent observer case.",
+      "remaining": "Removal while carried, multiple repeated hosts and the layer switch boundary."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004eab",
+      "rva": "0x135DB00",
+      "name": "CheckTick",
+      "owner": "native/bloons/status.zig",
+      "rule": "A periodic emission uses the live host XYZ if available.",
+      "evidence": "Cubism Ninja 024 round 500 tick 489. The sticky splash starts at X -102.532646 after movement. The previous position was -102.11631. The timed emission test also checks height and host exclusion.",
+      "remaining": "Check the saved transform after destruction and behavior across multi-layer splits."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600263a",
+      "rva": "0xFC9470",
+      "name": "CheckFraction",
+      "owner": "native/combat/projectile.zig",
+      "rule": "An exhaust fraction emission passes the parent target into BaseEmit, including its saved elevation and current model offset.",
+      "evidence": "Logs tick 91231. The falling projectile is at 27 but the explosion starts at 100.",
+      "remaining": "Additional child targeting filters, track targets, and changes during homing."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600244b",
+      "rva": "0xFB56C0",
+      "name": "ProjectilesCreated",
+      "owner": "native/towers/weapon.zig",
+      "rule": "RandomRate adds the truncated product of a shared double draw and the offset frame count to lastEmission. Update the reload deadline with the same draw.",
+      "evidence": "Random rate test compares lastEmission, ready and the next draw against the uninterrupted stream.",
+      "remaining": "Changing the rate or applying a firing pause during the offset and fractional emissions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60048d9",
+      "rva": "0x12E4C90",
+      "name": "ChangeCeramicsAndChildren",
+      "owner": "native/sim/schedule.zig",
+      "rule": "After round 80 the ceramic keeps one branch and compensates for the old child total. Recompute nested leak totals after changing the child lists.",
+      "evidence": "Synthetic 80, 81, 141 and 500 tree test and 21 isolated Cubism rounds.",
+      "remaining": "Alternate layer graphs, fixed overrides, mode-specific difficulty and boss variants."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60048d8",
+      "rva": "0x12E4B70",
+      "name": "BloonsChangedForModel",
+      "owner": "native/sim/schedule.zig",
+      "rule": "After round 80 the ceramic keeps one branch and compensates for the old child total. Recompute nested leak totals after changing the child lists.",
+      "evidence": "Synthetic 80, 81, 141 and 500 tree test and 21 isolated Cubism rounds.",
+      "remaining": "Alternate layer graphs, fixed overrides, mode-specific difficulty and boss variants."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60048d6",
+      "rva": "0x12E6570",
+      "name": "UpdateDifficulty",
+      "owner": "native/sim/schedule.zig",
+      "rule": "After round 80 the ceramic keeps one branch and compensates for the old child total. Recompute nested leak totals after changing the child lists.",
+      "evidence": "Synthetic 80, 81, 141 and 500 tree test and 21 isolated Cubism rounds.",
+      "remaining": "Alternate layer graphs, fixed overrides, mode-specific difficulty and boss variants."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x60065d6",
+      "rva": "0x14B75F0",
+      "name": "GetTotalLeakDamage",
+      "owner": "native/sim/schedule.zig",
+      "rule": "A non-overridden leak total includes each retained child and is independent of scaled combat health.",
+      "evidence": "The test ceramic changes from 104 to 65 leak and its parent from 616 to 460. Empty round 100 leaks 50300.",
+      "remaining": "Multipliers, override precedence and nonstandard children."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6005bbc",
+      "rva": "0x13FB1D0",
+      "name": "CalculateScore",
+      "owner": "native/ingest/layers.zig",
+      "rule": "Generated rounds price groups using changed leak totals when the group has no score override.",
+      "evidence": "Cubism seed 424242, empty round 150 ends on tick 7961 and round 500 matches the private boundary.",
+      "remaining": "Other seeds, alternate freeplay sets and group exclusions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004ccb",
+      "rva": "0x131D2A0",
+      "name": "FilterMutation",
+      "owner": "native/bloons/status.zig",
+      "rule": "BAD immunity tests the prefix list, then the substring list from BloonMutatorData. Slow immunity on the base layer is a separate flag.",
+      "evidence": "Ice 205 and Super 203 on round 100, plus CryoIce mutation test.",
+      "remaining": "Other sources of mutation, inheritance and changes in later data builds."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600712c",
+      "rva": "0x1537F40",
+      "name": "Mutate",
+      "owner": "native/bloons/status.zig",
+      "rule": "Freeze writes an absolute speed. MOAB, BFB and DDT use a threshold of 5 and ZOMG uses 2.25.",
+      "evidence": "CryoIce test and private rounds 150 and 500 at the first freeze.",
+      "remaining": "Boss and miniboss tags, freeze immunity removal and overlapping effects."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60048db",
+      "rva": "0x12E5710",
+      "name": "ChangeStunResistance",
+      "owner": "native/bloons/status.zig",
+      "rule": "The four ordinary maim mutators use Stun:Maim names. The freeplay list uses SlowMaim names instead. MaimBad and Knockback do match entries in that list.",
+      "evidence": "Round 150 Sniper 502 first ZOMG starts moving on tick 228. Super 203 first ZOMG resumes full speed on tick 551.",
+      "remaining": "Other immunity modifiers, stacking rules and full ID propagation to secondary filters."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600727e",
+      "rva": "0x154B390",
+      "name": "get_badMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "The four ordinary maim mutators use Stun:Maim names. The freeplay list uses SlowMaim names instead. MaimBad and Knockback do match entries in that list.",
+      "evidence": "Round 150 Sniper 502 first ZOMG starts moving on tick 228. Super 203 first ZOMG resumes full speed on tick 551.",
+      "remaining": "Other immunity modifiers, stacking rules and full ID propagation to secondary filters."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600727b",
+      "rva": "0x154B480",
+      "name": "get_bfbMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "The four ordinary maim mutators use Stun:Maim names. The freeplay list uses SlowMaim names instead. MaimBad and Knockback do match entries in that list.",
+      "evidence": "Round 150 Sniper 502 first ZOMG starts moving on tick 228. Super 203 first ZOMG resumes full speed on tick 551.",
+      "remaining": "Other immunity modifiers, stacking rules and full ID propagation to secondary filters."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600727d",
+      "rva": "0x154B550",
+      "name": "get_ddtMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "The four ordinary maim mutators use Stun:Maim names. The freeplay list uses SlowMaim names instead. MaimBad and Knockback do match entries in that list.",
+      "evidence": "Round 150 Sniper 502 first ZOMG starts moving on tick 228. Super 203 first ZOMG resumes full speed on tick 551.",
+      "remaining": "Other immunity modifiers, stacking rules and full ID propagation to secondary filters."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600727a",
+      "rva": "0x154B630",
+      "name": "get_moabMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "The four ordinary maim mutators use Stun:Maim names. The freeplay list uses SlowMaim names instead. MaimBad and Knockback do match entries in that list.",
+      "evidence": "Round 150 Sniper 502 first ZOMG starts moving on tick 228. Super 203 first ZOMG resumes full speed on tick 551.",
+      "remaining": "Other immunity modifiers, stacking rules and full ID propagation to secondary filters."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600727c",
+      "rva": "0x154B700",
+      "name": "get_zomgMutator",
+      "owner": "native/bloons/status.zig",
+      "rule": "The four ordinary maim mutators use Stun:Maim names. The freeplay list uses SlowMaim names instead. MaimBad and Knockback do match entries in that list.",
+      "evidence": "Round 150 Sniper 502 first ZOMG starts moving on tick 228. Super 203 first ZOMG resumes full speed on tick 551.",
+      "remaining": "Other immunity modifiers, stacking rules and full ID propagation to secondary filters."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600718e",
+      "rva": "0x153F100",
+      "name": "Mutate",
+      "owner": "native/bloons/status.zig",
+      "rule": "Knockback subtracts the absolute value of the current speed times the class multiplier.",
+      "evidence": "Super 203 on Cubism rounds 100 and 150, seed 424242.",
+      "remaining": "Reversed directions, stacking with other effects and pushback eligibility at the map edge."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600436e",
+      "rva": "0x1276B20",
+      "name": "IsMutatedBy",
+      "owner": "native/bloons/status.zig",
+      "rule": "The ID overload checks specific IDs and their split prefixes. A frozen property alone does not imply an Ice mutation.",
+      "evidence": "Ice 205 on round 150 at tick 511 can hit a CryoIce target.",
+      "remaining": "Other overloads, exact split eligibility and nonprojectile effects."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004d1c",
+      "rva": "0x1320A10",
+      "name": "OnDestroy",
+      "owner": "native/combat/projectile.zig",
+      "rule": "A removed carrier destroys its attached shots. Recheck the attachment before travel even when it survived the collision pass.",
+      "evidence": "Ice 205 round 100 at tick 1022 and round 500 at tick 272.",
+      "remaining": "Effects removed between individual collision callbacks and surviving copies."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002400",
+      "rva": "0xFA0DC0",
+      "name": "GetRate",
+      "owner": "native/towers/timing.zig",
+      "rule": "Leak danger uses the leading bloon and signed spawn-relative progress. A target can start behind the path entrance.",
+      "evidence": "Sniper 025 on round 100 starts with a five-tick reload at tick 4.",
+      "remaining": "Multiple lane priority, proxy updates and target replacement."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b0f",
+      "rva": "0x12F3BC0",
+      "name": "PercThroughMap",
+      "owner": "native/towers/timing.zig",
+      "rule": "Leak danger uses the leading bloon and signed spawn-relative progress. A target can start behind the path entrance.",
+      "evidence": "Sniper 025 on round 100 starts with a five-tick reload at tick 4.",
+      "remaining": "Multiple lane priority, proxy updates and target replacement."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021d4",
+      "rva": "0xF33870",
+      "name": "Emit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "InstantDamageEmission holds one pending projectile per emission behavior. Earlier projectiles in a fractional volley can survive until the next collision pass. Resolve the pending collision once even if the shot survives.",
+      "evidence": "Sniper 025 on round 100 at ticks 24 and 25 and the complete detailed recording. Desperado 051 mark persists without repeated damage after tick 38.",
+      "remaining": "Multiple targets, alternate emissions, invalid targets and shared projectile batches."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021d5",
+      "rva": "0xF33BC0",
+      "name": "Process",
+      "owner": "native/towers/weapon.zig",
+      "rule": "InstantDamageEmission holds one pending projectile per emission behavior. Earlier projectiles in a fractional volley can survive until the next collision pass.",
+      "evidence": "Sniper 025 on round 100 at ticks 24 and 25 and the complete detailed recording.",
+      "remaining": "Multiple targets, alternate emissions, invalid targets and shared projectile batches."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6001eef",
+      "rva": "0xD09410",
+      "name": "CanTargetCamo",
+      "owner": "native/sim/match.zig",
+      "rule": "A dependent attack with an inactive invisibility filter can expose camo targeting on its owner. An ally-only weapon without the filter does not.",
+      "evidence": "Boomerang 502 on round 100 and Alchemist 200 on Cubism round 21.",
+      "remaining": "Dynamic filters on sub-towers, upgrades while transformed and grouped attacks."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x600625f",
+      "rva": "0x147C990",
+      "name": "Mutate",
+      "owner": "native/assets/chimps.zig",
+      "rule": "CHIMPS replaces the six cash-per-tier amounts with zeroes and clears base cash.",
+      "evidence": "Druid 250 isolated round-end life gain on four rounds.",
+      "remaining": "Other mutated income and knowledge models."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003a88",
+      "rva": "0x1155BD0",
+      "name": "CanUseAbility",
+      "owner": "native/towers/abilities/casting.zig",
+      "rule": "An end-of-round passive goes through the ability checks. All-zero base and tier payments prevent activation of every effect in the bounty ability.",
+      "evidence": "Druid 250 on CHIMPS with raised starting lives, including a 100 to 101 program.",
+      "remaining": "Other ability vetoes, active cooldowns and shared charges."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003887",
+      "rva": "0x11276F0",
+      "name": "OnRoundEndSim",
+      "owner": "native/towers/abilities/casting.zig",
+      "rule": "An end-of-round passive goes through the ability checks. All-zero base and tier payments prevent activation of every effect in the bounty ability.",
+      "evidence": "Druid 250 on CHIMPS with raised starting lives, including a 100 to 101 program.",
+      "remaining": "Other ability vetoes, active cooldowns and shared charges."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600389a",
+      "rva": "0x11248C0",
+      "name": "Activate",
+      "owner": "native/towers/abilities/casting.zig",
+      "rule": "An end-of-round passive goes through the ability checks. All-zero base and tier payments prevent activation of every effect in the bounty ability.",
+      "evidence": "Druid 250 on CHIMPS with raised starting lives, including a 100 to 101 program.",
+      "remaining": "Other ability vetoes, active cooldowns and shared charges."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60024f4",
+      "rva": "0xFB1B00",
+      "name": "Exhausted",
+      "owner": "native/combat/projectile.zig",
+      "rule": "A final pierce consumed during collision dispatches Exhausted before travel and emits children at the impact position.",
+      "evidence": "Bomb 205 on round 100 spawns an explosion and eight children on tick 786 at the projectile position from tick 785.",
+      "remaining": "Exhaustion caused by secondary callbacks, blockers or tower removal."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002638",
+      "rva": "0xFC9CD0",
+      "name": "Exhausted",
+      "owner": "native/combat/projectile.zig",
+      "rule": "A final pierce consumed during collision dispatches Exhausted before travel and emits children at the impact position.",
+      "evidence": "Bomb 205 on round 100 spawns an explosion and eight children on tick 786 at the projectile position from tick 785.",
+      "remaining": "Exhaustion caused by secondary callbacks, blockers or tower removal."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028b7",
+      "rva": "0xFFA610",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "Sample a straight projectile lifespan from a double draw. At the deadline expire before taking another step.",
+      "evidence": "Round 100 Bomb 205 first cluster expires on tick 795. The full recording and the round 150 recording match.",
+      "remaining": "Range changes while in flight, shared streams and restored projectile clocks."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028b6",
+      "rva": "0xFFA790",
+      "name": "Recalculate",
+      "owner": "native/combat/flight.zig",
+      "rule": "Sample a straight projectile lifespan from a double draw. At the deadline expire before taking another step.",
+      "evidence": "Round 100 Bomb 205 first cluster expires on tick 795. The full recording and the round 150 recording match.",
+      "remaining": "Range changes while in flight, shared streams and restored projectile clocks."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60038d2",
+      "rva": "0x1122D10",
+      "name": "Activate",
+      "owner": "native/ingest/abilities.zig",
+      "rule": "AbilityDamageAll requests distribution and overrides the normal distribution blocker. A pre-leak activation can consume the leaking blimp and its children.",
+      "evidence": "Bomb Blitz at round 150 tick 1449 preserves 15995600 lives. Compared 7960 sampled frames.",
+      "remaining": "Other global abilities, tag exclusions, boss immunity and overlapping passive triggers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027d3",
+      "rva": "0xFE6AF0",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "HeightOffsetProjectile adds a second sampled curve at the raw arrival fraction after the position interpolation.",
+      "evidence": "Spike Factory 205 round 100 tick 2 height is 50.12225. The first later failure is the landing path choice on tick 912.",
+      "remaining": "Height offsets without arrival behaviors and component ordering on other towers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002ce5",
+      "rva": "0x1045880",
+      "name": "UpdateRate",
+      "owner": "native/towers/weapon.zig",
+      "rule": "The Druid converts accumulated damage to capped whole stacks. A change refreshes the tower's live reload after the weapon decision. The idle deadline clears damage after evaluating the rate.",
+      "evidence": "The damage stack test separates the firing turn from the rate refresh. Cubism round 100 Druid 015 matches all 409 fires including the life loss and reactivation windows.",
+      "remaining": "Check sub-towers, transformed weapons, other rate buffs and round start bonuses together."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002ce8",
+      "rva": "0x10457C0",
+      "name": "Process",
+      "owner": "native/towers/weapon.zig",
+      "rule": "The Druid converts accumulated damage to capped whole stacks. A change refreshes the tower's live reload after the weapon decision. The idle deadline clears damage after evaluating the rate.",
+      "evidence": "The damage stack test separates the firing turn from the rate refresh. Cubism round 100 Druid 015 matches all 409 fires including the life loss and reactivation windows.",
+      "remaining": "Check sub-towers, transformed weapons, other rate buffs and round start bonuses together."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002cea",
+      "rva": "0x10454F0",
+      "name": "GetRateMultiplier",
+      "owner": "native/towers/weapon.zig",
+      "rule": "The Druid converts accumulated damage to capped whole stacks. A change refreshes the tower's live reload after the weapon decision. The idle deadline clears damage after evaluating the rate.",
+      "evidence": "The damage stack test separates the firing turn from the rate refresh. Cubism round 100 Druid 015 matches all 409 fires including the life loss and reactivation windows.",
+      "remaining": "Check sub-towers, transformed weapons, other rate buffs and round start bonuses together."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002826",
+      "rva": "0xFF06D0",
+      "name": "Process",
+      "owner": "native/combat/lightning.zig",
+      "rule": "The main bolt sets only the bloon. A split copies the target offset, pierce and shared reservations. SingleEmission ignores the parent collision list.",
+      "evidence": "Cubism Druid 250 at round 500 ticks 296 through 301 selects a different split and then hits the original target again.",
+      "remaining": "Check non-single emitters, simultaneous splits, pooled objects and multiple lanes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002108",
+      "rva": "0xE156E0",
+      "name": "FilterBloon",
+      "owner": "native/combat/projectile.zig",
+      "rule": "A projectile restricted to its target rejects any other bloon. It also rejects an invalid, destroyed or absent target.",
+      "evidence": "The surplus instant projectile test covers missing and different IDs. Round 500 Sniper 025 retains the missed projectile at tick 1272 and leaves its neighbor at 343837 HP. All 3396 sampled frames match.",
+      "remaining": "Test redirected and recycled targets, child projectiles and other targeting modes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002d06",
+      "rva": "0x1046290",
+      "name": "BloonExit",
+      "owner": "native/towers/forest.zig",
+      "rule": "Vine zones test the host transform against the generated radius capped by the area's range. The zone filter does not clip to the visible rectangle. On exit, removing the timed effect still checks for due damage.",
+      "evidence": "The vine exit test separates ticks 29 and 30. Round 100 Druid 250 now matches all 10859 samples including the close zone exit and damage beyond x=150.",
+      "remaining": "Check invisibility, suspension, zone updates during splits and multiple forests."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002d05",
+      "rva": "0x10462C0",
+      "name": "FilterBloon",
+      "owner": "native/towers/forest.zig",
+      "rule": "Vine zones test the host transform against the generated radius capped by the area's range. The zone filter does not clip to the visible rectangle. On exit, removing the timed effect still checks for due damage.",
+      "evidence": "The vine exit test separates ticks 29 and 30. Round 100 Druid 250 now matches all 10859 samples including the close zone exit and damage beyond x=150.",
+      "remaining": "Check invisibility, suspension, zone updates during splits and multiple forests."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003198",
+      "rva": "0x10C5950",
+      "name": "GetRangeClose",
+      "owner": "native/towers/forest.zig",
+      "rule": "Vine zones test the host transform against the generated radius capped by the area's range. The zone filter does not clip to the visible rectangle. On exit, removing the timed effect still checks for due damage.",
+      "evidence": "The vine exit test separates ticks 29 and 30. Round 100 Druid 250 now matches all 10859 samples including the close zone exit and damage beyond x=150.",
+      "remaining": "Check invisibility, suspension, zone updates during splits and multiple forests."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003197",
+      "rva": "0x10C5980",
+      "name": "GetRangeMiddle",
+      "owner": "native/towers/forest.zig",
+      "rule": "Vine zones test the host transform against the generated radius capped by the area's range. The zone filter does not clip to the visible rectangle. On exit, removing the timed effect still checks for due damage.",
+      "evidence": "The vine exit test separates ticks 29 and 30. Round 100 Druid 250 now matches all 10859 samples including the close zone exit and damage beyond x=150.",
+      "remaining": "Check invisibility, suspension, zone updates during splits and multiple forests."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6005017",
+      "rva": "0x29AAF70",
+      "name": "IsInZone",
+      "owner": "native/towers/forest.zig",
+      "rule": "Vine zones test the host transform against the generated radius capped by the area's range. The zone filter does not clip to the visible rectangle. On exit, removing the timed effect still checks for due damage.",
+      "evidence": "The vine exit test separates ticks 29 and 30. Round 100 Druid 250 now matches all 10859 samples including the close zone exit and damage beyond x=150.",
+      "remaining": "Check invisibility, suspension, zone updates during splits and multiple forests."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600337b",
+      "rva": "0x10DA040",
+      "name": "UpdatedModel",
+      "owner": "native/sim/binding.zig",
+      "rule": "A changed attack model refreshes the throw cache. TrackTargetSupplier requests fresh points without resetting its cursor. Cloning an unchanged attack preserves the stored order.",
+      "evidence": "Spike Factory 205 on round 100 consumes its eighth point after the opening rate buff expires. The full 10859 samples match, including the new throw at tick 911.",
+      "remaining": "Check path changes, target mode changes, independent attack modifiers, and several suppliers consuming RNG in the same frame."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600338c",
+      "rva": "0x10D9F10",
+      "name": "UpdateThrowCache",
+      "owner": "native/sim/binding.zig",
+      "rule": "A changed attack model refreshes the throw cache. TrackTargetSupplier requests fresh points without resetting its cursor. Cloning an unchanged attack preserves the stored order.",
+      "evidence": "Spike Factory 205 on round 100 consumes its eighth point after the opening rate buff expires. The full 10859 samples match, including the new throw at tick 911.",
+      "remaining": "Check path changes, target mode changes, independent attack modifiers, and several suppliers consuming RNG in the same frame."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003859",
+      "rva": "0x1134800",
+      "name": "ThrowCacheUpdated",
+      "owner": "native/sim/binding.zig",
+      "rule": "A changed attack model refreshes the throw cache. TrackTargetSupplier requests fresh points without resetting its cursor. Cloning an unchanged attack preserves the stored order.",
+      "evidence": "Spike Factory 205 on round 100 consumes its eighth point after the opening rate buff expires. The full 10859 samples match, including the new throw at tick 911.",
+      "remaining": "Check path changes, target mode changes, independent attack modifiers, and several suppliers consuming RNG in the same frame."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600229c",
+      "rva": "0xF41500",
+      "name": "Initialise",
+      "owner": "native/sim/match.zig",
+      "rule": "Initialise represents a custom cooldown as elapsed plus the delay minus the original rate. A track attack upgraded before its first turn can therefore be ready immediately.",
+      "evidence": "Wizard 020 to 030 changes Wall of Fire from 390 to 270 ticks with a custom start of 30. Wizard 052 fires at tick 1 on round 100.",
+      "remaining": "Other weapon groups, sales during cooldown and continuous idle time."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027ed",
+      "rva": "0xFE79D0",
+      "name": "Process",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Instant places the projectile on its first process turn. A fixed track target starts from the eject position. A surviving targeted shot follows the target with its selected offset. Restore the last position for an invalid target. Non-colliding Instant wrappers sample the targeted circle each movement turn unless dontFollowTarget fixes the first sample. Preserve projectile height when ignoreTargetZ is set.",
+      "evidence": "Round 100 Wizard 052 wall is at height 7 on tick 1, then at height 2 on the track on tick 2. Desperado 051 mark follows its target after tick 38 until tick 124. Sniper 051 matches tick 1807 after a retargeted MOAB leaks. Sub 031 follows the selected BAD circle from tick 180 at x = -48.41519. The wrapper test checks fixed positions, preserved height and expiry after target loss.",
+      "remaining": "Mermonkey 501 eject heading at tick 47, multiple Instant behaviors, and live target replacement after layer changes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003001",
+      "rva": "0x10A44B0",
+      "name": "Process",
+      "owner": "native/towers/air/air.zig",
+      "rule": "The circular path controller moves toward a sampled point. Divide each component by length before multiplying by speed, then interpolate toward the heading of the actual rounded displacement.",
+      "evidence": "Wizard 052 round 100 matches all 10859 frames including the first change of waypoint, the flying projectile origin, and the terminal phoenix position.",
+      "remaining": "Activated and replacement forms, multiple controllers, phase after rebind."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600418d",
+      "rva": "0x1287890",
+      "name": "MoveTowards",
+      "owner": "native/towers/air/air.zig",
+      "rule": "The circular path controller moves toward a sampled point. Divide each component by length before multiplying by speed, then interpolate toward the heading of the actual rounded displacement.",
+      "evidence": "Wizard 052 round 100 matches all 10859 frames including the first change of waypoint, the flying projectile origin, and the terminal phoenix position.",
+      "remaining": "Activated and replacement forms, multiple controllers, phase after rebind."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60040e3",
+      "rva": "0x125EAA0",
+      "name": "LerpAngle",
+      "owner": "native/towers/air/air.zig",
+      "rule": "The circular path controller moves toward a sampled point. Divide each component by length before multiplying by speed, then interpolate toward the heading of the actual rounded displacement.",
+      "evidence": "Wizard 052 round 100 matches all 10859 frames including the first change of waypoint, the flying projectile origin, and the terminal phoenix position.",
+      "remaining": "Activated and replacement forms, multiple controllers, phase after rebind."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028c2",
+      "rva": "0xFFB340",
+      "name": "Process",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Pierce refresh and clearing collision history are process callbacks after collision. The frame displays refreshed pierce immediately.",
+      "evidence": "The projectile refresh test and Wizard 052 round 100 tick 1075 distinguish resetting on this tick from the next collision pass. Buccaneer 320 has a separate six-frame angle filter that must not reset projectile pierce.",
+      "remaining": "Interval deductions, suspended projectiles and additional behavior lists."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60025d6",
+      "rva": "0xFC25A0",
+      "name": "Process",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Pierce refresh and clearing collision history are process callbacks after collision. The frame displays refreshed pierce immediately.",
+      "evidence": "The projectile refresh test and Wizard 052 round 100 tick 1075 distinguish resetting on this tick from the next collision pass.",
+      "remaining": "Interval deductions, suspended projectiles and additional behavior lists."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002827",
+      "rva": "0xFEFEE0",
+      "name": "CreateSplit",
+      "owner": "native/combat/lightning.zig",
+      "rule": "The main bolt sets only the bloon. A split copies the target offset, pierce and shared reservations. SingleEmission ignores the parent collision list.",
+      "evidence": "Cubism Druid 250 at round 500 ticks 296 through 301 selects a different split and then hits the original target again.",
+      "remaining": "Check non-single emitters, simultaneous splits, pooled objects and multiple lanes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600222d",
+      "rva": "0xF3E700",
+      "name": "Emit",
+      "owner": "native/combat/lightning.zig",
+      "rule": "The main bolt sets only the bloon. A split copies the target offset, pierce and shared reservations. SingleEmission ignores the parent collision list.",
+      "evidence": "Cubism Druid 250 at round 500 ticks 296 through 301 selects a different split and then hits the original target again.",
+      "remaining": "Check non-single emitters, simultaneous splits, pooled objects and multiple lanes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004bb1",
+      "rva": "0x130B070",
+      "name": "GetTargets",
+      "owner": "native/combat/lightning.zig",
+      "rule": "GetTargets queries path segments with extra blimp reach and then tests the published segment point at range plus two. Additional circles use the live transform.",
+      "evidence": "Round 500 tick 296 separates the path cutoff from the rear collision circle of a BAD.",
+      "remaining": "Check obstructed, shared and off-track targeting across all priorities."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60045b1",
+      "rva": "0x12AC510",
+      "name": "IsInRange",
+      "owner": "native/combat/lightning.zig",
+      "rule": "GetTargets queries path segments with extra blimp reach and then tests the published segment point at range plus two. Additional circles use the live transform.",
+      "evidence": "Round 500 tick 296 separates the path cutoff from the rear collision circle of a BAD.",
+      "remaining": "Check obstructed, shared and off-track targeting across all priorities."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003191",
+      "rva": "0x10C6910",
+      "name": "Process",
+      "owner": "native/towers/forest.zig",
+      "rule": "Growth accumulates the delta in elapsed round time. A newly generated annulus becomes active on the next zone pass.",
+      "evidence": "Cubism Druid 250 at rounds 150 and 500. The new band triggers damage at ticks 542 and 303 respectively. A unit test isolates the first membership tick.",
+      "remaining": "Check pauses, rupture, model replacement and repositioning."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002fa0",
+      "rva": "0x107E690",
+      "name": "AddProjectiles",
+      "owner": "native/towers/orbit.zig",
+      "rule": "The display ring advances independently from the damaging weapon. It adds half a degree of speed near a target and otherwise subtracts a fifth above resting speed.",
+      "evidence": "Cubism Boomerang 502 rounds 150 and 500 compare the three display positions every frame. Unit test checks that only the initial pass creates them.",
+      "remaining": "Check stun, save and resume, paused rounds, target retention and other orbit owners."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002fa2",
+      "rva": "0x107EB90",
+      "name": "Process",
+      "owner": "native/towers/orbit.zig",
+      "rule": "The display ring advances independently from the damaging weapon. It adds half a degree of speed near a target and otherwise subtracts a fifth above resting speed.",
+      "evidence": "Cubism Boomerang 502 rounds 150 and 500 compare the three display positions every frame. Unit test checks that only the initial pass creates them.",
+      "remaining": "Check stun, save and resume, paused rounds, target retention and other orbit owners."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028dd",
+      "rva": "0xFFDE40",
+      "name": "Collide",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Delayed retargeting starts on contact. The Process callback uses pre-movement segment membership and live positions before the next travel step. For Instant, record the simulation tick at the hit, then retarget after Instant moves. The next collision pass can miss before the shot follows a distant target.",
+      "evidence": "Cubism Boomerang 502 at round 500 tick 140 distinguishes the earlier collision pass from processing after the target moved. Sniper 051 selects the DDT at tick 91 and follows it at 92. At tick 308 the new target still has full HP. Damage follows at 309.",
+      "remaining": "Zero-delay, overlapping and last-pierce retargets, especially when the new target vanishes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028de",
+      "rva": "0xFFDF80",
+      "name": "Process",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Delayed retargeting starts on contact. The Process callback uses pre-movement segment membership and live positions before the next travel step. For Instant, record the simulation tick at the hit, then retarget after Instant moves. The next collision pass can miss before the shot follows a distant target.",
+      "evidence": "Cubism Boomerang 502 at round 500 tick 140 distinguishes the earlier collision pass from processing after the target moved. Sniper 051 selects the DDT at tick 91 and follows it at 92. At tick 308 the new target still has full HP. Damage follows at 309.",
+      "remaining": "Zero-delay, overlapping and last-pierce retargets, especially when the new target vanishes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028df",
+      "rva": "0xFFDFE0",
+      "name": "Retarget",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Delayed retargeting starts on contact. The Process callback uses pre-movement segment membership and live positions before the next travel step. For Instant, record the simulation tick at the hit, then retarget after Instant moves. The next collision pass can miss before the shot follows a distant target.",
+      "evidence": "Cubism Boomerang 502 at round 500 tick 140 distinguishes the earlier collision pass from processing after the target moved. Sniper 051 selects the DDT at tick 91 and follows it at 92. At tick 308 the new target still has full HP. Damage follows at 309.",
+      "remaining": "Zero-delay, overlapping and last-pierce retargets, especially when the new target vanishes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004292",
+      "rva": "0x12735F0",
+      "name": "AddBehaviorsOrUpdateModels",
+      "owner": "native/sim/match.zig",
+      "rule": "An existing matching behavior receives UpdatedModel only if its model changed. Retain the random deployment pattern for an unchanged weapon slot and placement layout.",
+      "evidence": "Cubism round 500 Engineer 200 at (-12,0) retains synced next 25466784 after the second top upgrade. Recreating the pattern produced 1393942640.",
+      "remaining": "Test model replacement, moved towers and removal and reinsertion of behaviors. Slot equality is a partial proxy for DoesBehaviorMatchModel."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600358f",
+      "rva": "0x1108B90",
+      "name": "UpdatedModel",
+      "owner": "native/towers/deployment.zig",
+      "rule": "A changed RandomPosition model updates valid positions, which recalculates and shuffles offsets. Reusing the behavior without that callback preserves the shuffle.",
+      "evidence": "Engineer 230 at (0,0) and (-12,0) now match the recorded RNG through the upgrades. The first sentry fire has a distinct tower ID.",
+      "remaining": "Check placement cache invalidation on terrain changes, sentry creation and expiry. Map individual firing sentries independently of parent credit."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x60079f8",
+      "rva": "0x15C7950",
+      "name": "IsEqualAfterReferenceCheck",
+      "owner": "native/towers/deployment.zig",
+      "rule": "RandomPosition equality includes distance bounds, spacing, radius, terrain and preferred track distance. Compare resolved surface values independently of their backing allocations.",
+      "evidence": "The deployment equality test separates a cloned layout from changes in spacing or allowed surfaces.",
+      "remaining": "Compare additional selectable, sub-tower, position and inversion flags when importing other kinds of deployment."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028c6",
+      "rva": "0xFFB6A0",
+      "name": "Collide",
+      "owner": "native/ingest/impact.zig",
+      "rule": "RemoveBloonModifiers only checks WillDamageBloon when the projectile has a Damage behavior. An absent behavior permits cleansing even when cleanseOnlyIfDamaged is set. For fortification removal, subtract the new effective health from the old in single precision and credit a positive difference to the live weapon owner.",
+      "evidence": "The absent versus zero damage test isolates the gate. Cubism Ninja 024 at round 500 clears camo on a fortified DDT at tick 61 without HP loss. The fortified BFB at tick 1349 in Engineer 025 distinguishes parent health from total descendant health.",
+      "remaining": "Check modified damage, invulnerable and non-targetable bloons, simultaneous cleanses and lead removal."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600224d",
+      "rva": "0xF27CE0",
+      "name": "OnEmit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Arc rotation off tower direction reads the emitted direction back as an angle before adding the offset. Preserve this operation separately in PCAT 106.",
+      "evidence": "Cubism Buccaneer 320 round 500 matches all 10,080 projectile samples with the corrected emission path.",
+      "remaining": "Check combinations with alternate weapons and display-driven rotations."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002205",
+      "rva": "0xF3A170",
+      "name": "Emit",
+      "owner": "native/combat/emission.zig",
+      "rule": "Parallel lanes use the lateral vector rotated by -270 degrees. The longitudinal offset contributes to both the origin and the per-lane displacement. Preserve the single-precision operation order.",
+      "evidence": "Parallel offset test and Cubism Buccaneer 320 round 500 including the early broadside.",
+      "remaining": "Check a single lane with nonzero offset and child emissions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60023af",
+      "rva": "0xF9B410",
+      "name": "FilterEmission",
+      "owner": "native/ingest/travel.zig",
+      "rule": "The angle filter has a weapon deadline independent of any projectile pierce refresh. Export and read both intervals separately.",
+      "evidence": "Separate interval test and Buccaneer 320 round 500 through tick 650 and all 940 fires.",
+      "remaining": "Check multiple filters in the same behavior list and retargeting after a sell."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004ea9",
+      "rva": "0x135E720",
+      "name": "Process",
+      "owner": "native/bloons/status.zig",
+      "rule": "Check the round deadline in callback registration order after the host moves. Read the host again at dispatch.",
+      "evidence": "The timed emission test moves the host after queuing. Cubism Ninja 024 round 500 matches 3,397 ticks and 116 fires.",
+      "remaining": "Check repeated applications across splits, simultaneous destruction and saved transforms."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60026ae",
+      "rva": "0xFD4F30",
+      "name": "Exhausted",
+      "owner": "native/towers/sentry.zig",
+      "rule": "When positionAtTarget is enabled and an arrival target exists, deploy at its exact endpoint. Otherwise use the projectile position plus the configured height. Preserve the projectile rotation on deployment when requested.",
+      "evidence": "Cubism round 500 Engineer 230 deploys at (1.65, -13.9) on tick 11. Sentry fire on tick 44 uses that child and its parent. Engineer 230 at two sites and Engineer 500.",
+      "remaining": "Check invalidated targets, placement restrictions and parent removal during flight."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60026b4",
+      "rva": "0xFD6D30",
+      "name": "CreateTower",
+      "owner": "native/towers/sentry.zig",
+      "rule": "Typed sentries use deployment projectile XY and the map elevation there. Typed deployments retain the projectile rotation.",
+      "evidence": "Cubism round 500 Engineer 402 matches observed child identity and projectile states before the first differing shot coordinate at tick 314. Engineer 402 matches 3397 ticks.",
+      "remaining": "Check uneven terrain, water platforms, selection ties and simultaneous expirations."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003405",
+      "rva": "0x10ED500",
+      "name": "Attatched",
+      "owner": "native/sim/match.zig",
+      "rule": "Select Centered on attachment of the new flight pattern.",
+      "evidence": "Ace 052 and 015 now match the upgrade boundary.",
+      "remaining": "Check saved patterns and upgrades after a manual mode change."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003579",
+      "rva": "0x1106050",
+      "name": "Attatched",
+      "owner": "native/sim/match.zig",
+      "rule": "Select Pursuit when the setting attaches.",
+      "evidence": "Heli 500 matches setup and first differs at tick 81.",
+      "remaining": "Check movement and manual priority overrides."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600311b",
+      "rva": "0x10BC6B0",
+      "name": "Attatched",
+      "owner": "native/towers/support.zig",
+      "rule": "Defer the new self stack until the simulation processes the provider.",
+      "evidence": "Mermonkey 003 passes round 500 and 042 clears the setup range check.",
+      "remaining": "Check simultaneous providers, removals and range changes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600231b",
+      "rva": "0xF91740",
+      "name": "ProjectilesCreated",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Between burst shots shift the signed emission time by the interval less the reload period. The last shot resumes the ordinary clock.",
+      "evidence": "The two-shot windup test observes -39 and 54. Skywarden 501 now reaches tick 287.",
+      "remaining": "Check interruption, reload mutation and selling during a burst."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002324",
+      "rva": "0xF920C0",
+      "name": "ProjectilesCreated",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Increasing arc bursts also backdate the emission clock while more shots remain.",
+      "evidence": "The shared burst clock test covers the signed timestamp. Skywarden 501 fires at ticks 287 and 298 after a rate update.",
+      "remaining": "Independently vary arc growth and shrinking burst counts."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002b33",
+      "rva": "0x102D200",
+      "name": "UpdateProjectile",
+      "owner": "native/towers/scrapper.zig",
+      "rule": "Keep the shred projectile alive across process calls and replace it when its attack changes.",
+      "evidence": "Bloonscrapper 205 matches projectile identities up to tick 319.",
+      "remaining": "Check replacement with a live queue, sale and stale projectiles."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002b3f",
+      "rva": "0x102C820",
+      "name": "Process",
+      "owner": "native/towers/scrapper.zig",
+      "rule": "Apply the shred projectile to held bloons through the queue and spend pierce on successive hits.",
+      "evidence": "Bloonscrapper 401 first differs in health at tick 209.",
+      "remaining": "Check queue order, contact callbacks and release timing."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002224",
+      "rva": "0xF3D0D0",
+      "name": "Emit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Use the rotated spread marker as a position. Advance the marker once per firing tick.",
+      "evidence": "Mortar 052 passes round 500. Mortar 501 reaches tick 46.",
+      "remaining": "Check several simultaneous launchers and interrupted volleys."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600221a",
+      "rva": "0xF3C150",
+      "name": "Emit",
+      "owner": "native/combat/flight.zig",
+      "rule": "Scale the minimum speed along with initial speed for a randomized pellet.",
+      "evidence": "Dartling 024 passes round 500.",
+      "remaining": "Check nonconstant deceleration and a zero initial speed."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60026c7",
+      "rva": "0xFD7890",
+      "name": "Collide",
+      "owner": "native/combat/damage.zig",
+      "rule": "Use spatial distance to the target before applying the damage ring exclusion.",
+      "evidence": "The height test separates two contacts at the same planar position. Mortar 501 gets past tick 35.",
+      "remaining": "Check equality at each radial boundary and multi-layer targets."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60040e5",
+      "rva": "0x125FA80",
+      "name": "SmoothDampAngle",
+      "owner": "native/towers/supply.zig",
+      "rule": "Reduce the turn to a signed shortest angle with a positive repeat before damping.",
+      "evidence": "Dartling 024 passes round 500.",
+      "remaining": "Check the half-turn tie and velocity across pointer changes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60035d1",
+      "rva": "0x110B270",
+      "name": "Process",
+      "owner": "native/towers/supply.zig",
+      "rule": "Skip rotation to an inactive pointer.",
+      "evidence": "Dartling 040 reaches tick 45 with no active pointer.",
+      "remaining": "Check release, reacquisition and locked targeting."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002455",
+      "rva": "0xFB5DC0",
+      "name": "Initialise",
+      "owner": "native/assets/launcher.zig",
+      "rule": "Scale animation offset by the rate relative to base rate and truncate whole frames.",
+      "evidence": "Dartling 024 matches the fire clocks throughout round 500.",
+      "remaining": "Check fractional offsets near integer boundaries."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002456",
+      "rva": "0xFB5EA0",
+      "name": "UpdatedModel",
+      "owner": "native/assets/launcher.zig",
+      "rule": "Recompute the offset from the new rate and the model base rate.",
+      "evidence": "Dartling 024 and 040 clear their initial animation checks.",
+      "remaining": "Check changes during an active windup."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600236a",
+      "rva": "0xF966A0",
+      "name": "Initialise",
+      "owner": "native/towers/abilities/casting.zig",
+      "rule": "Draw the first critical threshold when an ability attack attaches, even before activation.",
+      "evidence": "Super 042 clears RNG at decision five and first differs in health at tick 81.",
+      "remaining": "Check repeated casts and multiple critical weapons per ability."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600236b",
+      "rva": "0xF96820",
+      "name": "UpdatedModel",
+      "owner": "native/sim/match.zig",
+      "rule": "Keep the critical threshold across updates of an existing weapon.",
+      "evidence": "Super 042 clears all setup RNG comparisons.",
+      "remaining": "Check threshold changes mid-cycle and replacement after sale."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600383e",
+      "rva": "0x1136290",
+      "name": "MoveNext",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Convert a selected bloon into a fixed point before the throw animation. Preserve the collision offset and subtract the layer height from the target altitude.",
+      "evidence": "The windup test preserves a raised track point after motion. Round 500 Alchemist 042 passes and 205 reaches tick 874.",
+      "remaining": "Check destroyed targets during acquisition, alternate path heights and secondary attacks."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600250d",
+      "rva": "0xFB4990",
+      "name": "get_ExhaustDurationFraction",
+      "owner": "native/ingest/attacks.zig",
+      "rule": "The duration fraction reads the Age behavior. Straight travel alone supplies no age clock.",
+      "evidence": "Cubism round 500 Dart 500 now matches through tick 3397 including the splits near ticks 194 and 235.",
+      "remaining": "Mixed age and travel limits and changes to the age model during flight."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600284d",
+      "rva": "0xFF2060",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "Reflect the measured displacement on crossing the map border and keep the crossing position.",
+      "evidence": "Cubism round 500 Dart 500 now matches through tick 3397 including the splits near ticks 194 and 235.",
+      "remaining": "Corner crossings, re-entry and projectiles created outside the map."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002788",
+      "rva": "0xFE22D0",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "An earlier registered screen expiry takes precedence over a later border reflection.",
+      "evidence": "Synthetic border test crosses the same edge with and without screen expiry.",
+      "remaining": "Models with reversed callbacks and additional expiry effects."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60022a2",
+      "rva": "0xF40350",
+      "name": "Emit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Carry fractional pierce across projectiles on the same weapon. A carry adds a whole point.",
+      "evidence": "Cubism round 500 Ninja 050 matches through tick 3397 including tick 245. A synthetic seven-shot sequence carries once.",
+      "remaining": "Weapon replacement during a volley and mixed projectile overrides."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600243a",
+      "rva": "0xFB0130",
+      "name": "ProjectilesCreated",
+      "owner": "native/towers/timing.zig",
+      "rule": "Life gain grants its own fractional bonus with a separate remainder.",
+      "evidence": "Synthetic life bonuses interleaved with fractional pierce cannot consume the other remainder.",
+      "remaining": "Native life gain interleaved with multishot and a model change."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002318",
+      "rva": "0xF91190",
+      "name": "Initialise",
+      "owner": "native/sim/binding.zig",
+      "rule": "Use the original burst count for the first clip after setup.",
+      "evidence": "Cubism round 500 Desperado 501 fires at ticks 149, 152 and 156 with a two-shot opening burst.",
+      "remaining": "Weapon insertions and replacements within the initial clip."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002319",
+      "rva": "0xF91890",
+      "name": "UpdatedModel",
+      "owner": "native/sim/match.zig",
+      "rule": "Replacing a burst model preserves the remaining shot count on a matching weapon.",
+      "evidence": "Cubism round 500 Desperado 501 fires at ticks 149, 152 and 156 with a two-shot opening burst.",
+      "remaining": "Changes to partially spent bursts and repeated weapon names."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600231f",
+      "rva": "0xF91360",
+      "name": "OnRoundEnd",
+      "owner": "native/sim/match.zig",
+      "rule": "Clear opening clip state on round end so subsequent rounds start at the current capacity.",
+      "evidence": "Cubism round 500 Desperado 501 fires at ticks 149, 152 and 156 with a two-shot opening burst.",
+      "remaining": "Native transition from an unfinished opening clip to a second round."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60025df",
+      "rva": "0xFC2740",
+      "name": "Collide",
+      "owner": "native/assets/flight.zig",
+      "rule": "The behavior checks the parsed tag array. An empty array cannot charge the extra amount.",
+      "evidence": "Cubism round 500 Dartling 040 now matches through tick 3397 including contacts at ticks 45 and 54.",
+      "remaining": "Multiple matching tags and unmatched single literal tags."
+    },
+    {
+      "namespace": "Models",
+      "token": "0x6006fb9",
+      "rva": "0x1522880",
+      "name": ".ctor",
+      "owner": "native/assets/flight.zig",
+      "rule": "Discard empty entries when splitting the extra pierce tag string.",
+      "evidence": "Cubism round 500 Dartling 040 now matches through tick 3397 including contacts at ticks 45 and 54.",
+      "remaining": "Unusual delimiters and whitespace in authored tags."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600263e",
+      "rva": "0xFC9FC0",
+      "name": "Collide",
+      "owner": "native/combat/projectile.zig",
+      "rule": "A successful emission changes the projectile collision flag even when other callbacks exist.",
+      "evidence": "Cubism round 500 Dartling 040 now matches through tick 3397 including contacts at ticks 45 and 54.",
+      "remaining": "Nested emissions and exhaustion at the same contact."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600263f",
+      "rva": "0xFCA810",
+      "name": "Process",
+      "owner": "native/combat/projectile.zig",
+      "rule": "A minimum interval greater than one disables contact until the next eligible collision pass.",
+      "evidence": "Cubism round 500 Dartling 040 now matches through tick 3397 including contacts at ticks 45 and 54.",
+      "remaining": "Pauses, round changes and multiple behaviors writing the collision flag."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60028f7",
+      "rva": "0xFFF710",
+      "name": "GetDamageMultiplier",
+      "owner": "native/catalog/model.zig",
+      "rule": "Include the emission tick in elapsed damage growth and enforce the upper bound.",
+      "evidence": "Mermonkey 042 first damage at tick 74 and a synthetic rounding boundary for ages 26 and 27.",
+      "remaining": "Damage growth after child transfer and overlapping modifiers."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60029ba",
+      "rva": "0x101C890",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "Straight travel expires before the final displacement.",
+      "evidence": "Mermonkey 042 splits at the previous position on tick 146.",
+      "remaining": "Competing independent expiry clocks and accelerated movement."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002907",
+      "rva": "0xFFFA00",
+      "name": "CreateBonusProjectile",
+      "owner": "native/combat/projectile.zig",
+      "rule": "The split inherits the completed scale and damage growth clocks.",
+      "evidence": "Mermonkey 042 split children disappear on tick 198.",
+      "remaining": "Later contacts at tick 327 still differ and blocker offset needs a separate capture."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60025fa",
+      "rva": "0xFC38A0",
+      "name": "CheckFraction",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Clamp the distance bonus using the tower and current target positions before truncation.",
+      "evidence": "Skywarden 050 explosion pierce matches at ticks 348 and 426.",
+      "remaining": "Target replacement during flight and offset choice on other lanes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002837",
+      "rva": "0xFEDE90",
+      "name": "Collide",
+      "owner": "native/towers/sky.zig",
+      "rule": "A successful rod placement creates a projectile at the victim. Cooldown belongs to the emitting projectile.",
+      "evidence": "Skywarden 050 rod identities and positions at ticks 174, 263 and 348.",
+      "remaining": "Multiple simultaneous managers and expiry across a round boundary."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002e7e",
+      "rva": "0x1061700",
+      "name": "OnBloonDamaged",
+      "owner": "native/towers/sky.zig",
+      "rule": "The manager excludes damage from its own tower and shares a cooldown among its rods.",
+      "evidence": "Skywarden 050 no longer produces extra bolts at tick 348. Synthetic overlapping rods fire once on external damage.",
+      "remaining": "Interactions with sold towers, new rods after all rods expire and other damage types."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027c6",
+      "rva": "0xFE6120",
+      "name": "Stun",
+      "owner": "native/towers/sky.zig",
+      "rule": "Apply stun damage as a separate damage event even if movement cannot be stopped.",
+      "evidence": "Skywarden 050 deals 110 total damage at tick 426 against a fortified BAD.",
+      "remaining": "Shield interception, boss immunity and multiple stun mutators."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002ce7",
+      "rva": "0x1045600",
+      "name": "OnBloonDamaged",
+      "owner": "native/combat/damage.zig",
+      "rule": "Cap the contribution from each damage callback before accumulating attack speed.",
+      "evidence": "Skywarden 050 fires at tick 472 with period 58 after the separate stun hit.",
+      "remaining": "Damage from child towers and several damage sources during one update."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027c5",
+      "rva": "0xFE55D0",
+      "name": "Collide",
+      "owner": "native/towers/sky.zig",
+      "rule": "Only the first contact can install a charge on an uncharged bloon. Other contacts may refresh existing charges.",
+      "evidence": "Skywarden 050 no longer stuns the BFB prematurely at tick 908.",
+      "remaining": "Independent stacks from multiple towers and charge loss during layer changes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027c2",
+      "rva": "0xFE5A00",
+      "name": "Initialise",
+      "owner": "native/towers/sky.zig",
+      "rule": "Use bolt tag overrides for the stun duration, retaining the first value for each tag.",
+      "evidence": "Skywarden 050 BFB stops on tick 1014 and resumes on tick 1073. All 3397 frames match.",
+      "remaining": "Overlapping tag sets, status removal and boss durations."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002307",
+      "rva": "0xF901E0",
+      "name": "GetRate",
+      "owner": "native/towers/weapon.zig",
+      "rule": "The distance rate bonus requests Close independently of the firing mode and measures the complete target position.",
+      "evidence": "Desperado 501 single and double shots match through round 500 including the single shot at tick 224.",
+      "remaining": "Providers, custom visibility and competing priorities in the rate query."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600249c",
+      "rva": "0xFBB670",
+      "name": "ProjectilesCreated",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Spawn the area projectile at target height and copy the emitting projectile hit list. Selecting a target does not add it to that list.",
+      "evidence": "Desperado 501 matches the first area projectile at tick 307 and its first collision at 308, then matches through tick 3397.",
+      "remaining": "Multiple simultaneous pellets, direct damage emissions and loss of a target during windup."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021e2",
+      "rva": "0xF35860",
+      "name": "Emit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "When the emitter does not use tower rotation or a separate display transform, aim from the eject point at the complete target. Disable further collisions after the beam pass.",
+      "evidence": "Desperado 051 rifle hits three targets at tick 38. The projectile stays visible for three ticks.",
+      "remaining": "Separate display transforms, walls and continuous beams."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600423e",
+      "rva": "0x2EC3050",
+      "name": "MoveNext",
+      "owner": "native/combat/line.zig",
+      "rule": "Sample one radius from the origin, advancing in steps of two radii.",
+      "evidence": "Desperado 051 no longer registers an extra hit at tick 434 and matches 3397 ticks.",
+      "remaining": "Very small radii and moving terrain."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021e8",
+      "rva": "0xF3F1D0",
+      "name": "<Emit>b__0",
+      "owner": "native/combat/line.zig",
+      "rule": "Sort contacts by squared distance from the eject point to the target center.",
+      "evidence": "Desperado 051 round 500 line contacts including tick 434.",
+      "remaining": "Equidistant candidates on different lanes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002130",
+      "rva": "0xF2FC80",
+      "name": "FilterBloon",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Check the named sibling attack for its last valid target result.",
+      "evidence": "Desperado 051 no longer draws extra RNG at tick 43.",
+      "remaining": "Multiple siblings with the same name and changes during upgrades."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6003378",
+      "rva": "0x10D6030",
+      "name": "FindTarget",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Record target validity at selection and retain it between searches.",
+      "evidence": "Desperado 051 secondary attack stays gated while the primary reloads.",
+      "remaining": "Manual targets, attack replacement and stun transitions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002377",
+      "rva": "0xF968A0",
+      "name": "CritChanceOffset",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Compute the critical chance distance using the attack frame target position including its offset.",
+      "evidence": "Desperado 051 round 500 matches the ordered RNG stream for 3397 ticks.",
+      "remaining": "Distance boundaries, height and midpoint rounding."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004fff",
+      "rva": "0x1378D80",
+      "name": "UpdatePositionFromParent",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Apply the parent rotation to the stored local angle. The intermediate subtraction rounds before addition.",
+      "evidence": "Engineer 230 shot at tick 101 now starts at x -4.88174. Both placements match 3397 ticks.",
+      "remaining": "Continuously rotating and mirrored parents."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004565",
+      "rva": "0x12AC8B0",
+      "name": "AddBloon",
+      "owner": "native/bloons/bloon.zig",
+      "rule": "Late attacks select by the path segment stored before movement while aiming at the current actor position.",
+      "evidence": "Engineer 402 at tick 713 and 500 at tick 695 both aim at a BFB that crossed a segment boundary.",
+      "remaining": "Route changes, teleportation and off-track proxies."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002cd8",
+      "rva": "0x1044910",
+      "name": "OnBloonDamaged",
+      "owner": "native/combat/damage.zig",
+      "rule": "Forward non-regrow damage to the parent. The child retains its own pop count.",
+      "evidence": "Engineer 402 and 500 match both sentry statistics and parent totals.",
+      "remaining": "Nested parents and non-projectile events."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002cd7",
+      "rva": "0x1044A40",
+      "name": "OnDestroy",
+      "owner": "native/combat/damage.zig",
+      "rule": "The child loses its parent damage binding on retirement. Its existing projectiles still collide.",
+      "evidence": "At tick 1813 a surviving shot loses its source. Final damage drops by 72 and 45 in the two captures.",
+      "remaining": "Tower sale before expiry and callbacks on the destruction tick."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002767",
+      "rva": "0xFDF570",
+      "name": "Collide",
+      "owner": "native/towers/trap.zig",
+      "rule": "Track capacity from effective health before consuming the bloon. Emit a pickup when the trap fills.",
+      "evidence": "Engineer 025 fills five traps on round 500, including a fortified BFB at tick 1349.",
+      "remaining": "Boss immunities, income modifiers and fractional capacity."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002768",
+      "rva": "0xFDF7D0",
+      "name": "EmitCash",
+      "owner": "native/towers/trap.zig",
+      "rule": "Keep the emitted cash projectile at the trap position with its own identity and model pierce.",
+      "evidence": "Engineer 025 first Full pickup exists on ticks 389 through 688 at height 3.6776943.",
+      "remaining": "Forced expiration, early collection and scattered cash."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002411",
+      "rva": "0xFA15F0",
+      "name": "FilterEmission",
+      "owner": "native/towers/trap.zig",
+      "rule": "A full trap pickup remains a limiter until its own expiration turn.",
+      "evidence": "Engineer 025 does not launch a replacement on tick 813.",
+      "remaining": "Several traps with different owners and shared limits."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002414",
+      "rva": "0xFA1F70",
+      "name": "IsEmissionLimitedByTime",
+      "owner": "native/economy/economy.zig",
+      "rule": "Count the last occupied tick toward the delay before allowing the next emission.",
+      "evidence": "Engineer 025 pickup expires at tick 689. The next launch is at tick 814 after a delay of 125.",
+      "remaining": "Simultaneous pickup and weapon replacement."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004b9b",
+      "rva": "0x1307520",
+      "name": "GetCurrentEffectiveHealth",
+      "owner": "native/combat/impact.zig",
+      "rule": "Effective health includes the current remaining layer and all descendant health. Use the difference before and after removing fortification.",
+      "evidence": "Engineer 025 final damage is 8613401 including the 394160 difference in child health.",
+      "remaining": "Overkill, regrowth and mixed health paths."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002262",
+      "rva": "0xF2B5D0",
+      "name": "OnEmit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "When enabled, aim from the eject point to the live bloon center without changing the tower transform.",
+      "evidence": "Wizard 105 emits both shots from x -1.99 at tick 38. Ace 015 initially emits three darts at the aircraft offsets.",
+      "remaining": "Targets without a bloon and ordered combinations of rotation overrides."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021be",
+      "rva": "0xF2A680",
+      "name": "Emit",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Initialize the emission count and reset last emission to zero when a burst starts.",
+      "evidence": "Ace 052 first bomb appears on the weapon fire tick 111.",
+      "remaining": "Overlapping bursts and persistent initial delay across rounds."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021bf",
+      "rva": "0xF2A9F0",
+      "name": "Process",
+      "owner": "native/towers/air/air.zig",
+      "rule": "Check the initial delay and elapsed time against the last emission, then sample the aircraft position for each release.",
+      "evidence": "Ace 052 releases at ticks 111, 121, 131 and 141 at four different locations.",
+      "remaining": "Ground bursts, paused attacks and multiple initial delays."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600279b",
+      "rva": "0xFE2C20",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "On ground contact an expiring projectile invokes expiry before writing the clamped height.",
+      "evidence": "Ace 052 explosion at tick 232 inherits 2.0001. A non-expiring test projectile clamps to 2.",
+      "remaining": "Moving surfaces and below-ground start positions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60022dd",
+      "rva": "0xF8E240",
+      "name": "GetAnimation",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Advance the projectile alternation counter once per throw.",
+      "evidence": "Ace 015 doubles the bomb volley at tick 40 and returns to darts at tick 43.",
+      "remaining": "Animation cancellation and upgrades during a volley."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60022de",
+      "rva": "0xF8E680",
+      "name": "GetProjectile",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Read the selected alternate for every shot in a fractional volley.",
+      "evidence": "Ace 015 launches six bombs in three pairs at tick 40.",
+      "remaining": "Multiple alternate priorities and replacement emissions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002569",
+      "rva": "0xFAACA0",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "AdoraTrackTarget steering searches through the path segments recorded before movement.",
+      "evidence": "Ace 015 first dart divergence at tick 340 is gone and all 3397 ticks agree.",
+      "remaining": "Random target modes and late actors on branching paths."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002270",
+      "rva": "0xF2C1D0",
+      "name": "OnGetDirection",
+      "owner": "native/combat/emission.zig",
+      "rule": "Apply the centered or explicit starting offset to the parent direction before adding the indexed turn. The ordinary arc follows.",
+      "evidence": "The instruction order at F2C2B9 distinguishes the third Sub 015 child at tick 239. All 3397 frames of Sub 015 and Skywarden 501 agree.",
+      "remaining": "Display-transform bearings and emitters without a live parent."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60029df",
+      "rva": "0x101ED10",
+      "name": "EmitWindVacuum",
+      "owner": "native/towers/sky.zig",
+      "rule": "Start the wind vacuum at the struck bloon position and exclude the source layer from collisions.",
+      "evidence": "Skywarden 501 at tick 308 starts at x 28.577427 and height 120.",
+      "remaining": "Layer replacement and multiple simultaneous contacts."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021a1",
+      "rva": "0xF27EA0",
+      "name": "Emit",
+      "owner": "native/towers/sky.zig",
+      "rule": "Keep the supplied eject point on creation and give the path traveler the chosen segment center.",
+      "evidence": "Skywarden 501 moves the new vacuum onto the path on tick 309.",
+      "remaining": "Multiple emissions with spacing and changing branches."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021a4",
+      "rva": "0xF3F390",
+      "name": "<Emit>b__0",
+      "owner": "native/towers/sky.zig",
+      "rule": "Rank path segments by squared distance from the eject point to the segment point.",
+      "evidence": "The vacuum follows the correct Cubism segments through tick 3397.",
+      "remaining": "Ties between lanes and hidden paths."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60029ab",
+      "rva": "0x101B5C0",
+      "name": "Process",
+      "owner": "native/combat/flight.zig",
+      "rule": "Advance along the raw path and add the offset supplied by the emitter.",
+      "evidence": "Skywarden 501 vacuum at tick 309 has y 17.222519 and height zero.",
+      "remaining": "Rotating displays and callbacks at junctions."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60021fb",
+      "rva": "0xF38BA0",
+      "name": "Emit",
+      "owner": "native/towers/necro.zig",
+      "rule": "Apply the vertical displacement of minus four to the random offset in path space along with height twenty.",
+      "evidence": "Wizard 105 retains its 3397 tick match under the shared rail change.",
+      "remaining": "Direct coverage of necromancer offsets on intersecting paths."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002325",
+      "rva": "0xF91C90",
+      "name": "Process",
+      "owner": "native/towers/weapon.zig",
+      "rule": "When a burst reload becomes ready after weapon processing, retain its prior bearing with a fixed target height of twenty.",
+      "evidence": "Skywarden 501 tick 307 repeats the tick 298 eject coordinates at height twenty after a rate change.",
+      "remaining": "The override point in display space and other empty-clip weapons."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002297",
+      "rva": "0xF44260",
+      "name": "get_IsReloadReady",
+      "owner": "native/towers/weapon.zig",
+      "rule": "Compute reload eligibility from the current rate plus the previous emission time.",
+      "evidence": "Skywarden 501 last emission 222 and period 69 are already ready at tick 300 after the rate changes.",
+      "remaining": "Stun and block windows overlapping a queued override."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60025c5",
+      "rva": "0xFBFF20",
+      "name": "EmitIceShrapnel",
+      "owner": "native/towers/sky.zig",
+      "rule": "Select up to shrapnelCount Close targets around the projectile. Emit from the hit bloon and exclude its layer.",
+      "evidence": "Eight shards at tick 409 with a maximum of ten. No random fillers.",
+      "remaining": "Multiple eligible bloons in one segment."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60025c7",
+      "rva": "0xFC1550",
+      "name": "ShrapnelFilter",
+      "owner": "native/towers/sky.zig",
+      "rule": "Exclude the emitting bloon, BAD, Boss and slow-immune layers.",
+      "evidence": "Only the eight BFBs qualify at tick 409.",
+      "remaining": "Custom immunity flags."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004181",
+      "rva": "0x1287A60",
+      "name": "Normalize",
+      "owner": "native/towers/sky.zig",
+      "rule": "Divide vector components by their common length after clearing height for ice shards.",
+      "evidence": "All eight shard positions agree at tick 410.",
+      "remaining": "Coincident endpoints and tiny vectors."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004376",
+      "rva": "0x1276510",
+      "name": "GetMutatorsByKey",
+      "owner": "native/bloons/status.zig",
+      "rule": "A nonempty mutator key can match a case-sensitive substring of the full ID.",
+      "evidence": "Freeze matches IceShardFreeze at tick 411. Tests distinguish ID checks on CryoIce.",
+      "remaining": "Other mutator classes without stored names."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60026d4",
+      "rva": "0xFD8F20",
+      "name": "IsCheckPassed",
+      "owner": "native/catalog/model.zig",
+      "rule": "Check state keys using GetMutatorsByKey before damage bonuses.",
+      "evidence": "BFB health falls to 344004 at tick 411.",
+      "remaining": "The mustBeModified flag for unapplied model changes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027b2",
+      "rva": "0xFE4020",
+      "name": "Collide",
+      "owner": "native/assets/mutations.zig",
+      "rule": "When bossImmunity is set, reject Bad and Boss independently of canFreezeMoabs.",
+      "evidence": "Six ice shards remove 72 health from the fortified BAD on tick 411.",
+      "remaining": "Chance-based freezing and paragon effects."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60025c3",
+      "rva": "0xFBFA00",
+      "name": "Collide",
+      "owner": "native/towers/sky.zig",
+      "rule": "The first chilled slow is active during the application tick and ages before movement.",
+      "evidence": "The BFB resumes frozen speed at distance 376.58392 on tick 585.",
+      "remaining": "Nearby slows across split children."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600277b",
+      "rva": "0xFE0560",
+      "name": "FilterBloonStates",
+      "owner": "native/towers/sky.zig",
+      "rule": "Match mutator keys for frozen remains.",
+      "evidence": "IceShardFreeze contains the Freeze key.",
+      "remaining": "All-state requirements and mutation attribution."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002778",
+      "rva": "0xFE0EB0",
+      "name": "OnBloonDegrade",
+      "owner": "native/towers/sky.zig",
+      "rule": "A layer transition can create remains. A surviving hit alone does not.",
+      "evidence": "At tick 468 synchronized RNG stays aligned without a remains emission.",
+      "remaining": "Multiple layer transitions during one damage task."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002779",
+      "rva": "0xFE0EF0",
+      "name": "OnBloonDestroy",
+      "owner": "native/combat/damage.zig",
+      "rule": "The destruction callback handles the mustBePopped case.",
+      "evidence": "A synthetic lethal hit produces one child after an earlier surviving hit.",
+      "remaining": "Destruction outside the damage stepper."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600277a",
+      "rva": "0xFE1040",
+      "name": "TryEmit",
+      "owner": "native/towers/sky.zig",
+      "rule": "Require the matching source projectile and use the position and ID of the struck layer.",
+      "evidence": "Synthetic remains test checks the creation point and collision history.",
+      "remaining": "Projectile tracking behavior callbacks."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60031d9",
+      "rva": "0x10CAEB0",
+      "name": "Process",
+      "owner": "native/towers/sky.zig",
+      "rule": "The tower removes the temporary pierce grant on the deadline after the weapon acts.",
+      "evidence": "A hit on tick 531 still supplies 15 pierce at tick 591.",
+      "remaining": "Idle and cross-round expiry."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60031dc",
+      "rva": "0x10BB9A0",
+      "name": "Mutate",
+      "owner": "native/towers/sky.zig",
+      "rule": "The grant changes descendant projectile models by multiplying, adding and then capping pierce.",
+      "evidence": "Tick 592 ice shards have 7.5 pierce after the main shot left with 15.",
+      "remaining": "Descendants outside the ice shard branch."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002013",
+      "rva": "0xE2D770",
+      "name": "Filter",
+      "owner": "native/towers/sky.zig",
+      "rule": "The zone filter searches for the Freeze mutator key.",
+      "evidence": "Frozen BFBs contribute to the damage buff at tick 467.",
+      "remaining": "Other freeze IDs and overlapping zones."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002011",
+      "rva": "0xE2E080",
+      "name": "Process",
+      "owner": "native/towers/sky.zig",
+      "rule": "Process reads the zone list and keeps the previous tier when the list is empty.",
+      "evidence": "The attack uses the prior tier after a BFB thaws at tick 590.",
+      "remaining": "Zone timing under movement and upgrades."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002012",
+      "rva": "0xE2E140",
+      "name": "UpdateDamage",
+      "owner": "native/towers/sky.zig",
+      "rule": "The tower damage mutator also reaches nested shards.",
+      "evidence": "Eight shards deal 104 damage to a fortified BAD at tick 534.",
+      "remaining": "Effects of concurrent tower buffs."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60025c0",
+      "rva": "0xFC0CA0",
+      "name": "Initialise",
+      "owner": "native/ingest/attacks.zig",
+      "rule": "Chilled.Initialise creates four slow mutators for primary or nearby, ordinary or blimp contacts.",
+      "evidence": "Skywarden 105 first slows at tick 406, then freezes at 411. The opposite order at tick 964 also agrees.",
+      "remaining": "Order when overlapping timers start expiring at tick 1087."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6004bb5",
+      "rva": "0x1309A30",
+      "name": "CompareBracketClose",
+      "owner": "native/towers/sky.zig",
+      "rule": "Rank Close targets by squared distance to segment points before reading live positions.",
+      "evidence": "At tick 781 shard ten follows ZOMG 906 instead of BFB 382 which just entered the same segment.",
+      "remaining": "Offtrack behavior and tie order across lanes."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x6002931",
+      "rva": "0x1004CF0",
+      "name": "Collide",
+      "owner": "native/bloons/status.zig",
+      "rule": "Slow.Collide calls AddMutatorForNumLayers with the tag-adjusted duration. ProcessMute consumes the application tick before movement.",
+      "evidence": "Mortar 501 stops DDT 113 on ticks 35 through 45. Its 12-tick override allows movement at tick 46. All 3,397 ticks agree.",
+      "remaining": "Check competing slows, resistance overrides, and layer changes in a single tick."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027ac",
+      "rva": "0xFE3810",
+      "name": "ProcessFrame",
+      "owner": "native/combat/flight.zig",
+      "rule": "FollowPath advances by speedFrames and maps the easing X fraction to distance along the travel path. It rotates by EjectRotation derived from the original direction.",
+      "evidence": "Boomerang 004 initially diverged at tick 138. Recovering the angle from the direction also removes the one-ULP difference at tick 2602. All 3397 ticks match.",
+      "remaining": "Flipped paths and keep-alive behavior beyond the endpoint."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x600458a",
+      "rva": "0x12A9380",
+      "name": "FindPathMax",
+      "owner": "native/combat/flight.zig",
+      "rule": "FindPathMax takes the maximum X coordinate with an initial value of zero.",
+      "evidence": "The easing test moves out and back over length 10 with peak X of 3. Boomerang 004 has peak X near 100 and length near 315.83.",
+      "remaining": "Degenerate or negative-only coordinates."
+    },
+    {
+      "namespace": "Simulation",
+      "token": "0x60027ec",
+      "rva": "0xFE8060",
+      "name": "SetTarget",
+      "owner": "native/combat/projectile.zig",
+      "rule": "Cache the position of a valid new target immediately. Instant.Process can use it after invalidation.",
+      "evidence": "Sniper 051 follows the last valid MOAB position at tick 1807. The focused test invalidates the target between selection and movement.",
+      "remaining": "Initial invalid targets, destroyIfInvalid and targets through a layer change."
+    }
+  ]
+}

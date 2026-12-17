@@ -1,0 +1,14 @@
+{
+  "startThrough": 500,
+  "untilIdle": true,
+  "steps": [
+    { "op": "place", "tower": "IceMonkey", "x": -24, "y": 0 },
+    { "op": "upgrade", "id": 1, "path": 0 },
+    { "op": "upgrade", "id": 1, "path": 0 },
+    { "op": "upgrade", "id": 1, "path": 2 },
+    { "op": "upgrade", "id": 1, "path": 2 },
+    { "op": "upgrade", "id": 1, "path": 2 },
+    { "op": "upgrade", "id": 1, "path": 2 },
+    { "op": "upgrade", "id": 1, "path": 2 }
+  ]
+}

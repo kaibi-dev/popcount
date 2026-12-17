@@ -1,0 +1,8 @@
+{
+  "startThrough": 7,
+  "untilIdle": true,
+  "steps": [
+    {"op":"place","tower":"NinjaMonkey","x":-48,"y":-12},
+    {"op":"place","tower":"DartMonkey","x":-60,"y":24}
+  ]
+}

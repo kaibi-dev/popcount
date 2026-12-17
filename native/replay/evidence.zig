@@ -1,0 +1,653 @@
+//! Streaming, post-tick observer checks. Compare multisets so factory order
+//! and session-local entity IDs do not affect a match. Internal checks also
+//! compare per-actor history classes and ordered, owner-bound fire events.
+const std = @import("std");
+const Io = std.Io;
+const observe = @import("observe.zig");
+const sentry = @import("../towers/sentry.zig");
+const Match = @import("../sim/match.zig").Match;
+const Allocator = std.mem.Allocator;
+const Text = []const u8;
+pub const Ids = std.AutoHashMapUnmanaged(i64, i64);
+pub const Report = struct {
+    round: u32,
+    ticks: u32 = 0,
+    sampledFrames: u32 = 0,
+    bloonStates: u64 = 0,
+    shotStates: u64 = 0,
+    bloonHeights: u64 = 0,
+    shotHeights: u64 = 0,
+    weaponFires: u64 = 0,
+    weaponClocks: u64 = 0,
+    rngTicks: u64 = 0,
+    orderedFires: u64 = 0,
+    fireOwners: u64 = 0,
+    sentryStates: u64 = 0,
+    sentrySpawns: u64 = 0,
+    projectileNames: u64 = 0,
+    bloonContinuations: u64 = 0,
+    shotContinuations: u64 = 0,
+};
+const Kind = enum { start, frame, fire, end, victory, defeat };
+const Child = struct {
+    id: u32,
+    parent: u32,
+    model: Text,
+    x: f32,
+    y: f32,
+    damageDealt: u64,
+    pops: u64,
+};
+const Event = struct {
+    children: ?[]const Child = null,
+    parent: ?u32 = null,
+    kind: Kind,
+    round: u32,
+    tick: u32,
+    frame: ?u32 = null,
+    cash: ?f64 = null,
+    lives: ?f64 = null,
+    shield: ?f64 = null,
+    syncedNext: ?i32 = null,
+    name: ?Text = null,
+    tower: ?u32 = null,
+    RateFrames: ?u32 = null,
+    animationOffsetFrames: ?i32 = null,
+    lastEmission: ?i32 = null,
+    animationStartedAt: ?i32 = null,
+    bloons: ?[]const struct { id: ?u32 = null, name: Text, path: Text, hp: i64, distance: f32, x: f32, y: f32, z: ?f32 = null, leak: f32 } = null,
+    shots: ?[]const struct { id: ?u32 = null, tower: u32, name: Text, pierce: f32, x: f32, y: f32, z: ?f32 = null } = null,
+};
+test "native weapon clock can precede tick zero" {
+    const event = try std.json.parseFromSlice(Event, std.testing.allocator,
+        \\{"kind":"fire","round":500,"tick":45,"lastEmission":-39}
+    , .{});
+    defer event.deinit();
+    try std.testing.expectEqual(@as(i32, -39), event.value.lastEmission.?);
+}
+
+const Bloon = struct { id: u32, history: u32 = 0, layer: u32, path: u32, hp: u32, distance: f32, x: f32, y: f32, z: f32, leak: f32 };
+const Shot = struct { id: u32, history: u32 = 0, name: Text, tower: i64, pierce: f32, x: f32, y: f32, z: f32 };
+const Fire = @import("../towers/weapon.zig").Fire;
+
+// IDs are local to each engine. Give actors with identical histories the
+// same label until they diverge, so a tie never imposes arbitrary ID order.
+// Only the last frame is retained. Zero means absent on the preceding tick.
+const History = struct {
+    const Map = std.AutoHashMapUnmanaged(u32, u32);
+    simulated: Map = .empty,
+    observed: Map = .empty,
+
+    fn clear(h: *History) void {
+        h.simulated.clearRetainingCapacity();
+        h.observed.clearRetainingCapacity();
+    }
+
+    fn deinit(h: *History) void {
+        h.simulated.deinit(std.heap.page_allocator);
+        h.observed.deinit(std.heap.page_allocator);
+    }
+
+    fn record(map: *Map, id: u32, label: u32) !void {
+        const slot = try map.getOrPut(std.heap.page_allocator, id);
+        if (slot.found_existing) return error.DuplicateEntityId;
+        slot.value_ptr.* = label;
+    }
+};
+
+fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, history: ?*History, continued: ?*u64) !void {
+    if (actual.len != expected.len) {
+        std.log.err("{s} count: simulated {d}, observed {d}", .{ tag, actual.len, expected.len });
+        return error.EntityCountMismatch;
+    }
+    if (comptime @hasField(T, "history")) {
+        if (history) |h| {
+            for (actual) |*row| row.history = h.simulated.get(row.id) orelse 0;
+            for (expected) |*row| row.history = h.observed.get(row.id) orelse 0;
+            h.clear();
+        }
+    }
+    const order = struct {
+        fn less(_: void, x: T, y: T) bool {
+            inline for (@typeInfo(T).@"struct".field_names) |k| {
+                if (comptime std.mem.eql(u8, k, "id")) continue;
+                if (@TypeOf(@field(x, k)) == Text) {
+                    const cmp = std.mem.order(u8, @field(x, k), @field(y, k));
+                    if (cmp != .eq) return cmp == .lt;
+                } else if (@field(x, k) != @field(y, k)) return @field(x, k) < @field(y, k);
+            }
+            return false;
+        }
+    };
+    std.mem.sortUnstable(T, actual, {}, order.less);
+    std.mem.sortUnstable(T, expected, {}, order.less);
+    for (actual, expected) |x, y| if (order.less({}, x, y) or order.less({}, y, x)) {
+        inline for (@typeInfo(T).@"struct".field_names) |k| {
+            if (comptime std.mem.eql(u8, k, "id")) continue;
+            const a = @field(x, k);
+            const b = @field(y, k);
+            if (@TypeOf(a) == Text) {
+                if (!std.mem.eql(u8, a, b)) {
+                    std.log.err("{s}.{s}: simulated {s}, observed {s}", .{ tag, k, a, b });
+                    break;
+                }
+            } else if (a != b) {
+                std.log.err("{s}.{s}: simulated {d}, observed {d}", .{ tag, k, a, b });
+                break;
+            }
+        }
+        return error.EntityMismatch;
+    };
+    if (comptime @hasField(T, "history")) {
+        if (history) |h| {
+            var label: u32 = 0;
+            for (actual, expected, 0..) |x, y, i| {
+                if (i == 0 or order.less({}, actual[i - 1], x)) label += 1;
+                try History.record(&h.simulated, x.id, label);
+                try History.record(&h.observed, y.id, label);
+                if (x.history != 0) continued.?.* += 1;
+            }
+        }
+    }
+}
+
+// Older observer builds captured only planar coordinates. Keep the public
+// Frame ABI intact and sample height alongside the same live actor.
+fn hasHeight(actors: anytype) !bool {
+    if (actors.len == 0) return false;
+    const present = actors[0].z != null;
+    for (actors[1..]) |actor| if ((actor.z != null) != present) return error.PartialHeightEvidence;
+    return present;
+}
+
+test "an observed zero height is evidence and partial heights fail" {
+    const Actor = struct { z: ?f32 = null };
+    try std.testing.expect(!try hasHeight(&[_]Actor{}));
+    try std.testing.expect(!try hasHeight(&[_]Actor{ .{}, .{} }));
+    try std.testing.expect(try hasHeight(&[_]Actor{ .{ .z = 0 }, .{ .z = -3.6 } }));
+    try std.testing.expectError(error.PartialHeightEvidence, hasHeight(&[_]Actor{ .{}, .{ .z = 0 } }));
+}
+
+// A projectile can outlive its sentry. Once the source is destroyed,
+// the observer reports the world sentinel instead of its tower ID.
+// Only a continuous projectile ID from that exact retired child can
+// carry the old binding forward. Never infer it from simulated owners.
+const SentryShots = struct {
+    previous: History.Map = .empty,
+    current: History.Map = .empty,
+
+    fn deinit(self: *SentryShots) void {
+        self.previous.deinit(std.heap.page_allocator);
+        self.current.deinit(std.heap.page_allocator);
+    }
+
+    fn begin(self: *SentryShots) void {
+        std.mem.swap(History.Map, &self.previous, &self.current);
+        self.current.clearRetainingCapacity();
+    }
+
+    fn resolve(self: *SentryShots, retired: *const Ids, id: ?u32) !i64 {
+        const shot = id orelse return error.UnknownWorldProjectile;
+        const child = self.previous.get(shot) orelse return error.UnknownWorldProjectile;
+        const owner = retired.get(child) orelse return error.UnknownWorldProjectile;
+        try History.record(&self.current, shot, child);
+        return owner;
+    }
+};
+
+test "detached shots require continuous ID and the same retired child" {
+    var shots = SentryShots{};
+    defer shots.deinit();
+    var retired: Ids = .empty;
+    defer retired.deinit(std.testing.allocator);
+    try History.record(&shots.current, 77, 15);
+    shots.begin();
+    try retired.put(std.testing.allocator, 16, sentry.key(6));
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 77));
+    try retired.put(std.testing.allocator, 15, sentry.key(5));
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, null));
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 78));
+    try std.testing.expectEqual(sentry.key(5), try shots.resolve(&retired, 77));
+    try std.testing.expectError(error.DuplicateEntityId, shots.resolve(&retired, 77));
+    shots.begin();
+    try std.testing.expectEqual(sentry.key(5), try shots.resolve(&retired, 77));
+    shots.begin();
+    shots.begin();
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 77));
+}
+
+fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observe.Frame, event: Event, report: *Report) !void {
+    const level = s.level;
+    const models = level != .standard;
+    const track = s.continuity;
+    const d = m.data();
+    const world = if (m.world) |*w| w else return error.MissingWorld;
+    const live = event.bloons orelse return error.MissingBloons;
+    const bloon_z = try hasHeight(live);
+    if (level == .internal and live.len != 0 and !bloon_z) return error.MissingHeightEvidence;
+    const expected = try a.alloc(Bloon, live.len);
+    var count: usize = 0;
+    for (live) |q| {
+        if (q.hp <= 0) continue;
+        const path: u32 = for (d.lanes, 0..) |lane, i| {
+            if (std.mem.eql(u8, lane, q.path)) break @intCast(i);
+        } else return error.UnknownPath;
+        // Flush can leave destroyed entities in the factory's helper list.
+        if (q.x == 0 and q.y == 0 and q.distance >= d.setup.paths[path].leak) continue;
+        const layer: u32 = for (d.info, 0..) |item, i| {
+            if (std.mem.eql(u8, item.name, q.name)) break @intCast(i);
+        } else return error.UnknownLayer;
+        expected[count] = .{
+            .id = if (track) q.id orelse return error.MissingEntityId else 0,
+            .layer = layer,
+            .path = path,
+            .hp = std.math.cast(u32, q.hp) orelse return error.InvalidHealth,
+            .x = q.x,
+            .y = q.y,
+            .z = q.z orelse 0,
+            .distance = q.distance,
+            .leak = q.leak,
+        };
+        count += 1;
+    }
+    const actual = try a.alloc(Bloon, view.bloon_count);
+    for (actual, view.bloons[0..view.bloon_count], world.bloons.items) |*b, q, *actor| b.* = .{
+        .id = q.id,
+        .layer = q.layer,
+        .path = q.path,
+        .hp = q.hp,
+        .x = q.pos.x,
+        .y = q.pos.y,
+        .z = if (bloon_z) actor.height(world) else 0,
+        .distance = q.distance,
+        .leak = q.leak,
+    };
+    try compareRows(Bloon, "bloon", actual, expected[0..count], if (track) &s.bloons else null, &report.bloonContinuations);
+    if (bloon_z) report.bloonHeights += count;
+    const shots = event.shots orelse return error.MissingShots;
+    const shot_z = try hasHeight(shots);
+    if (level == .internal and shots.len != 0 and !shot_z) return error.MissingHeightEvidence;
+    const observed = try a.alloc(Shot, shots.len);
+    count = 0;
+    s.sentry_shots.begin();
+    for (shots) |q| {
+        const owner = if (q.tower == 0xffffffff) blk: {
+            if (q.x == 0 and q.y == 0) continue;
+            if (std.mem.eql(u8, q.name, "ProjectileModel_PreGamePrep")) break :blk @as(i64, -1);
+            break :blk try s.sentry_shots.resolve(&s.retired, q.id);
+        } else ids.get(q.tower) orelse s.retired.get(q.tower) orelse return error.UnknownProjectileOwner;
+        if (q.tower != 0xffffffff and owner >= sentry.key(0)) {
+            if (q.id) |id| try History.record(&s.sentry_shots.current, id, q.tower);
+        }
+        observed[count] = .{ .id = if (track) q.id orelse return error.MissingEntityId else 0, .name = if (models) q.name else "", .tower = owner, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
+        count += 1;
+    }
+    const simulated = try a.alloc(Shot, view.shot_count);
+    const active = world.shots.items.len;
+    for (simulated[0..active], view.shots[0..active], world.shots.items) |*p, q, actor| {
+        var name: Text = "";
+        if (models) {
+            const payload = world.attack(actor.attack);
+            name = if (actor.orbit_index != @import("../catalog/model.zig").none)
+                (payload.orbit_display orelse return error.MissingOrbitModel).projectile
+            else
+                payload.projectile_name;
+            if (name.len == 0) return error.MissingProjectileName;
+        }
+        p.* = .{ .id = q.id, .name = name, .tower = if (actor.sentry == @import("../catalog/model.zig").none) q.owner else sentry.key(actor.sentry), .pierce = q.pierce, .x = q.pos.x, .y = q.pos.y, .z = if (shot_z) actor.height else 0 };
+    }
+    var next = active;
+    for (world.economy.pickups.items) |pickup| {
+        const full = pickup.projectile orelse continue;
+        if (models and full.model.name.len == 0) return error.MissingProjectileName;
+        const q = view.shots[next];
+        simulated[next] = .{ .id = q.id, .name = if (models) full.model.name else "", .tower = q.owner, .pierce = q.pierce, .x = q.pos.x, .y = q.pos.y, .z = if (shot_z) pickup.start_z else 0 };
+        next += 1;
+    }
+    if (models) report.projectileNames += count;
+    try compareRows(Shot, "shot", simulated, observed[0..count], if (track) &s.shots else null, &report.shotContinuations);
+    if (shot_z) report.shotHeights += count;
+}
+
+// Optional diagnostics keep simulation independent and never turn a
+// mismatch into a pass. Stop on missing evidence or a broken timeline.
+pub const Audit = struct {
+    checkedTicks: u32 = 0,
+    mismatchedFrames: u32 = 0,
+    firstMismatch: ?u32 = null,
+    lastMismatch: ?u32 = null,
+    sentrySpawns: u64 = 0,
+    sentryStates: u64 = 0,
+    samples: [16]?u32 = @splat(null),
+
+    fn mismatch(self: *Audit, tick_id: u32) void {
+        if (self.firstMismatch == null) self.firstMismatch = tick_id;
+        self.lastMismatch = tick_id;
+        if (self.mismatchedFrames < self.samples.len) self.samples[self.mismatchedFrames] = tick_id;
+        self.mismatchedFrames += 1;
+    }
+};
+
+pub const Stream = struct {
+    audit: ?*Audit = null,
+    reader: *Io.Reader,
+    bloons: History = .{},
+    shots: History = .{},
+    retired: Ids = .empty,
+    sentry_shots: SentryShots = .{},
+    child_evidence: ?bool = null,
+    had_sentries: bool = false,
+    level: @import("reference.zig").Level = .standard,
+    continuity: bool = false,
+    expected_hash: ?Text = null,
+    hasher: std.crypto.hash.sha2.Sha256 = .init(.{}),
+    has_rng: ?bool = null,
+    names: std.ArrayList(Text) = .empty,
+    strings: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+    scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+    pending: std.ArrayList(Fire) = .empty,
+    clocks: bool = false,
+    last_round: u32 = 0,
+    last_tick: u32 = 0,
+    line: usize = 0,
+
+    pub fn deinit(s: *Stream) void {
+        s.bloons.deinit();
+        s.shots.deinit();
+        s.sentry_shots.deinit();
+        s.retired.deinit(std.heap.page_allocator);
+        s.scratch.deinit();
+        s.names.deinit(std.heap.page_allocator);
+        s.strings.deinit();
+        s.pending.deinit(std.heap.page_allocator);
+    }
+
+    fn next(s: *Stream) !?Event {
+        _ = s.scratch.reset(.retain_capacity);
+        const a = s.scratch.allocator();
+        const r = s.reader;
+        // Include the delimiter only if it exists. A lost final newline
+        // must invalidate the observer digest even when the JSON still parses.
+        const data = r.takeDelimiterInclusive('\n') catch |err| switch (err) {
+            error.ReadFailed => return err,
+            error.EndOfStream => blk: {
+                const tail = r.buffered();
+                if (tail.len == 0) return null;
+                r.toss(tail.len);
+                break :blk tail;
+            },
+            error.StreamTooLong => blk: {
+                var buf = Io.Writer.Allocating.init(a);
+                _ = try r.streamDelimiterLimit(&buf.writer, '\n', .limited(64 * 1024 * 1024));
+                if (r.bufferedLen() != 0) {
+                    try buf.writer.writeByte('\n');
+                    r.toss(1);
+                }
+                break :blk buf.written();
+            },
+        };
+        if (s.expected_hash != null) s.hasher.update(data);
+        s.line += 1;
+        const event = try std.json.parseFromSliceLeaky(Event, a, data, .{ .ignore_unknown_fields = true });
+        if (event.round < s.last_round or event.tick < s.last_tick) return error.OutOfOrderEvidence;
+        s.last_round = event.round;
+        s.last_tick = event.tick;
+        return event;
+    }
+
+    pub fn verifyHash(s: *Stream) !void {
+        if (s.expected_hash) |hash| {
+            const actual = std.fmt.bytesToHex(s.hasher.finalResult(), .lower);
+            if (!std.mem.eql(u8, hash, &actual)) return error.FrameDigestMismatch;
+        }
+    }
+
+    fn tick(s: *Stream, m: *Match, e: Event, result: *Report) !observe.Frame {
+        try m.advance(1, true);
+        const view = try observe.Frame.read(m, true);
+        if (view.tick != e.tick) return error.TickMismatch;
+        const sampled = e.syncedNext != null;
+        if (s.has_rng == null) s.has_rng = sampled;
+        if (s.has_rng.? != sampled or (s.level == .internal and !sampled)) return error.IncompleteRngEvidence;
+        if (e.syncedNext) |expected| {
+            if (m.rng.pending != expected) {
+                std.log.err("synced RNG after {d} draws: simulated {d}, observed {d}", .{ m.rng.draws, m.rng.pending, expected });
+                return error.RngTickMismatch;
+            }
+            result.rngTicks += 1;
+        }
+        const actual = try s.scratch.allocator().alloc(Fire, view.fire_count);
+        if (m.world) |*w| {
+            if (s.level != .standard and actual.len != s.pending.items.len) {
+                std.log.err("weapon fires: simulated {d}, observed {d}", .{ actual.len, s.pending.items.len });
+                for (w.fires.items) |f| std.log.err("simulated {s}: owner {d}, period {d}, last {d}", .{ w.attack(f.attack).weapon_name, f.owner, f.rate, f.last });
+                for (s.pending.items, s.names.items) |f, name| std.log.err("observed {s}: owner {d}, period {d}, last {d}", .{ name, f.owner, f.rate, f.last });
+                return error.FireCountMismatch;
+            }
+            for (actual, w.fires.items, 0..) |*f, fire, i| {
+                f.* = .{ .rate = fire.rate, .offset = fire.offset, .last = if (s.clocks) fire.last else 0, .started = if (s.clocks) fire.started else -1 };
+                if (s.level != .standard) {
+                    const name = w.attack(fire.attack).weapon_name;
+                    if (name.len == 0) return error.MissingWeaponName;
+                    if (s.level == .internal) f.owner = fire.owner;
+                    if (!std.mem.eql(u8, name, s.names.items[i]) or !std.meta.eql(f.*, s.pending.items[i])) {
+                        std.log.err("fire {d}: simulated {s} {any}, observed {s} {any}", .{ i, name, f.*, s.names.items[i], s.pending.items[i] });
+                        return error.OrderedFireMismatch;
+                    }
+                    result.orderedFires += 1;
+                    if (s.level == .internal) result.fireOwners += 1;
+                }
+            }
+        } else if (view.fire_count != 0) return error.MissingWorld;
+        if (s.level == .standard) try compareRows(Fire, "fire", actual, s.pending.items, null, null) else if (actual.len != s.pending.items.len) return error.FireCountMismatch;
+        s.names.clearRetainingCapacity();
+        _ = s.strings.reset(.retain_capacity);
+        s.pending.clearRetainingCapacity();
+        inline for (.{ "lives", "shield", "cash" }) |key| {
+            const expected = @field(e, key) orelse return error.MissingEconomy;
+            if (@field(view, key) != expected) {
+                std.log.err("{s}: simulated {d}, observed {d}", .{ key, @field(view, key), expected });
+                return error.EconomyMismatch;
+            }
+        }
+        return view;
+    }
+
+    // Bind the opaque child ID only on its first observed tick. Each match
+    // must be unique by simulated parent, child model and exact position.
+    // Dead units can own projectiles in flight but cannot fire again.
+    fn children(s: *Stream, a: Allocator, m: *const Match, ids: *Ids, e: Event, report: *Report) !void {
+        if (s.child_evidence == null) s.child_evidence = e.children != null;
+        if (s.child_evidence.? != (e.children != null)) return error.PartialChildEvidence;
+        const observed = e.children orelse return;
+        const world = if (m.world) |*w| w else return error.MissingWorld;
+        const units = world.sentries.items;
+        if (units.len == 0 and observed.len == 0 and !s.had_sentries) return;
+        const matched = try s.scratch.allocator().alloc(bool, units.len);
+        @memset(matched, false);
+        for (observed) |child| {
+            if (!std.mem.startsWith(u8, child.model, "Sentry")) continue;
+            const parent = ids.get(child.parent) orelse return error.UnknownSentryParent;
+            const bound = ids.get(child.id);
+            if (s.retired.contains(child.id)) return error.ReusedSentryId;
+            var found: ?usize = null;
+            for (units, 0..) |unit, i| {
+                if (bound) |id| if (id != sentry.key(unit.id)) continue;
+                if (world.data.weapons[unit.slot].owner != parent) continue;
+                const name = world.attack(unit.spawner).sentries[unit.choice].name;
+                if (name.len == 0) return error.MissingSentryModel;
+                if (!std.mem.eql(u8, name, child.model) or child.x != unit.pos.x or child.y != unit.pos.y) continue;
+                if (found != null) return error.AmbiguousSentry;
+                found = i;
+            }
+            const i = found orelse {
+                std.log.err("unmatched {s} {d} under {d} at ({d}, {d})", .{ child.model, child.id, child.parent, child.x, child.y });
+                return error.SentryMismatch;
+            };
+            if (matched[i]) return error.DuplicateEntityId;
+            matched[i] = true;
+            const unit = units[i];
+            if (bound == null) {
+                if (unit.expires -| world.attack(unit.spawner).sentries[unit.choice].lifespan != world.tick) return error.SentryBirthMismatch;
+                try ids.put(a, child.id, sentry.key(unit.id));
+                report.sentrySpawns += 1;
+            }
+            if (unit.damage != child.damageDealt or unit.pops != child.pops) {
+                std.log.err("sentry {d} damage/pops: simulated {d}/{d}, observed {d}/{d}", .{ child.id, unit.damage, unit.pops, child.damageDealt, child.pops });
+                return error.SentryStatsMismatch;
+            }
+            report.sentryStates += 1;
+        }
+        for (units, matched) |unit, ok| {
+            const name = world.attack(unit.spawner).sentries[unit.choice].name;
+            if (!ok and std.mem.startsWith(u8, name, "Sentry")) return error.SentryCountMismatch;
+        }
+        var it = ids.iterator();
+        while (it.next()) |entry| {
+            const key = entry.value_ptr.*;
+            if (key < sentry.key(0)) continue;
+            for (units) |unit| {
+                if (sentry.key(unit.id) == key) break;
+            } else {
+                const raw = entry.key_ptr.*;
+                try s.retired.put(std.heap.page_allocator, raw, key);
+                _ = ids.remove(raw);
+            }
+        }
+        s.had_sentries = units.len > 0;
+    }
+
+    fn fireOwner(m: *const Match, ids: *const Ids, e: Event) !i64 {
+        const owner = ids.get(e.tower orelse return error.MissingFireOwner) orelse return error.UnknownFireOwner;
+        if (owner >= sentry.key(0)) {
+            const parent = ids.get(e.parent orelse return error.MissingSentryParent) orelse return error.UnknownSentryParent;
+            const w = if (m.world) |*w| w else return error.MissingWorld;
+            for (w.sentries.items) |unit| {
+                if (sentry.key(unit.id) == owner and w.data.weapons[unit.slot].owner == parent) return owner;
+            }
+            return error.SentryParentMismatch;
+        }
+        return owner;
+    }
+
+    pub fn check(s: *Stream, a: Allocator, m: *Match, ids: *Ids) !Report {
+        s.bloons.clear();
+        s.shots.clear();
+        s.sentry_shots.current.clearRetainingCapacity();
+        var result = Report{ .round = m.number };
+        errdefer std.log.err("round {d}, frame {d}, evidence line {d}, tick {d}", .{ result.round, result.ticks, s.line, m.tick });
+        var start = try s.next() orelse return error.MissingRound;
+        while (s.level == .standard and !s.continuity and s.expected_hash == null and start.round < result.round and result.round == m.data().start) start = try s.next() orelse return error.MissingRound;
+        if (start.kind != .start or start.round != result.round or start.tick < m.tick) return error.InvalidRoundStart;
+        try m.advance(start.tick - m.tick, false);
+        try m.start();
+        while (try s.next()) |e| {
+            if (e.round != result.round or !m.active) return error.TruncatedRound;
+            if (e.kind == .fire) {
+                if (e.tick != m.tick + 1) return error.FireTickMismatch;
+                const timed = e.lastEmission != null;
+                if (timed != (e.animationStartedAt != null) or
+                    (s.pending.items.len != 0 and timed != s.clocks)) return error.PartialFireClockEvidence;
+                s.clocks = timed;
+                if (s.level != .standard) {
+                    if (!timed) return error.MissingFireClocks;
+                    const name = e.name orelse return error.MissingWeaponName;
+                    try s.names.append(std.heap.page_allocator, try s.strings.allocator().dupe(u8, name));
+                }
+                try s.pending.append(std.heap.page_allocator, .{
+                    .owner = if (s.level == .internal) try fireOwner(m, ids, e) else 0,
+                    .rate = e.RateFrames orelse return error.MissingRate,
+                    .offset = e.animationOffsetFrames orelse return error.MissingOffset,
+                    .last = e.lastEmission orelse 0,
+                    .started = e.animationStartedAt orelse -1,
+                });
+                if (timed) result.weaponClocks += 1;
+                result.weaponFires += 1;
+                continue;
+            }
+            result.ticks += 1;
+            const view = try s.tick(m, e, &result);
+            const spawns = result.sentrySpawns;
+            const states = result.sentryStates;
+            try s.children(a, m, ids, e, &result);
+            if (s.audit) |audit| {
+                audit.checkedTicks += 1;
+                audit.sentrySpawns += result.sentrySpawns - spawns;
+                audit.sentryStates += result.sentryStates - states;
+            }
+            switch (e.kind) {
+                .end, .victory, .defeat => {
+                    if (m.active or (m.phase == .defeat) != (e.kind == .defeat) or (e.kind == .victory and m.phase != .victory)) return error.EndMismatch;
+                    return result;
+                },
+                .frame => {
+                    if (!m.active or e.frame != view.frame) return error.FrameMismatch;
+                    rows(s, s.scratch.allocator(), m, ids, view, e, &result) catch |err| {
+                        const audit = s.audit orelse return err;
+                        switch (err) {
+                            error.EntityMismatch, error.EntityCountMismatch => audit.mismatch(e.tick),
+                            else => return err,
+                        }
+                        // A failed match provides no trustworthy identity
+                        // relation. Restart histories at the next sample.
+                        s.bloons.clear();
+                        s.shots.clear();
+                        s.sentry_shots.current.clearRetainingCapacity();
+                    };
+                    result.sampledFrames += 1;
+                    result.bloonStates += view.bloon_count;
+                    result.shotStates += view.shot_count;
+                },
+                else => return error.UnexpectedEvent,
+            }
+        }
+        return error.TruncatedRound;
+    }
+
+    pub fn finish(s: *Stream, m: *const Match) !void {
+        const last = s.last_round;
+        if (try s.next()) |e| {
+            if (e.round > last) {
+                if (s.level == .standard and !s.continuity and s.expected_hash == null) return;
+                return error.ExtraEvidence;
+            }
+            if (e.kind != .victory or m.phase != .victory or e.tick != m.tick or try s.next() != null) return error.ExtraEvidence;
+        }
+    }
+};
+
+test "frame binding includes the actual final delimiter" {
+    const input = "{\"kind\":\"start\",\"round\":1,\"tick\":0}";
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(input ++ "\n", &hash, .{});
+    const hex = std.fmt.bytesToHex(hash, .lower);
+    inline for (.{ input, input ++ "\n" }, 0..) |bytes, i| {
+        var reader = Io.Reader.fixed(bytes);
+        var stream = Stream{ .reader = &reader, .expected_hash = &hex };
+        defer stream.deinit();
+        try std.testing.expect((try stream.next()).?.kind == .start);
+        try std.testing.expect(try stream.next() == null);
+        if (i == 0) try std.testing.expectError(error.FrameDigestMismatch, stream.verifyHash()) else try stream.verifyHash();
+    }
+}
+
+test "identical actors can split in either order while keeping continuous histories" {
+    const Row = struct { id: u32, history: u32 = 0, hp: u32 };
+    var h: History = .{};
+    defer h.deinit();
+    var continued: u64 = 0;
+    var left = [_]Row{ .{ .id = 1, .hp = 5 }, .{ .id = 2, .hp = 5 } };
+    var right = [_]Row{ .{ .id = 88, .hp = 5 }, .{ .id = 77, .hp = 5 } };
+    try compareRows(Row, "test", &left, &right, &h, &continued);
+    try std.testing.expectEqual(h.observed.get(77), h.observed.get(88));
+    try std.testing.expectEqual(0, continued);
+    for (&left) |*x| x.hp = if (x.id == 1) 3 else 4;
+    for (&right) |*x| x.hp = if (x.id == 77) 3 else 4;
+    try compareRows(Row, "test", &left, &right, &h, &continued);
+    try std.testing.expectEqual(2, continued);
+    try std.testing.expectEqual(h.simulated.get(1), h.observed.get(77));
+    try std.testing.expect(h.simulated.get(1) != h.observed.get(88));
+    right[1].id = right[0].id;
+    h.clear();
+    try std.testing.expectError(error.DuplicateEntityId, compareRows(Row, "test", &left, &right, &h, &continued));
+}

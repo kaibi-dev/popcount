@@ -1,204 +1,234 @@
-//! Popcount's offline simulation kernel. All pointer ranges are owned and validated
-//! by the scenario compiler. No heap, clocks, OS calls or callbacks in a rollout.
+//! Versioned C interface. Catalogs own immutable game data shared by matches.
 const std = @import("std");
+const track = @import("core/track.zig");
+const Catalog = @import("catalog/catalog.zig").Catalog;
+const heap = std.heap.page_allocator;
 
-const Sample = extern struct { x: f64, y: f64, left: f64 };
-const Spawn = extern struct {
-    path: [*]const Sample,
-    length: u32,
-    frame: u32,
-    hp: i32,
-};
-const Wave = extern struct { spawns: [*]const Spawn, count: u32 };
-const Enemy = extern struct { path: [*]const Sample, start: u32, last: u32, hp: i32 };
-const Tower = extern struct {
-    x: f64,
-    y: f64,
-    radius: f64,
-    ready: u64,
-    dealt: u64,
-    damage: i32,
-    period: i32,
-    target: u32,
-    next: [3]u32, // per-path upgrade index, zero ends the chain
-};
-const Upgrade = extern struct { cost: i32, damage: i32, period: i32, next: u32, radius: f64 };
-const Site = extern struct { tower: Tower, price: i32 };
-const Result = extern struct { tick: u64, cash: i64, lives: u32, round: u32 };
-const Scenario = extern struct {
-    waves: [*]const Wave,
-    sites: [*]const Site,
-    upgrades: [*]const Upgrade,
-    rounds: u32,
-    site_count: u32,
-    income: i32,
-    cash: i32,
-    lives: u32,
-};
-
-fn squared(x: f64, y: f64) f64 {
-    return x * x + y * y;
-}
-
-fn fire(t: *Tower, enemies: []Enemy, state: *Result, frame: u32) bool {
-    if (t.ready > state.tick) return false;
-    const radius2 = t.radius * t.radius;
-    var best: ?*Enemy = null;
-    var score = std.math.inf(f64);
-    for (enemies) |*e| {
-        if (e.hp == 0) continue;
-        const p = e.path[frame - e.start];
-        const d2 = squared(p.x - t.x, p.y - t.y);
-        if (d2 > radius2) continue;
-        const rank = switch (t.target) {
-            0 => p.left,
-            1 => -@as(f64, @floatFromInt(e.hp)),
-            else => d2,
-        };
-        if (rank < score) {
-            best = e;
-            score = rank;
-        }
-    }
-    if (best) |e| {
-        const hit = @min(t.damage, e.hp);
-        t.dealt += @intCast(hit);
-        t.ready = state.tick + @as(u64, @intCast(t.period));
-        e.hp -= hit;
-        if (e.hp == 0) {
-            state.cash += 1;
-            return true;
-        }
-    }
-    return false;
-}
-
-// An enemy's age indexes its immutable trajectory. Only deaths and exits
-// require moving data. Keep arrival order for simultaneous targeting ties.
-fn play(wave: Wave, towers: []Tower, work: [*]Enemy, state: *Result) void {
-    var active: usize = 0;
-    var next: usize = 0;
-    var frame: u32 = 0;
-    var first_exit: u32 = std.math.maxInt(u32);
-    const origin = state.tick;
-    while (true) {
-        if (active == 0 and next < wave.count) {
-            frame = wave.spawns[next].frame;
-        }
-        while (next < wave.count and wave.spawns[next].frame == frame) : (next += 1) {
-            const s = wave.spawns[next];
-            const last = frame + s.length - 1;
-            work[active] = .{ .path = s.path, .start = frame, .last = last, .hp = s.hp };
-            first_exit = @min(first_exit, last);
-            active += 1;
-        }
-        state.tick = origin + frame;
-        var compact = first_exit == frame;
-        var ready: u64 = std.math.maxInt(u64);
-        for (towers) |*t| {
-            if (fire(t, work[0..active], state, frame)) compact = true;
-            ready = @min(ready, t.ready);
-        }
-        if (compact) {
-            var kept: usize = 0;
-            first_exit = std.math.maxInt(u32);
-            for (work[0..active]) |e| {
-                if (e.hp == 0) continue;
-                if (e.last == frame) {
-                    state.lives -|= 1;
-                } else {
-                    work[kept] = e;
-                    first_exit = @min(first_exit, e.last);
-                    kept += 1;
-                }
-            }
-            active = kept;
-        }
-        if (state.lives == 0 or (active == 0 and next == wave.count)) break;
-        // During cooldowns an arrival or exit may still happen before a shot.
-        const arrival = if (next < wave.count) wave.spawns[next].frame else std.math.maxInt(u32);
-        frame = @intCast(@min(arrival, first_exit, @max(frame + 1, ready -| origin)));
-    }
-    state.tick += 1;
-}
-
-export fn popcount_wave(wave: *const Wave, towers: [*]Tower, count: u32, work: [*]Enemy, state: *Result) void {
-    play(wave.*, towers[0..count], work, state);
-}
-
-fn buyUpgrade(s: *const Scenario, towers: []Tower, state: *Result) bool {
-    for (towers) |*t| {
-        for (&t.next) |*index| {
-            if (index.* == 0) continue;
-            const up = s.upgrades[index.*];
-            if (up.cost > state.cash) continue;
-            state.cash -= up.cost;
-            t.radius += up.radius;
-            t.damage += up.damage;
-            t.period += up.period;
-            index.* = up.next;
-            return true;
-        }
-    }
-    return false;
-}
-
-fn bestPlacement(s: *const Scenario, towers: []const Tower, cash: i64) ?Site {
-    // Sites already have static terrain checks and stable coverage ranking.
-    sites: for (s.sites[0..s.site_count]) |site| {
-        if (site.price > cash) continue;
-        for (towers) |t| {
-            if (squared(site.tower.x - t.x, site.tower.y - t.y) < 100) continue :sites;
-        }
-        return site;
-    }
+export fn pc_measure_path(json: [*]const u8, size: usize, out: *[3]f32) ?[*:0]const u8 {
+    var arena = std.heap.ArenaAllocator.init(heap);
+    defer arena.deinit();
+    out.* = @import("ingest/routes.zig").measure(arena.allocator(), json[0..size]) catch |err| return @errorName(err);
     return null;
 }
 
-// Opening -1 forces waiting. Subsequent decisions use the greedy policy.
-// Return the one-based index of a failed branch, zero on success.
-export fn popcount_batch(s: *const Scenario, openings: [*]const i32, count: u32, work: [*]Enemy, out: [*]Result) u32 {
-    var towers: [256]Tower = undefined;
-    for (openings[0..count], 0..) |opening, i| {
-        var state = Result{ .tick = 0, .cash = s.cash, .lives = s.lives, .round = 1 };
-        var n: usize = 0;
-        for (0..256) |decision| {
-            if (decision > 0 and buyUpgrade(s, towers[0..n], &state)) continue;
-            const site: ?Site = if (decision == 0) blk: {
-                if (opening == -1) break :blk null;
-                if (opening < 0 or opening >= s.site_count) return @intCast(i + 1);
-                break :blk s.sites[@intCast(opening)];
-            } else bestPlacement(s, towers[0..n], state.cash);
-            if (site) |pick| {
-                if (pick.price > state.cash) return @intCast(i + 1);
-                towers[n] = pick.tower;
-                n += 1;
-                state.cash -= pick.price;
-                continue;
-            }
-            play(s.waves[state.round - 1], towers[0..n], work, &state);
-            if (state.lives == 0) break;
-            state.cash += s.income;
-            if (state.round == s.rounds) break;
-            state.round += 1;
-        } else return @intCast(i + 1);
-        out[i] = state;
-    }
-    return 0;
+export fn pc_placement_grid(json: [*]const u8, size: usize, out: [*]u8, length: usize) ?[*:0]const u8 {
+    var arena = std.heap.ArenaAllocator.init(heap);
+    defer arena.deinit();
+    @import("ingest/terrain.zig").grid(arena.allocator(), json[0..size], out[0..length]) catch |err| return @errorName(err);
+    return null;
 }
 
-export fn popcount_abi() u32 {
-    return 2;
+export fn pc_catalog_drop(c: *Catalog) void {
+    c.release();
 }
 
-test "idle skips, simultaneous arrivals, cooldown and last-frame leak" {
-    const path = [_]Sample{.{ .x = 0, .y = 1, .left = 1 }};
-    const spawn = Spawn{ .path = &path, .length = 1, .frame = 40, .hp = 2 };
-    const wave = [_]Spawn{ spawn, spawn };
-    var work: [2]Enemy = undefined;
-    var towers = [_]Tower{.{ .x = 0, .y = 0, .radius = 1, .ready = 0, .dealt = 0, .damage = 3, .period = 4, .target = 0, .next = .{ 0, 0, 0 } }};
-    var state = Result{ .tick = 10, .cash = 0, .lives = 1, .round = 1 };
-    play(.{ .spawns = &wave, .count = 2 }, &towers, &work, &state);
-    try std.testing.expect(state.tick == 51 and state.cash == 1 and state.lives == 0);
-    try std.testing.expect(towers[0].dealt == 2 and towers[0].ready == 54);
+const archive = @import("catalog/archive.zig");
+export fn pc_catalog_compile(snapshot: [*]const u8, n_snapshot: usize, models: [*]const u8, n_models: usize, bytes: *[*]u8, length: *usize) ?[*:0]const u8 {
+    const encoded = @import("ingest.zig").pack(snapshot[0..n_snapshot], models[0..n_models]) catch |err| return @errorName(err);
+    bytes.* = encoded.ptr;
+    length.* = encoded.len;
+    return null;
+}
+
+export fn pc_env_sweep(m: *Match, frames: u32, checkpoint: u32, shops: [*]const u32, count: usize, jobs: u32, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {
+    const report = @import("offline/sweep.zig").run(m, .{ .frames = frames, .checkpoint = checkpoint, .shops = shops[0..count], .jobs = jobs }) catch |err| return @errorName(err);
+    bytes.* = report.json.ptr;
+    length.* = report.json.len;
+    return null;
+}
+
+export fn pc_env_plan(m: *Match, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {
+    const raw = @import("offline/planner.zig").json(m) catch |err| return @errorName(err);
+    bytes.* = raw.ptr;
+    length.* = raw.len;
+    return null;
+}
+
+export fn pc_env_coverage(m: *Match, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {
+    const raw = @import("offline/potential.zig").coverage(m) catch |err| return @errorName(err);
+    bytes.* = raw.ptr;
+    length.* = raw.len;
+    return null;
+}
+
+export fn pc_env_actions(m: *Match, all: bool, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {
+    const encoded = @import("actions/command.zig").choices(m, all) catch |err| return @errorName(err);
+    bytes.* = encoded.ptr;
+    length.* = encoded.len;
+    return null;
+}
+
+const decisions = @import("actions/decisions.zig");
+const Batch = decisions.Batch;
+const tactical = @import("offline/tactical.zig");
+
+export fn pc_env_tactical(m: *Match, opts: ?*const tactical.Options, result: *tactical.View) ?[*:0]const u8 {
+    const config = tactical.Options.config(opts) catch |err| return @errorName(err);
+    result.* = tactical.View.read(m, config) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_power_view(m: *Match, result: *tactical.PowerView) ?[*:0]const u8 {
+    result.* = tactical.PowerView.read(m) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_power_view(b: *const Batch, lane: usize, result: *tactical.PowerView) ?[*:0]const u8 {
+    if (lane >= b.matches.len) return @errorName(error.InvalidLane);
+    if (b.errors[lane]) |err| return @errorName(err);
+    return pc_env_power_view(b.matches[lane], result);
+}
+
+export fn pc_env_tactical_actions(m: *Match, opts: ?*const tactical.Options, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {
+    const config = tactical.Options.config(opts) catch |err| return @errorName(err);
+    const raw = tactical.actions(m, config) catch |err| return @errorName(err);
+    bytes.* = raw.ptr;
+    length.* = raw.len;
+    return null;
+}
+
+export fn pc_env_decision(m: *Match, result: *decisions.View) ?[*:0]const u8 {
+    result.* = decisions.View.read(m) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_create(c: *Catalog, seeds: [*]const i32, count: usize, result: **Batch) ?[*:0]const u8 {
+    result.* = Batch.create(c, seeds[0..count]) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_create_tactical(c: *Catalog, seeds: [*]const i32, count: usize, opts: ?*const tactical.Options, result: **Batch) ?[*:0]const u8 {
+    const config = tactical.Options.config(opts) catch |err| return @errorName(err);
+    result.* = Batch.init(c, seeds[0..count], config) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_tactical_views(b: *const Batch) ?[*]const tactical.View {
+    return if (b.tactical) |views| views.ptr else null;
+}
+
+export fn pc_batch_step_timed(b: *Batch, indices: [*]const u32, ticks: [*]const u32, count: usize, until_idle: bool) ?[*:0]const u8 {
+    b.stepTimed(indices[0..count], ticks[0..count], until_idle) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_set_jobs(b: *Batch, jobs: u32) ?[*:0]const u8 {
+    b.setJobs(jobs) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_lane_error(b: *const Batch, index: usize) ?[*:0]const u8 {
+    if (index >= b.matches.len) return @errorName(error.InvalidLane);
+    return if (b.errors[index]) |err| @errorName(err) else null;
+}
+
+export fn pc_batch_drop(b: *Batch) void {
+    b.destroy();
+}
+
+export fn pc_batch_views(b: *const Batch) [*]const decisions.View {
+    return b.views.ptr;
+}
+
+export fn pc_batch_step(b: *Batch, indices: [*]const u32, count: usize) ?[*:0]const u8 {
+    b.step(indices[0..count]) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_reset(b: *Batch, index: usize, seed: i32) ?[*:0]const u8 {
+    b.reset(index, seed) catch |err| return @errorName(err);
+    return null;
+}
+export fn pc_catalog_free(bytes: [*]u8, size: usize) void {
+    heap.free(bytes[0..size]);
+}
+export fn pc_catalog_open(bytes: [*]const u8, size: usize, result: **Catalog) ?[*:0]const u8 {
+    result.* = archive.open(bytes[0..size]) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_probe_prepare(m: *Match) ?[*:0]const u8 {
+    @import("offline/probe.zig").prepare(m) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_probe_cast(m: *Match, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {
+    _ = m.output.reset(.retain_capacity);
+    const a = m.output.allocator();
+    const names = @import("offline/probe.zig").activate(m, a) catch |err| return @errorName(err);
+    const result = std.json.Stringify.valueAlloc(a, names, .{}) catch |err| return @errorName(err);
+    bytes.* = result.ptr;
+    length.* = result.len;
+    return null;
+}
+
+export fn pc_probe_wave(m: *Match, distance: f32, indices: [*]const u32, count: usize) ?[*:0]const u8 {
+    @import("offline/probe.zig").wave(m, distance, indices[0..count]) catch |err| return @errorName(err);
+    return null;
+}
+
+const match = @import("sim/match.zig");
+const Match = match.Match;
+
+export fn pc_match_abi() u32 {
+    return 4;
+}
+
+export fn pc_env_create(c: *Catalog, seed: ?*const i32, result: **Match) ?[*:0]const u8 {
+    result.* = Match.create(c, if (seed) |s| s.* else null) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_reset(m: *Match, seed: ?*const i32) ?[*:0]const u8 {
+    m.reset(if (seed) |s| s.* else null) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_drop(m: *Match) void {
+    m.destroy();
+}
+
+export fn pc_env_fork(m: *const Match, result: **Match) ?[*:0]const u8 {
+    result.* = m.fork() catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_apply_json(m: *Match, bytes: [*]const u8, n: usize) ?[*:0]const u8 {
+    if (n > 65536) return @errorName(error.CommandTooLarge);
+    var arena = std.heap.ArenaAllocator.init(heap);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const row = @import("ingest/json.zig").Node.parse(a, bytes[0..n]) catch |err| return @errorName(err);
+    const q = @import("offline/micro.zig").decode(a, m.data(), row) catch |err| return @errorName(err);
+    return pc_env_apply_action(m, &q);
+}
+
+export fn pc_env_apply_action(m: *Match, q: *const match.Action) ?[*:0]const u8 {
+    m.apply(q.*) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_step(m: *Match, ticks: u32, until_idle: bool) ?[*:0]const u8 {
+    m.advance(ticks, until_idle) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_site(m: *const Match, shop: u32, x: f32, y: f32, exclude: i64, price: *f32) bool {
+    if (shop >= m.data().shop.len) return false;
+    const p = track.Vec{ .x = x, .y = y };
+    price.* = m.price(shop, p);
+    return m.location(shop, p, exclude) != null;
+}
+
+const observe = @import("replay/observe.zig");
+export fn pc_env_observe(m: *Match, entities: bool, result: *observe.Frame) ?[*:0]const u8 {
+    result.* = observe.Frame.read(m, entities) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_state(m: *Match, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {
+    const encoded = observe.state(m) catch |err| return @errorName(err);
+    bytes.* = encoded.ptr;
+    length.* = encoded.len;
+    return null;
 }

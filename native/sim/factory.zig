@@ -1,0 +1,162 @@
+//! The process list stays in creation order. The factory's public list
+//! instead reuses holes from its tail when Simulation.Simulate flushes it.
+const std = @import("std");
+const none = std.math.maxInt(u32);
+
+/// Translation from pre-movement process indices into the compact list.
+/// Scratch storage is valid until the next compaction.
+pub const Remap = struct {
+    first: u32 = none,
+    indices: []const u32 = &.{},
+
+    pub fn translate(self: Remap, old: u32) u32 {
+        if (old == none or old < self.first) return old;
+        return self.indices[old - self.first];
+    }
+};
+
+pub const Iterator = struct {
+    slots: []const u32,
+    tail: u32,
+    end: u32,
+    slot: u32 = none,
+
+    pub fn next(it: *Iterator) ?u32 {
+        while (it.slots.len != 0) {
+            it.slot +%= 1;
+            const index = it.slots[0];
+            it.slots = it.slots[1..];
+            if (index < it.end) return index;
+        }
+        if (it.tail >= it.end) return null;
+        it.slot +%= 1;
+        it.tail += 1;
+        return it.tail - 1;
+    }
+};
+
+pub const Factory = struct {
+    // Slots point into a dense process list, with none for a destroyed entry.
+    // New actors after the last compaction form an implicit ordered tail.
+    slots: std.ArrayList(u32) = .empty,
+    live: u32 = 0,
+    epoch: u32 = 0,
+    previous_live: u32 = 0,
+    pool_size: u32 = 0,
+    remap: std.ArrayList(u32) = .empty,
+
+    pub fn order(f: *const Factory, count: usize) Iterator {
+        return .{ .slots = f.slots.items, .tail = f.live, .end = @intCast(count) };
+    }
+
+    pub fn actor(f: *const Factory, slot: u32, count: usize) ?usize {
+        const index = if (slot < f.slots.items.len) f.slots.items[slot] else f.live + (slot - f.slots.items.len);
+        return if (index < count) index else null;
+    }
+
+    pub fn clone(f: *const Factory, a: std.mem.Allocator) !Factory {
+        return .{ .slots = try f.slots.clone(a), .live = f.live, .epoch = f.epoch, .previous_live = f.previous_live, .pool_size = f.pool_size };
+    }
+
+    // An instant emission can be created and destroyed between visits.
+    // Commit the preceding, still implicit tail first. The new slot stays
+    // vacant until Flush unless the projectile survives (e.g. a bounce).
+    pub fn instant(f: *Factory, a: std.mem.Allocator, items: anytype) !u32 {
+        var first = items.len;
+        while (first > 0 and items[first - 1].factory_slot == none) first -= 1;
+        try f.slots.ensureUnusedCapacity(a, items.len - first + 1);
+        for (items[first..], first..) |*shot, i| {
+            shot.factory_slot = @intCast(f.slots.items.len);
+            f.slots.appendAssumeCapacity(@intCast(i));
+        }
+        const slot: u32 = @intCast(f.slots.items.len);
+        f.slots.appendAssumeCapacity(none);
+        return slot;
+    }
+
+    // Traps, storm pulses and round transitions can remove shots outside
+    // the regular pass. Rebuild their dense indices from surviving slots.
+    pub fn shots(f: *Factory, a: std.mem.Allocator, items: anytype, tick: u32, round_end: bool) !void {
+        @memset(f.slots.items, none);
+        for (items, 0..) |*shot, i| {
+            if (shot.factory_slot == none) {
+                shot.factory_slot = @intCast(f.slots.items.len);
+                try f.slots.append(a, @intCast(i));
+            } else f.slots.items[shot.factory_slot] = @intCast(i);
+        }
+        f.live = @intCast(items.len);
+        if (round_end or f.epoch != tick / 60) {
+            _ = try f.flush(a, items.len, false);
+            f.epoch = tick / 60;
+            for (f.slots.items, 0..) |i, slot| items[i].factory_slot = @intCast(slot);
+        }
+    }
+
+    // Simulation.Simulate (bf99d0) flushes before processing every 60th
+    // frame. Factory<T>.Flush (1eaaa50) rechecks each vacated slot after
+    // swapping in the last actor. Idle ticks can cross several boundaries.
+    pub fn begin(f: *Factory, a: std.mem.Allocator, tick: u32, count: usize) ![]const u32 {
+        const epoch = tick / 60;
+        if (epoch == f.epoch) return &.{};
+        const reuse = try f.flush(a, count, true);
+        f.epoch = epoch;
+        return reuse;
+    }
+
+    // Factory.Create (1eaa170) takes the first inactive object. Flush
+    // swaps each destroyed object into the inactive suffix, then trims
+    // that pool. The last filled collision grid still holds references.
+    pub fn flush(f: *Factory, a: std.mem.Allocator, count: usize, comptime track_pool: bool) ![]const u32 {
+        const total: u32 = @intCast(f.slots.items.len + count - f.live);
+        if (track_pool) {
+            const created = total -| f.previous_live;
+            const free = @max(f.pool_size, total) - count;
+            const retained: u32 = @intFromFloat(@as(f32, @floatFromInt(free)) * 0.9);
+            f.previous_live = @intCast(count);
+            f.pool_size = f.previous_live + @max(retained, @min(created, @as(u32, @intCast(free))));
+        }
+        if (f.slots.items.len == f.live) return &.{};
+        try f.slots.ensureUnusedCapacity(a, count - f.live);
+        for (f.live..count) |i| f.slots.appendAssumeCapacity(@intCast(i));
+        f.live = @intCast(count);
+        if (track_pool) {
+            try f.remap.resize(a, total);
+            @memset(f.remap.items, none);
+        }
+        var i: usize = 0;
+        while (i < f.slots.items.len) {
+            var from = i;
+            while (i < f.slots.items.len and f.slots.items[i] == none) {
+                _ = f.slots.swapRemove(i);
+                const tail = f.slots.items.len;
+                if (track_pool and tail < f.pool_size) f.remap.items[from] = @intCast(tail);
+                from = tail;
+            }
+            i += 1;
+        }
+        return if (track_pool) f.remap.items else &.{};
+    }
+
+    // The caller resolves final-position callbacks before actors move.
+    pub fn compact(f: *Factory, a: std.mem.Allocator, actors: anytype, first: usize) !Remap {
+        const items = actors.items;
+        try f.remap.resize(a, items.len - first);
+        try f.slots.ensureUnusedCapacity(a, items.len - f.live);
+        var count = first;
+        for (items[first..], f.remap.items) |*b, *index| {
+            if (b.hp == 0 and b.tombstone_frames == 0) {
+                index.* = none;
+                continue;
+            }
+            index.* = @intCast(count);
+            items[count] = b.*;
+            count += 1;
+        }
+        const result = Remap{ .first = @intCast(first), .indices = f.remap.items };
+        for (f.slots.items) |*slot| slot.* = result.translate(slot.*);
+        for (f.live..items.len) |i| f.slots.appendAssumeCapacity(result.translate(@intCast(i)));
+        f.live = @intCast(count);
+        actors.items.len = count;
+        return result;
+    }
+};

@@ -1,0 +1,296 @@
+//! Target suppliers for point, pointer and track-based attacks.
+const std = @import("std");
+const model = @import("../catalog/model.zig");
+const track = @import("../core/track.zig");
+const Vec = track.Vec;
+const Point = @import("../bloons/bloon.zig").Point;
+const World = @import("../sim/world.zig").World;
+
+pub const Pointer = struct {
+    point: ?Vec = null,
+    angle: f32 = 0,
+    velocity: f32 = 0,
+
+    fn wrap(angle: f32) f32 {
+        const v = @rem(angle, 360);
+        return if (v > 180) v - 360 else if (v < -180) v + 360 else v;
+    }
+
+    // RotateToPointer.Process chooses smooth time from angular error / rate.
+    pub fn follow(self: *Pointer, world: *const World, w: model.Weapon, a: *const model.Attack) ?Point {
+        const p = (if (w.mode == .Normal) world.data.pointer else self.point) orelse return null;
+        // RotateToPointer.Process (110b270) keeps the old heading when
+        // the input manager has no active cursor. A lock overrides it.
+        if (w.mode == .Normal and !world.cursor_active) return .{ .pos = p, .rotation = self.angle };
+        self.point = p;
+        const dir = Vec{ .x = p.x - w.pos.x, .y = p.y + a.aim_height / track.camera - w.pos.y };
+        // SmoothDampAngle (125fa80) repeats into [0,360] before
+        // choosing the short arc. RoundAngle uses a signed remainder
+        // instead when measuring the time constant (110b270).
+        const raw = dir.rotation() - self.angle;
+        const delta = wrap(raw);
+        const arc = std.math.clamp(raw - @floor(raw / 360) * 360, 0, 360);
+        const to = self.angle + if (arc > 180) arc - 360 else arc;
+        const omega = 2 / @max(@as(f32, 0.0001), @abs(delta) / a.turn);
+        const dt: f32 = 1.0 / 60.0;
+        const x = omega * dt;
+        const decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+        const change = self.angle - to;
+        const temp = (self.velocity + omega * change) * dt;
+        self.velocity = (self.velocity - omega * temp) * decay;
+        var result = to + (change + temp) * decay;
+        if ((to > self.angle) == (result > to)) {
+            self.velocity = 0;
+            result = to;
+        }
+        self.angle = wrap(result);
+        return .{ .pos = p, .rotation = self.angle };
+    }
+};
+
+pub const Rules = struct {
+    offset: f32,
+    active: bool,
+    closest: bool,
+    select: bool,
+    point_only: bool,
+    fallback: bool,
+
+    pub fn targeting(self: Rules, mode: model.Target) model.Target {
+        // A point supplier may coexist with explicit track priorities.
+        // Only attacks without their own track mode need the default.
+        return switch (mode) {
+            .SmartTrack, .AutoTrack, .CloseTrack, .TargetSelectedPoint, .Track => mode,
+            else => if (self.point_only) .TargetSelectedPoint else if (self.closest) .CloseTrack else .Track,
+        };
+    }
+
+    pub fn enabled(self: Rules, mode: model.Target) bool {
+        return !self.select or self.point_only or mode == .TargetSelectedPoint;
+    }
+};
+
+pub const Spot = struct {
+    path: u32,
+    center: f32,
+    pos: Vec,
+    height: f32,
+
+    fn active(self: Spot, world: *const World) bool {
+        return world.data.paths[self.path].active;
+    }
+};
+
+pub const Spots = std.ArrayList(Spot);
+
+// Placement previews often have no live World yet. Keep the midpoint and
+// radius tests identical for those previews and the projectile launchers.
+pub const Segments = struct {
+    paths: []const track.Path,
+    caches: []const track.Cache,
+    origin: Vec,
+    reach: f32,
+    path: u32 = 0,
+    start: f32 = 0,
+
+    pub fn next(self: *Segments) ?Spot {
+        const radius = @as(f64, self.reach) + 2;
+        while (self.path < self.paths.len) {
+            const path = self.paths[self.path];
+            const cache = self.caches[self.path];
+            while (path.visible() and self.start < path.length) {
+                const middle = (self.start + @min(self.start + 7, path.length)) * 0.5;
+                self.start += 7;
+                const pos = if (cache.count > 0) cache.sample(middle) else path.point(cache, middle);
+                const x = @as(f64, pos.x) - self.origin.x;
+                const y = @as(f64, pos.y) - self.origin.y;
+                if (x * x + y * y > radius * radius) continue;
+                if (path.effects.len != 0) {
+                    const effect = path.effect(middle);
+                    if ((path.targetable.len == 0 and effect.no_target) or (effect.immune and effect.moab_immune)) continue;
+                }
+                if (path.targetable.len != 0 and !path.targetable[@as(usize, @intFromFloat((self.start - 7) / 7))]) continue;
+                // PathSegment..ctor (12ac690) adds two to the sampled Z.
+                // ToVector3 (12ac650) retains that height even with XY scatter.
+                return .{ .path = self.path, .center = middle, .pos = pos, .height = cache.height(middle) + 2 };
+            }
+            self.path += 1;
+            self.start = 0;
+        }
+        return null;
+    }
+
+    pub fn visible(self: *Segments, world: *const World, height: ?f32) ?Spot {
+        while (self.next()) |q| {
+            if (height) |z| if (!world.data.terrain.clear(self.origin, z, q.pos)) continue;
+            return q;
+        }
+        return null;
+    }
+};
+
+pub fn segments(world: *const World, out: *Spots, origin: Vec, reach: f32, height: ?f32) !void {
+    out.clearRetainingCapacity();
+    var list = Segments{ .paths = world.data.paths, .caches = world.caches, .origin = origin, .reach = reach };
+    while (list.visible(world, height)) |q| try out.append(world.alloc, q);
+}
+
+pub fn hasSegment(world: *const World, origin: Vec, reach: f32, height: ?f32) bool {
+    var list = Segments{ .paths = world.data.paths, .caches = world.caches, .origin = origin, .reach = reach };
+    return list.visible(world, height) != null;
+}
+
+pub const State = struct {
+    reach: f32 = 0,
+    order: ?[]const u32 = null,
+    next: u32 = 0,
+    lane: u32 = 0,
+
+    const Distance = struct {
+        origin: Vec,
+        spots: []const Spot,
+
+        fn less(self: Distance, left: u32, right: u32) bool {
+            return self.spots[left].pos.sub(self.origin).len2() < self.spots[right].pos.sub(self.origin).len2();
+        }
+    };
+
+    fn init(self: *State, world: *World, spots: *Spots, w: model.Weapon, a: *const model.Attack, shuffle: bool) !void {
+        try segments(world, spots, w.pos, a.reach, if (a.through) null else w.height + a.eject[2]);
+        const count: u32 = @intCast(spots.items.len);
+        if (self.order) |order| {
+            if (order.len != count) return error.InvalidTrackState;
+            for (order) |slot| if (slot >= count) return error.InvalidTrackState;
+            return;
+        }
+        const order = try world.alloc.alloc(u32, count);
+        for (order, 0..) |*v, i| v.* = @intCast(i);
+        if (world.events) |buf| {
+            for (spots.items, 0..) |spot, i| buf.record(.{ .kind = .shuffle, .owner = w.owner, .draws = world.rng.draws, .process = i, .x = spot.pos.x, .y = spot.pos.y });
+        }
+        if (shuffle) {
+            // Attack.SetVisiblePathSegments (10d8ca0) aliases Random
+            // to Close. ShuffleInPlace (1c2cb10) consumes that stable
+            // distance order, one draw for every point including the last.
+            std.mem.sort(u32, order, Distance{ .origin = w.pos, .spots = spots.items }, Distance.less);
+            for (order, 0..) |*item, i| {
+                const j = world.rng.between(@intCast(i), count);
+                std.mem.swap(u32, item, &order[j]);
+            }
+        }
+        self.order = order;
+    }
+
+    fn closest(spots: []const Spot, pos: Vec) ?Spot {
+        var best: f32 = std.math.inf(f32);
+        var result: ?Spot = null;
+        for (spots) |s| {
+            const d = pos.sub(s.pos).len2();
+            if (d >= best) continue;
+            best = d;
+            result = s;
+        }
+        return result;
+    }
+
+    fn priority(self: *State, world: *const World, spots: []const Spot, smart: bool) ?Spot {
+        var result: ?Spot = null;
+        var best: f32 = std.math.inf(f32);
+        for (world.bloons.items) |b| {
+            if (b.hp == 0) continue;
+            const path = world.data.paths[b.path];
+            const left = path.remaining(b.distance);
+            if (!path.active or left >= best) continue;
+            for (spots) |spot| {
+                if (spot.path != b.path) continue;
+                if (!smart and spot.center + 3.5 < b.distance) continue;
+                result = spot;
+                best = left;
+                if (!smart) break;
+            }
+        }
+        if (result) |s| return s;
+        var prev: u32 = model.none;
+        var paths: u32 = 0;
+        for (spots) |s| {
+            if (s.path == prev or !s.active(world)) continue;
+            paths += 1;
+            prev = s.path;
+        }
+        if (paths == 0) return null;
+        self.lane = (self.lane +| 1) % paths;
+        prev = model.none;
+        var index: u32 = 0;
+        for (spots) |s| {
+            if (!s.active(world)) continue;
+            if (s.path != prev) {
+                prev = s.path;
+                index += 1;
+            }
+            if (index != self.lane + 1) continue;
+            result = s;
+            if (!smart) break;
+        }
+        return result;
+    }
+
+    pub fn prepare(self: *State, world: *World, w: model.Weapon, a: *const model.Attack, slot: u32) !void {
+        const rule = a.supply orelse return;
+        if (!rule.enabled(w.mode)) return;
+        const spots = &world.spots[slot];
+        if (self.reach != a.reach) self.* = .{ .reach = a.reach, .next = self.next };
+        if (spots.capacity == 0 or self.order == null) try self.init(world, spots, w, a, !rule.closest or w.mode == .Track);
+    }
+
+    pub fn target(self: *State, world: *World, w: model.Weapon, a: *const model.Attack, slot: u32, point: ?Vec) !?Point {
+        const rule = a.supply.?;
+        const mode = rule.targeting(w.mode);
+        const spots = &world.spots[slot];
+        if (mode == .TargetSelectedPoint and point != null) return .{ .pos = point.?, .rotation = 0 };
+        const selected: ?Spot = switch (mode) {
+            .Track => blk: {
+                const order = self.order.?;
+                for (order) |_| {
+                    // 1136290 and 1136dc0 wrap currentPoint on lookup.
+                    // A range buff can expand the list after its last point
+                    // was consumed, even across a checkpoint or a reshuffle.
+                    if (self.next >= order.len) self.next = 0;
+                    const s = spots.items[order[self.next]];
+                    self.next += 1;
+                    if (!rule.active or s.active(world)) break :blk s;
+                }
+                break :blk null;
+            },
+            .CloseTrack, .TargetSelectedPoint => closest(spots.items, w.pos),
+            else => self.priority(world, spots.items, mode == .SmartTrack),
+        };
+        const spot = selected orelse return null;
+        var pos = spot.pos;
+        if (rule.offset != 0 and mode != .TargetSelectedPoint) {
+            pos.x += world.rng.single() * rule.offset - rule.offset * 0.5;
+            pos.y += world.rng.single() * rule.offset - rule.offset * 0.5;
+        }
+        if (world.events) |buf| buf.record(.{ .kind = .aim, .owner = w.owner, .draws = world.rng.draws, .x = pos.x, .y = pos.y });
+        return .{ .pos = pos, .rotation = 0, .height = spot.height };
+    }
+};
+
+pub fn defaultPoint(world: *const World, origin: Vec, reach: f32) !Vec {
+    var spots: Spots = .empty;
+    try segments(world, &spots, origin, reach, null);
+    const nearest = State.closest(spots.items, origin) orelse return origin;
+    return nearest.pos;
+}
+
+// Track bursts and the reverse spike carrier use the same seven-unit
+// segment list and consume the same synchronized shuffle draws.
+pub fn shuffled(w: *World, pos: Vec, radius: f32) ![]const Spot {
+    try segments(w, &w.scatter, pos, radius, null);
+    const spots = w.scatter.items;
+    var count = spots.len;
+    while (count > 1) : (count -= 1) {
+        const i = w.rng.between(0, @intCast(count));
+        std.mem.swap(Spot, &spots[count - 1], &spots[i]);
+    }
+    return spots;
+}

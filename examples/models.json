@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "patch": "fixture-1",
+  "routing": {
+    "type": "AlternateBloons",
+    "paths": [{"pathId": "lane", "spawnDist": 0, "leakDist": 200}]
+  },
+  "sellMultiplier": 0.7,
+  "roundCash": {"6": 106, "7": 107, "8": 108},
+  "bloons": {
+    "Plain": {"speed": 30, "hp": 1, "radius": 6, "danger": 1, "leakDamage": 1, "cash": 1, "isCamo": false, "child": null},
+    "Double": {"speed": 43, "hp": 1, "radius": 6, "danger": 2, "leakDamage": 2, "cash": 1, "isCamo": false, "child": "Plain"},
+    "Hidden": {"speed": 38, "hp": 1, "radius": 6, "danger": 1, "leakDamage": 1, "cash": 1, "isCamo": true, "child": null}
+  },
+  "towers": {
+    "Needle": {
+      "range": 48, "targets": ["First", "Last", "Close", "Strong"], "camo": false,
+      "rate": 0.35, "damage": 1, "pierce": 2,
+      "projectileSpeed": 360, "projectileRadius": 1, "lifespanFrames": 14,
+      "upgrades": [{"path": 2, "cost": 125, "model": "Needle-001"}]
+    },
+    "Needle-001": {
+      "range": 55, "targets": ["First", "Last", "Close", "Strong"], "camo": true,
+      "rate": 0.2, "damage": 2, "pierce": 3,
+      "projectileSpeed": 480, "projectileRadius": 2, "lifespanFrames": 14,
+      "upgrades": []
+    }
+  }
+}

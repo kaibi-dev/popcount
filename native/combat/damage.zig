@@ -1,0 +1,596 @@
+//! Damage and child emission are one transaction. A child can be seen by the
+//! next shot in the same frame, but never by an earlier hit on its parent.
+const std = @import("std");
+const status = @import("../bloons/status.zig");
+const model = @import("../catalog/model.zig");
+const World = @import("../sim/world.zig").World;
+const Shot = @import("projectile.zig").Shot;
+
+const Bloon = @import("../bloons/bloon.zig").Bloon;
+
+// BloonPropertyHelper.DestroysProjectilesIfImmune (5165e0). The static
+// dictionary maps Frigid to White | Purple. Only that mask adds White
+// to the normal Lead | Purple | Frozen depletion flags.
+fn depletes(properties: u32, immunity: u32) bool {
+    const flags: u32 = if (immunity == 0x0c) 0x1d else 0x19;
+    return properties & immunity & flags != 0;
+}
+
+test "immune contact and projectile destruction are independent" {
+    try std.testing.expect(!depletes(2, 2));
+    try std.testing.expect(!depletes(4, 4));
+    try std.testing.expect(depletes(4, 12));
+    try std.testing.expect(depletes(1, 1));
+    try std.testing.expect(depletes(8, 8));
+    try std.testing.expect(depletes(16, 16));
+    try std.testing.expect(!depletes(3, 2));
+}
+
+fn sibling(world: *World, shot: ?*Shot, parent: Bloon, layer: u32) !usize {
+    if (world.bloons.items.len >= model.max_entities) return error.TooManyBloons;
+    var child = parent;
+    child.id = world.next_bloon;
+    world.next_bloon += 1;
+    const lineage = try world.alloc.alloc(u32, parent.ancestors.len + 1);
+    @memcpy(lineage[0..parent.ancestors.len], parent.ancestors);
+    lineage[parent.ancestors.len] = parent.id;
+    child.ancestors = lineage;
+    try inherit(world, parent.id, child.id);
+    if (shot) |source| {
+        if (!source.hasHit(child.id)) try source.remember(world.alloc, child.id);
+    }
+    try child.degrade(world, layer, true);
+    const index = world.bloons.items.len;
+    try world.bloons.append(world.alloc, child);
+    return index;
+}
+
+fn inherit(world: *World, parent: u32, id: u32) !void {
+    for (world.shots.items) |*other| {
+        if (other.hasHit(parent)) try other.remember(world.alloc, id);
+    }
+    for (world.created.items) |*other| {
+        if (other.hasHit(parent)) try other.remember(world.alloc, id);
+    }
+}
+
+pub fn strike(world: *World, shot: *Shot, target: usize) !void {
+    return strikeAt(world, shot, target, false);
+}
+
+// MorphBloon.Collide credits non-regrown health before disabling child
+// creation and updating the existing bloon. This is not a paid pop.
+fn morph(world: *World, shot: *const Shot, b: *@import("../bloons/bloon.zig").Bloon, to: u32) !void {
+    const layer = world.data.layers[b.layer];
+    if (!layer.morphable) return;
+    if (!b.unpaid and !world.data.weapons[shot.weapon].sold) {
+        var original = layer;
+        var remaining = b.restored;
+        var health = b.health();
+        while (remaining > 0 and original.children.len != 0) : (remaining -= 1) {
+            original = world.data.layers[original.children[0]];
+            health = original.hp;
+        }
+        world.cycles[shot.weapon].damage += (original.below + health) -| 1;
+    }
+    b.restored = 0;
+    b.orient(180);
+    b.lost = &.{};
+    b.regrow_in = 0;
+    b.changeLayer(world.data.layers, to, false);
+    b.hp = world.data.layers[to].hp;
+    b.revived = false;
+    try status.degrade(world, b, layer.moab, false);
+}
+
+pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void {
+    const a = world.attack(shot.attack);
+    var b = &world.bloons.items[target];
+    var layer = world.data.layers[b.layer];
+    const age = shot.elapsed + 1;
+    if (shot.pierce < a.cost(layer, true)) return;
+    if (a.trap) |trap| if (!trap.allows(shot, layer)) return;
+    if (b.effects.len > 0) for (b.effects) |e| {
+        b.removed |= world.data.effects[e.spec].on_collision;
+    };
+    if (world.resistance != null) try b.preCollision(world, shot.id);
+    try shot.remember(world.alloc, b.id);
+    shot.motion.allow_first = false;
+    // DamageInRingRadius.Collide (fd7890) uses Vector3Boxed.Distance
+    // (1286250), including elevation even for planar collisions.
+    if (a.inner_ring > 0) {
+        const dz = shot.height - b.height(world);
+        if (@sqrt(shot.pos.sub(b.pos).len2() + dz * dz) < shot.radius * a.inner_ring) {
+            shot.consume(a.cost(layer, false));
+            return;
+        }
+    }
+    var base = if (layer.moab) a.moab_damage orelse a.damage else a.damage;
+    const instant_scrap = if (a.scrap) |s| s.kill > 0 and @as(f32, @floatFromInt(b.hp)) <= s.kill and
+        (s.exclude & layer.tags) == 0 else false;
+    base +|= shot.motion.bonus_damage;
+    if (a.cold and b.cold_bonus != 0) base +|= b.cold_bonus;
+    if (instant_scrap) base = 1_000_000_000;
+    if (a.health) |health| {
+        if ((spawning or !health.spawn_only) and (health.tags == 0 or layer.tags & health.tags != 0)) {
+            const maximum: f32 = @floatFromInt(if (spawning) b.hp else layer.hp);
+            base +|= @intFromFloat(model.roundEven(maximum * health.percent));
+        }
+    }
+    if (a.seek) |seek| {
+        if (b.id == shot.target) {
+            shot.motion.search_at = 0;
+            if (seek.expire) shot.pierce = 1;
+        }
+    }
+    if (a.refund) |rule| {
+        if (world.rng.single() >= rule.threshold) {
+            for (rule.names) |key| {
+                if (status.has(b, world, key)) {
+                    shot.pierce += @floatFromInt(rule.amount);
+                    break;
+                }
+            }
+        }
+    }
+    for (a.cleanses) |cleanse| {
+        if (try cleanse.apply(world, b, shot.weapon, base > 0 and b.properties(layer) & a.immune == 0)) {
+            try degrade(world, shot, target, cleanse.pop, shot.weapon, b.hp, &.{});
+            b = &world.bloons.items[target];
+        }
+        layer = world.data.layers[b.layer];
+    }
+    const properties = b.properties(layer);
+    const boss_blocked = b.encounter != model.none and @import("../boss/runtime.zig").blocked(world, b, shot.weapon);
+    if (properties & a.immune != 0 or boss_blocked) {
+        if (b.encounter != model.none and !b.invulnerable) @import("../boss/runtime.zig").rejected(world, b, shot.weapon);
+        // Projectile.CollideBloon (fb0f30) spends pierce even when
+        // Bloon.Damage (12ef7f0) rejects damage without depleting the shot.
+        if (!a.pass_immune and (boss_blocked or depletes(properties, a.immune))) {
+            shot.pierce = 0;
+        } else shot.consume(a.cost(layer, false));
+        return;
+    }
+    shot.consume(a.cost(layer, false));
+    if (b.encounter != model.none) {
+        const extra = world.boss.actor(b).spec(world).pierce;
+        if (extra > 0) shot.consume(extra);
+    }
+    if (a.mine_delay != 0) @import("../towers/mines.zig").lock(world, shot.weapon, a.mine_delay);
+    if (a.trojan > 0) b.trojan = a.trojan;
+    // KnockBloonOutOfBounds.Collide (fec6e0) removes Trance and
+    // snapshots the direction away from the emitting tower (12fc330).
+    if (a.knock_speed > 0 and b.knock == null and !layer.unliftable and !layer.is_boss and (layer.tags & a.knock_exclude) == 0) {
+        const delta = b.pos.sub(world.data.weapons[shot.weapon].pos);
+        const length = @sqrt(delta.len2());
+        b.trance = null;
+        if (length > 0) b.knock = .{ .slot = shot.weapon, .attack = shot.attack, .step = delta.scaled(a.knock_speed / length) };
+    }
+    if (a.trance) |rule| return @import("../towers/heroes/trance.zig").collide(world, shot, target, rule);
+    if (a.shark) |rules| {
+        if (@import("../towers/shark.zig").collide(world, shot, target, rules)) {
+            return degrade(world, shot, target, shot.attack, shot.weapon, 1_000_000_000, &.{});
+        }
+    }
+    if (a.trap) |trap| {
+        try trap.eat(world, shot, target);
+        return;
+    }
+    if (a.morph != model.none) return morph(world, shot, b, a.morph);
+    var points = a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
+    if (a.triggers.len > 0) try shot.trigger(world, .contact, b.*, points > 0);
+    if (a.rime) |rime| try rime.hit(world, shot, b);
+    if (a.detonate > 0 and b.frozen) {
+        base +|= try @import("../towers/frost.zig").detonate(world, b, a.detonate);
+        points = a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
+    }
+    if (a.psi) |psi| return psi.apply(world, shot, b);
+    if (a.contact_delay != 0) shot.motion.last_contact = world.tick;
+    if (a.bounce) |bounce| {
+        if (shot.pierce > 0 and shot.motion.bounces < bounce.limit) {
+            // RetargetOnContact.Collide (ffde40) records Sim.time.elapsed.
+            // Instant can hit on creation before its own clock starts.
+            const now = if (a.instant and a.at_target and bounce.delay != 0) world.tick else shot.elapsed;
+            shot.motion.bounce_due = now +| bounce.delay;
+        }
+    }
+    if (a.push != null or a.winds.len != 0) try @import("impact.zig").displace(world, b, a, points > 0);
+    try status.clear(world, b, a.remove);
+    const collector = world.data.weapons[shot.weapon].scrapper;
+    if (a.capture) |c| {
+        if (!c.storage and collector != model.none) try world.scrappers[collector].attach(world, collector, b);
+    }
+    world.after.clearRetainingCapacity();
+    for (a.effects) |id| {
+        const spec = &world.data.effects[id];
+        if (b.shield_hits != 0 and (spec.on_damage or spec.kind == .SlowOnPopModel)) continue;
+        if (spec.kind == .SlowOnPopModel and points < b.health()) continue;
+        if (spec.on_damage and a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0) == 0) continue;
+        if (spec.kind == .AddBehaviorToSingleBloonModel) {
+            // AddBehaviorToSingleBloon.Collide (fa6fe0) clears the old
+            // target by mutation id. Bounces cannot transfer this mark.
+            if (shot.hits.items.len > 1 or shot.motion.bounces != 0) continue;
+            const timer = &world.cycles[shot.weapon].timing;
+            timer.focused = status.has(b, world, spec.name);
+            if (timer.marked != b.id) {
+                if (world.indexOf(timer.marked)) |old| try status.clear(world, &world.bloons.items[old], &.{spec.name});
+                timer.marked = b.id;
+            }
+        }
+        if (spec.chance > 0) {
+            if (!spec.filter.allows(layer, b, world) or world.rng.double() > spec.chance) continue;
+        }
+        if (spec.after and base > 0) {
+            try world.after.append(world.alloc, id);
+        } else try status.attachFromShot(world, b, id, shot.weapon, shot.elapsed, a);
+    }
+    if (base == 0 or b.properties(layer) & a.immune != 0) return;
+    if (a.rules) |rules| if (rules.crit_roll) |crit| {
+        if (shot.motion.rolled == null) shot.motion.rolled = world.rng.double() <= shot.motion.crit_chance;
+        if (shot.motion.rolled.?) {
+            const initial: f32 = @floatFromInt(a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0));
+            points = @intFromFloat(@max(0, model.roundEven(initial * crit[2] + crit[3])));
+        }
+    };
+    if (b.effects.len > 0) {
+        if (!(shot.motion.rolled orelse false)) points = a.damageAt(b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
+        if (world.data.weapons[shot.weapon].marks) {
+            for (b.effects) |effect| {
+                const multiplier = world.data.effects[effect.spec].mark;
+                if (multiplier > 0) points = @intFromFloat(model.roundEven(@as(f32, @floatFromInt(points)) * multiplier));
+            }
+        }
+    }
+    if (points != 0) {
+        points += b.bonus;
+        // Haunt.GetModifiedDamage (1351870) checks the current Purple
+        // immunity bit after support and damage type changes.
+        if (a.immune & 8 != 0) for (b.effects) |e| {
+            if (world.data.effects[e.spec].haunt) |q| points +|= q.bonus;
+        };
+    }
+    if (a.zombie) |z| if (b.shield_hits == 0 and points >= b.health()) {
+        if (world.magus) |*m| if (m.owner == world.data.weapons[shot.weapon].owner and m.spend(z.cost)) {
+            try @import("../towers/magus.zig").emit(world, shot.weapon, z.shot, b.path, b.distance, &.{});
+        };
+    };
+    const before = world.cycles[shot.weapon].damage;
+    const pops = world.cycles[shot.weapon].pops;
+    var stun_damage: u32 = 0;
+    if (instant_scrap) points = base;
+    if (points != 0) {
+        if (shot.motion.winter_bonus != 0) points +|= shot.motion.winter_bonus;
+        if (b.sky.len != 0 or world.rods.items.len != 0) try @import("../towers/sky.zig").discharge(world, shot, b, a.immune);
+        if (a.sky.len != 0) {
+            const impact = try @import("../towers/sky.zig").strike(world, shot, b, a.sky, points);
+            points = impact.damage;
+            stun_damage = impact.stun_damage;
+        }
+        if (world.data.weapons[shot.weapon].sky != null) @import("../towers/sky.zig").hit(world, shot.weapon, b, b.shield_hits == 0 and points >= b.health());
+    }
+    const hit_id = b.id;
+    try degrade(world, shot, target, shot.attack, shot.weapon, points, world.after.items);
+    // Galvanized.Stun calls Bloon.Damage separately. The momentum cap
+    // in OnBloonDamaged (1045600) applies independently to each call.
+    const momentum = world.data.weapons[shot.weapon].momentum;
+    const before_stun = world.cycles[shot.weapon].damage;
+    if (stun_damage != 0 and world.bloons.items[target].id == hit_id and world.bloons.items[target].hp != 0) {
+        try degrade(world, shot, target, shot.attack, shot.weapon, stun_damage, &.{});
+    }
+    // CarryBloon.Collide (fbe820) deals extra damage to the first
+    // tracked target for every subsequent matching collision.
+    if (a.carry) |q| {
+        if (shot.motion.carried == 0) {
+            shot.motion.carried = hit_id;
+        } else if (layer.tags & q.colliders != 0) {
+            if (world.indexOf(shot.motion.carried)) |i| try degrade(world, shot, i, shot.attack, shot.weapon, q.damage, &.{});
+        }
+    }
+    if (a.capture) |c| {
+        if (c.storage and collector != model.none) {
+            const cycle = &world.cycles[shot.weapon];
+            const quantity = if (c.on_damage) cycle.damage - before else cycle.pops - pops;
+            const state = &world.scrappers[collector];
+            const added: f32 = @floatFromInt(quantity * c.per_layer);
+            state.scrap = @min(world.data.scrappers[collector].max_scrap, state.scrap + added);
+        }
+    }
+    if (momentum != model.none) {
+        const total = world.cycles[shot.weapon].damage;
+        if (stun_damage == 0) {
+            world.momentum[momentum].hit(total - before);
+        } else {
+            world.momentum[momentum].hit(before_stun - before);
+            if (total > before_stun) world.momentum[momentum].hit(total - before_stun);
+        }
+    }
+}
+
+pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u32, amount: u32, after: []const u32) !void {
+    const a = world.attack(payload);
+    const initial = &world.bloons.items[target];
+    if (initial.hp == 0) return;
+    const source_layer = initial.layer;
+    // ExecuteDamageTask (12f1020) tests the incoming model once.
+    // RecieveDamage (12f43d0) passes one distribution flag to the
+    // stepper, which never rechecks immunity on intermediate children.
+    const source = world.data.layers[source_layer];
+    if (initial.properties(source) & a.immune != 0) return;
+    const distribute = a.distribute and (a.trap != null or a.shark != null or a.override_distribution or
+        source.distribute or a.force_carry & source.tags != 0);
+    const birth = initial.revive_as;
+    // ExecuteDamageTask (12f1020) calls GetModifiedDamage, then Damage
+    // even when the cap was zero. One charge per accepted damage task,
+    // independent of the amount or the number of descendants.
+    if (initial.shield_hits != 0 and amount != 0) {
+        initial.shield_hits -= 1;
+        for (after) |id| try status.attachFromShot(world, initial, id, slot, if (shot) |p| p.elapsed else 0, a);
+        return;
+    }
+    const cycle = &world.cycles[slot];
+    const first_child = world.bloons.items.len;
+    // UpdateDamageResult (1308e40) uses the incoming lowest layer for
+    // every branch of this hit. SpawnChildren (1362320) only suppresses
+    // future rewards on extra survivors of a regrown split.
+    const regrown_origin = initial.restored != 0;
+    const outgoing = initial.*;
+    const rewards = outgoing.effects;
+    const hit_position = world.bloons.items[target].pos;
+    const before = cycle.pops;
+    const dealt = cycle.damage;
+    // CreditPopsToParentTower.OnBloonDamaged (1044910) forwards
+    // non-regrow damage only. OnDestroy (1044a40) clears the parent
+    // binding, so lingering shots can still hit but cannot credit it.
+    defer if (shot) |projectile| {
+        if (projectile.sentry != model.none) {
+            for (world.sentries.items) |*unit| {
+                if (unit.id != projectile.sentry) continue;
+                unit.damage += cycle.damage - dealt;
+                unit.pops += cycle.pops - before;
+                break;
+            } else {
+                cycle.damage = dealt;
+            }
+            cycle.pops = before;
+        }
+    };
+    var paid: u32 = 0;
+    const work = &world.branches;
+    work.start(target, amount);
+    var cash: f32 = 0;
+    var additive: f32 = 0;
+    while (true) {
+        const task = work.take() orelse blk: {
+            const branch = work.siblings.pop() orelse break;
+            const index = try sibling(world, shot, branch.parent, branch.layer);
+            break :blk @import("branches.zig").Hit{ .index = index, .damage = branch.damage };
+        };
+        // Save indices across append, never pointers into a growable list.
+        const enemy = &world.bloons.items[task.index];
+        const layer = world.data.layers[enemy.layer];
+        const points = if (enemy.encounter != model.none)
+            try @import("../boss/runtime.zig").damage(world, enemy, payload, slot, task.damage, shot != null)
+        else
+            task.damage;
+        if (enemy.revived and points != 0) {
+            enemy.hp = 0;
+            enemy.revived = false;
+        }
+        const taken = @min(points, enemy.hp);
+        enemy.hp -= taken;
+        if (enemy.restored == 0 and !enemy.unpaid) cycle.damage += taken;
+        if (enemy.hp > 0) continue;
+        if (a.sky.len != 0) if (shot) |projectile| {
+            if (projectile.attack == payload) try @import("../towers/sky.zig").degraded(world, projectile, enemy, a.sky);
+        };
+        if (enemy.encounter != model.none) @import("../boss/runtime.zig").killed(world, enemy);
+        if (enemy.effects.len > 0) try status.popped(world, enemy);
+        if (world.holds != 0) world.check_psi = true;
+        cycle.pops += 1;
+        if (layer.bad and world.data.passives.len != 0) @import("../towers/abilities/ability.zig").bountyEvent(world, false);
+        const repeated = enemy.restored > 0;
+        if (repeated) {
+            enemy.restored -= 1;
+        } else if (!enemy.unpaid) {
+            cash += layer.cash * enemy.payout;
+            // DistributeCash.PostDegrade (1328e30) adds Trojan after the
+            // round factor. StripChildren (154dc50) removes splits.
+            if (enemy.trojan > 0) additive += enemy.trojan * @as(f32, @floatFromInt(layer.number));
+            paid += 1;
+        }
+        if (world.aircraft.len != 0) @import("../towers/air/hover.zig").popped(world, enemy, layer);
+        if (enemy.effects.len != 0 and try @import("../towers/heroes/hex.zig").pop(world, enemy, layer)) {
+            const children = layer.total_layers - 1;
+            cycle.pops += children;
+            if (!repeated and !enemy.unpaid) {
+                paid += children;
+                cash += layer.total_cash - layer.cash;
+            }
+            continue;
+        }
+        if (layer.children.len == 0 or enemy.trojan > 0) {
+            if (world.data.weapons[slot].marks) {
+                for (world.data.weapons[0..world.data.firing], 0..) |origin, i| {
+                    if (origin.owner == world.data.weapons[slot].owner and origin.controller) {
+                        world.cycles[i].timing.heat -|= 1;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        const carry = if (distribute) points - taken else 0;
+        const original = enemy.*;
+        if (world.bloons.items.len + layer.children.len - 1 > model.max_entities) return error.TooManyBloons;
+        // ConnectSteps (1306440) expands children in model order before
+        // CreatedChildren (1362320) assigns offsets. Delay allocating later
+        // siblings until the preceding branch has finished distributing.
+        for (0..layer.children.len) |k| {
+            const i = if (carry == 0) k else layer.children.len - 1 - k;
+            const child_id = layer.children[i];
+            if (i != 0 and original.lift != null) {
+                // UpdateDamageResult(blockSpawnChildren) strips extra states
+                // while paying their total layer and health rewards.
+                const extra = world.data.layers[child_id];
+                cycle.pops += extra.total_layers;
+                if (!repeated and !original.unpaid) {
+                    cycle.damage += extra.hp + extra.below;
+                    cash += extra.total_cash;
+                    paid += extra.total_layers;
+                }
+                continue;
+            }
+            if (i != 0 and carry != 0) {
+                try work.siblings.append(world.alloc, .{ .parent = original, .layer = child_id, .damage = carry });
+            } else if (i != 0) {
+                _ = try sibling(world, shot, original, child_id);
+            } else {
+                try world.bloons.items[task.index].degrade(world, child_id, false);
+                if (carry > 0) work.current = .{ .index = task.index, .damage = carry };
+            }
+        }
+    }
+    if (birth != model.none) finishZombie(world, target, first_child, source_layer, birth);
+    if (cycle.pops != before) {
+        const root = &world.bloons.items[target];
+        if (root.hp != 0 and world.data.layers[root.layer].circles.len != 0)
+            world.collisionAxis(root.layer).* = root.axis;
+        try status.publish(world, root, false);
+    }
+    // SpawnChildren.CreatedChildren (1362320) publishes only surviving
+    // branches. A sibling consumed during this damage transaction never
+    // occupies a factory slot. A later hit on a published sibling does.
+    if (first_child != world.bloons.items.len) {
+        var end = first_child;
+        for (world.bloons.items[first_child..], first_child..) |*child, i| {
+            if (child.hp == 0) continue;
+            if (regrown_origin) child.unpaid = true;
+            try status.publish(world, child, true);
+            if (end != i) world.bloons.items[end] = child.*;
+            world.record(.split, shot, end, end, null, null);
+            end += 1;
+        }
+        world.bloons.items.len = end;
+    }
+    // SpawnChildren.CreatedChildren (1362320) returns immediately for
+    // zero final states. The stepper's intermediate layers never replace
+    // the dead object's model, which retained Targets can still read.
+    if (first_child == world.bloons.items.len and world.bloons.items[target].hp == 0)
+        world.bloons.items[target].layer = source_layer;
+    if (first_child != world.bloons.items.len) {
+        spread(world, target, first_child);
+        for (world.bloons.items[first_child..]) |*child| try child.enterZones(world);
+        const parent = &world.bloons.items[target];
+        if (parent.held_by != model.none) {
+            for (world.bloons.items[first_child..]) |*child| {
+                if (child.hp > 0) try world.scrappers[parent.held_by].inherit(world, parent.id, child);
+            }
+        }
+    }
+    // DelayBloonChildrenSpawning.Collide (fdd4b0). Spawn descendants
+    // now for layer and cash accounting, then move them from the emitter.
+    const held = a.hold > 0 and cycle.pops != before and shot != null;
+    if (after.len > 0 or held) {
+        var i: usize = target;
+        while (i < world.bloons.items.len) : (i = if (i == target) first_child else i + 1) {
+            const b = &world.bloons.items[i];
+            if (b.hp > 0) {
+                if (held) {
+                    b.squeeze_until = world.tick +| a.hold;
+                    b.invulnerable = true;
+                    b.pos = world.data.weapons[slot].pos;
+                    b.altitude = world.data.weapons[slot].height;
+                }
+                for (after) |id| try status.attachFromShot(world, b, id, slot, if (shot) |p| p.elapsed else 0, a);
+            }
+        }
+    }
+    if (world.corvus) |*manager| {
+        if (a.mana != null and cycle.damage > dealt) manager.add(@intCast(@min(800, cycle.damage - dealt)));
+        if (cycle.pops != before and manager.haunted_mana != null) for (rewards) |e| {
+            if (world.data.effects[e.spec].haunt) |rule| try manager.popped(world, rule, hit_position);
+        };
+    }
+    try world.economy.pop(world, slot, cash * world.data.weapons[slot].income + additive * world.data.economy.multiplier);
+    var payout: f64 = 0;
+    // ProjectileCreateShieldOnPop.OnBloonDegrade (ff7b20) pays for
+    // degrades rather than damage, capped independently of mana shield.
+    if (a.shield_on_pop) |q| if (world.data.allow_extra_shield and shot != null and cycle.pops != before) {
+        const gain = @as(f64, @floatFromInt(cycle.pops - before)) * @as(f64, @floatFromInt(q[0]));
+        const next = @min(@as(f64, @floatFromInt(q[1])), world.extra_shield + gain);
+        world.shield += next - world.extra_shield;
+        world.extra_shield = next;
+    };
+    if (world.map_counters.len != 0 and cycle.pops != before)
+        @import("../maps/map_fire.zig").popped(world, hit_position, @intCast(cycle.pops - before));
+    if (world.data.graves.len != 0 and cycle.pops != before)
+        @import("../towers/necro.zig").credit(world, hit_position, @intCast(cycle.pops - before));
+    if (a.trap != null and shot != null) {
+        const rate = if (a.trap.?.scatter != null) 1 else world.data.pop_income;
+        shot.?.motion.trap_cash += @as(f32, @floatFromInt(paid)) * rate;
+    }
+    if (shot) |p| if (p.motion.hook) |hook| {
+        // GiveCashOnPop.PreDegrade (132eeb0) credits non-regrown layers.
+        if (cash != 0 and hook.bonus != 0 and !world.data.weapons[slot].sold) {
+            const extra = @as(f32, @floatFromInt(paid)) * world.data.pop_income * hook.bonus * world.data.economy.multiplier;
+            cycle.earned += extra;
+            payout += extra;
+        }
+    };
+    for (rewards) |e| {
+        const reward = world.data.effects[e.spec].reward orelse continue;
+        if (world.primordial != null or world.data.weapons[e.weapon].sold or cash == 0 and reward[0] == 0) continue;
+        const extra = reward[0] + (@as(f32, @floatFromInt(paid)) * world.data.pop_income) * reward[1];
+        if (extra > 0) {
+            const credit = extra * world.data.economy.multiplier;
+            world.cycles[e.weapon].earned += credit;
+            payout += credit;
+        }
+    }
+    if (payout != 0) world.economy.receive(world, payout);
+    if (cycle.pops != before and rewards.len != 0 and world.bloons.items[target].hp != 0)
+        try status.finishRemoved(world, target, &outgoing);
+}
+
+// SpawnChildren.CreatedChildren (1362320) reuses the first survivor and
+// instantiates only the final sibling states. Zombie.PostDegrade (137a660)
+// retains one tombstone when the complete transaction leaves no survivors.
+fn finishZombie(world: *World, target: usize, first_child: usize, source: u32, birth: u32) void {
+    const root = &world.bloons.items[target];
+    var survivor = root.hp != 0;
+    for (world.bloons.items[first_child..]) |*child| {
+        if (child.hp == 0) continue;
+        child.revive_as = if (survivor) world.data.layers[child.layer].revive_as else birth;
+        survivor = true;
+    }
+    if (!survivor) {
+        root.revive_as = birth;
+        root.tombstone(source, world.data.layers[source].revive_frames);
+    }
+}
+
+fn spread(world: *World, target: usize, first_child: usize) void {
+    const children = world.bloons.items[first_child..];
+    const root_alive = world.bloons.items[target].hp > 0;
+    var alive: u32 = @intFromBool(root_alive);
+    for (children) |child| alive += @intFromBool(child.hp != 0);
+    if (alive == 0) return;
+    const gap = @min(@as(f32, 8.6), @as(f32, 26.7) / @as(f32, @floatFromInt(alive)));
+    var order: f32 = if (root_alive) 1 else 0;
+    for (children) |*child| {
+        if (child.hp == 0) continue;
+        // CreatedChildren (1362320) calls SetPath (12f4c10) with the
+        // displaced distance. Even a stunned child starts on that heading.
+        child.distance = @max(0, child.distance - order * gap);
+        const path = world.data.paths[child.path];
+        const layer = world.data.layers[child.layer];
+        child.altitude = null;
+        if (!child.offTrack()) child.pos = path.point(world.caches[child.path], child.distance);
+        if (layer.circles.len != 0) {
+            child.orient(path.heading(child.distance));
+            world.collisionAxis(child.layer).* = child.axis;
+        }
+        child.affect(path, layer);
+        order += 1;
+    }
+}

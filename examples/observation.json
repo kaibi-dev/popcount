@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "meta": {
+    "backend": "bloons-agent", "source": "custom", "map": "Switchback", "revision": "fixture-1",
+    "patch": "fixture-1", "patchSource": "operator", "mod": "fixture", "mode": "Standard",
+    "difficulty": "Medium", "hero": null, "customMapCode": null
+  },
+  "geometryHash": "d7a45915c051215c05f4d62b0a944b6b510038f3511e72036d2ffd49bd751080",
+  "geometry": {
+    "map": "Switchback",
+    "paths": [{"pathId": "lane", "length": 200, "points": [[-80,-20],[0,-20],[0,20],[80,20]]}]
+  },
+  "state": {
+    "player": 1, "round": 6, "startRound": 6, "endRound": 8, "tick": 120, "frame": 0,
+    "availableCash": 220, "lives": 10, "shield": 1, "towers": [], "abilities": [], "fast": false
+  },
+  "shop": [
+    {"tower": "Needle", "model": "Needle", "hero": false, "range": 48, "radius": 6,
+     "price": 180, "available": true, "remaining": 2, "free": 0}
+  ],
+  "placements": {
+    "Needle": [
+      {"x": -48, "y": 0, "valid": true}, {"x": -12, "y": 0, "valid": true},
+      {"x": 0, "y": 0, "valid": false}, {"x": 36, "y": 0, "valid": true}
+    ]
+  },
+  "rounds": [
+    {"round": 6, "groups": [
+      {"bloon": "Plain", "count": 8, "start": 0, "end": 145},
+      {"bloon": "Double", "count": 1, "start": 23, "end": 42}
+    ]},
+    {"round": 7, "groups": [
+      {"bloon": "Double", "count": 9, "start": 0, "end": 120},
+      {"bloon": "Hidden", "count": 3, "start": 40, "end": 90}
+    ]},
+    {"round": 8, "groups": [
+      {"bloon": "Hidden", "count": 10, "start": 0, "end": 120},
+      {"bloon": "Double", "count": 12, "start": 5, "end": 135}
+    ]}
+  ]
+}

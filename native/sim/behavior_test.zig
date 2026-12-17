@@ -1,0 +1,1506 @@
+//! Small transitions with no dependency on the game, tapes or exported assets.
+const std = @import("std");
+const model = @import("../catalog/model.zig");
+const World = @import("world.zig").World;
+const Bloon = @import("../bloons/bloon.zig").Bloon;
+const status = @import("../bloons/status.zig");
+const damage = @import("../combat/damage.zig");
+const variants = @import("../towers/variants.zig");
+const expect = std.testing.expect;
+const equal = std.testing.expectEqual;
+
+const attack = model.Attack{ .step = 1, .lifetime = 30, .damage = 1, .pierce = 1, .radius = 1, .period = 30, .reach = 10, .camo = false, .sees_camo = false };
+const layer = model.Layer{ .hp = 1, .step = 1, .speed = 1, .radius = 1, .danger = 1, .cash = 1, .leak = 1, .properties = 0, .camo = false, .moab = false, .distribute = true, .grow_frames = 180 };
+const host = Bloon{ .id = 1, .path = 0, .layer = 0, .hp = 1, .pos = .{}, .distance = 20 };
+
+test "secondary fan turns from the parent before applying the ordinary arc" {
+    const arcAngle = @import("../combat/emission.zig").arcAngle;
+    var child = attack;
+    child.projectile_fan = .{ -50, 25 };
+    try equal(@as(f32, -20), arcAngle(&child, 30, 0));
+    try equal(@as(f32, 80), arcAngle(&child, 30, 4));
+    try equal(@as(f32, -28.609703063964844), arcAngle(&child, -28.609705, 2));
+    child.projectile_fan = .{ -67.5, 45 };
+    child.offset = 22.5;
+    child.arc_step = 15;
+    for ([_]f32{ -60, 0, 60, 120 }, 0..) |expected, i| {
+        try equal(expected, arcAngle(&child, 30, @intCast(i)));
+    }
+    child.projectile_fan = null;
+    try equal(@as(f32, 52.5), arcAngle(&child, 30, 3));
+}
+
+fn setup(a: std.mem.Allocator, layers: []const model.Layer, effects: []const status.Spec) !World {
+    return World.initPrepared(a, .{
+        .tick = 100,
+        .clock = 100,
+        .lives = 1,
+        .shield = 0,
+        .cash = 0,
+        .next_bloon = 2,
+        .next_shot = 1,
+        .paths = &.{.{ .length = 100, .spawn = 0, .leak = 100, .segments = &.{.{ 0, 0, 1, 0, 100 }} }},
+        .layers = layers,
+        .effects = effects,
+        .attacks = &.{attack},
+        .weapons = &.{.{ .owner = 1, .attack = 0, .pos = .{}, .mode = .First, .income = 1, .ready = 0 }},
+        .zones = &.{.{ .pos = .{}, .radius = 10, .group = 1, .exclude = 0, .include = 0, .invisible = false, .scale = 1, .grow = true }},
+        .firing = 1,
+        .schedule = &.{},
+        .shots = &.{},
+        .bloons = &.{host},
+    }, &.{.{ .count = 0, .height_count = 0, .heights = null, .points = &.{} }});
+}
+
+test "a line samples each diameter once and ages without another collision pass" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var target = layer;
+    target.radius = 5;
+    var w = try setup(arena.allocator(), &.{target}, &.{});
+    var a = attack;
+    a.line = .{ .to_target = true, .from_target = 0, .speed = 0, .through = true, .shared = false, .first = model.none, .end = model.none };
+    w.data.attacks = &.{a};
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{ .x = 1 },
+        .ttl = 3,
+        .pierce = 8,
+        .height = 0,
+        .step = 0,
+        .radius = 5,
+        .origin = .{},
+    };
+    var beam = @import("../combat/line.zig").State{};
+    // The center is nine units off the ray but more than ten from
+    // either sample at x = 5 and x = 15.
+    w.bloons.items[0].pos = .{ .x = 10, .y = 9 };
+    try w.collisions.beginFill(w.alloc, 1);
+    w.collisions.add(0, w.bloons.items[0].pos, target.radius);
+    try beam.emit(&w, a.line.?, &shot, .{}, .{ .x = 20 });
+    try equal(0, w.contacts.items.len);
+    w.bloons.items[0].pos.x = 5;
+    for (0..3) |_| try shot.checkCollisions(&w);
+    try equal(0, shot.ttl);
+    try equal(8, shot.pierce);
+    try equal(1, w.bloons.items[0].hp);
+    var next = shot;
+    next.ttl = 3;
+    next.elapsed = 0;
+    try beam.emit(&w, a.line.?, &next, .{}, .{ .x = 20 });
+    try equal(1, w.contacts.items.len);
+    try equal(0, w.bloons.items[0].hp);
+}
+
+test "removing fortification credits effective health including descendants" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers: [2]model.Layer = @splat(layer);
+    layers[0].fortified = true;
+    layers[0].hp = 10;
+    layers[0].below = 100;
+    layers[1].hp = 5;
+    layers[1].below = 60;
+    var w = try setup(arena.allocator(), &layers, &.{});
+    const b = &w.bloons.items[0];
+    b.hp = 6;
+    const clean = @import("../combat/impact.zig").Cleanse{ .layers = &.{ 1, 1 }, .damage = false, .exclude = 0, .require = 0, .lead = 0 };
+    try expect(!try clean.apply(&w, b, 0, false));
+    try equal(3, b.hp);
+    try equal(43, w.cycles[0].damage);
+    try expect(!try clean.apply(&w, b, 0, false));
+    try equal(43, w.cycles[0].damage);
+}
+
+test "an attack after movement selects the old segment and aims at the live actor" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var points: [400]@import("../core/track.zig").Vec = @splat(.{ .x = 20 });
+    points[350].x = 3.5;
+    w.caches = &.{.{ .count = points.len, .points = &points, .heights = null, .height_count = 0 }};
+    w.cached = true;
+    w.bloons.items[0].pos.x = 20;
+    const select = @import("../bloons/bloon.zig").select;
+    const weapon = w.data.weapons[0];
+    try expect(select(&w, weapon, &attack, null, null) == null);
+    w.targets.segments = &.{.{ .path = 0, .distance = 6.9 }};
+    const aim = select(&w, weapon, &attack, null, null) orelse return error.MissingTarget;
+    try equal(host.id, aim.id);
+    try equal(0, aim.offset.x);
+    try equal(20, w.bloons.items[0].pos.x);
+}
+
+test "fractional pierce carries across pellets independently of life bonuses" {
+    var state = @import("../towers/timing.zig").State{};
+    const pierce: f32 = 2.1599998;
+    for (0..6) |_| try equal(pierce, state.emittedPierce(pierce));
+    try equal(0, state.extra(.{ 0.5, 1 }, 1, 1));
+    try equal(pierce + 1, state.emittedPierce(pierce));
+    try equal(1, state.extra(.{ 0.5, 1 }, 1, 1));
+    try equal(pierce, state.emittedPierce(pierce));
+}
+
+test "the extra shot shares the alternate projectile and leaves the next trigger on the primary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var primary = attack;
+    primary.alternate = 1;
+    primary.swap_every = 2;
+    w.data.attacks = &.{ primary, attack };
+    const cycle = &w.cycles[0];
+    cycle.volley = 1;
+    cycle.fraction = 1.25;
+    try cycle.advance(&w, 0, .{ .id = host.id });
+    try equal(2, w.shots.items.len);
+    try equal(1, w.shots.items[0].attack);
+    try equal(1, w.shots.items[1].attack);
+    try equal(2, cycle.volley);
+    w.tick += attack.period;
+    w.clock += attack.period;
+    try cycle.advance(&w, 0, .{ .id = host.id });
+    try equal(3, w.shots.items.len);
+    try equal(0, w.shots.items[2].attack);
+}
+
+test "falling projectiles expire before writing the contact height" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.fall = .{ .duration = 2, .offset = 2, .expire = true };
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .ttl = 200,
+        .pierce = 1,
+        .height = 250,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+    };
+    for (0..120) |_| shot.motion.advance(&shot, &w, &a);
+    const airborne = shot.height;
+    try expect(airborne > 2);
+    shot.motion.advance(&shot, &w, &a);
+    try equal(1, shot.ttl);
+    try equal(airborne, shot.height);
+    a.fall.?.expire = false;
+    shot.motion.advance(&shot, &w, &a);
+    try equal(2, shot.height);
+}
+
+test "time scaled damage counts the emission frame and caps the multiplier" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.damage_growth = .{ 1, 3, 0.75 };
+    try equal(21, a.damageAt(&host, &w, 16, 26, null, false));
+    try equal(22, a.damageAt(&host, &w, 16, 27, null, false));
+    try equal(48, a.damageAt(&host, &w, 16, 200, null, false));
+}
+
+test "border rebound retains the crossing position until the next step" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.border = false;
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{ .x = 149 },
+        .dir = .{ .x = 1 },
+        .ttl = 30,
+        .pierce = 1,
+        .height = 0,
+        .step = 3,
+        .radius = 1,
+        .origin = .{},
+    };
+    shot.motion.advance(&shot, &w, &a);
+    try equal(152, shot.pos.x);
+    try equal(-1, shot.dir.x);
+    shot.motion.advance(&shot, &w, &a);
+    try equal(149, shot.pos.x);
+    a.screen_edge = true;
+    shot.dir.x = 1;
+    shot.motion.advance(&shot, &w, &a);
+    try equal(1, shot.ttl);
+    try equal(1, shot.dir.x);
+    shot.pos.x = 42;
+    shot.motion.advance(&shot, &w, &a);
+    try equal(42, shot.pos.x);
+}
+
+test "frozen remains require a layer transition and exclude the emitting victim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.sky = &.{.{ .remains = .{ .tags = 0, .states = &.{}, .popped = false, .patch = 1 } }};
+    w.data.attacks = &.{ a, attack };
+    w.bloons.items[0].hp = 2;
+    w.bloons.items[0].pos = .{ .x = 9 };
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 7,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .ttl = 2,
+        .pierce = 2,
+        .height = 0,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+    };
+    try damage.strike(&w, &shot, 0);
+    try equal(0, w.created.items.len);
+    try damage.strike(&w, &shot, 0);
+    try equal(1, w.created.items.len);
+    try equal(9, w.created.items[0].pos.x);
+    try expect(w.created.items[0].hasHit(host.id));
+}
+
+test "overlapping lightning rods share a cooldown and exclude their own tower" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    const sky = @import("../towers/sky.zig");
+    const original = w.data.weapons[0];
+    var other = original;
+    other.owner = 2;
+    w.data.weapons = &.{ original, other };
+    for (0..2) |_| try w.rods.append(w.alloc, .{
+        .slot = 0,
+        .pos = .{},
+        .bolt = 0,
+        .radius = 5,
+        .interval = 30,
+        .expiry = 200,
+    });
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 7,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .ttl = 2,
+        .pierce = 1,
+        .height = 0,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+    };
+    const victim = &w.bloons.items[0];
+    try sky.discharge(&w, &shot, victim, 72);
+    try equal(0, w.created.items.len);
+    shot.weapon = 1;
+    try sky.discharge(&w, &shot, victim, 72);
+    try equal(1, w.created.items.len);
+    w.clock = 129;
+    try sky.discharge(&w, &shot, victim, 72);
+    try equal(1, w.created.items.len);
+    w.clock = 130;
+    try sky.discharge(&w, &shot, victim, 72);
+    try equal(2, w.created.items.len);
+}
+
+test "a newly inserted weapon runs after previously registered siblings" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Weapon = @import("../catalog/catalog.zig").Weapon;
+    var attacks = [_]model.Attack{ attack, attack };
+    attacks[0].weapon_name = "A";
+    attacks[1].weapon_name = "B";
+    const old: []const Weapon = &.{ .{ .attack = 0 }, .{ .attack = 0 } };
+    const next: []const Weapon = &.{ .{ .attack = 0 }, .{ .attack = 1 }, .{ .attack = 0 } };
+    const upgraded = @import("process.zig").upgraded;
+    const order = try upgraded(arena.allocator(), old, next, &attacks, &.{});
+    try std.testing.expectEqualSlices(u32, &.{ 0, 2, 1 }, order);
+    try std.testing.expectEqualSlices(u32, order, try upgraded(arena.allocator(), next, next, &attacks, order));
+}
+
+test "attack names disambiguate weapons that share a model name" {
+    const Weapon = @import("../catalog/catalog.zig").Weapon;
+    var attacks = [_]model.Attack{ attack, attack };
+    attacks[0].weapon_name = "Weapon";
+    attacks[1].weapon_name = "Weapon";
+    attacks[0].attack_name = "Original";
+    attacks[1].attack_name = "Inserted";
+    const old: []const Weapon = &.{.{ .attack = 0 }};
+    const next: []const Weapon = &.{ .{ .attack = 1 }, .{ .attack = 0 } };
+    const upgraded = @import("process.zig").upgraded;
+    const order = try upgraded(std.testing.allocator, old, next, &attacks, &.{});
+    defer std.testing.allocator.free(order);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 0 }, order);
+    try equal(0, (try upgraded(std.testing.allocator, next, next, &attacks, &.{})).len);
+}
+
+test "a point supplier respects explicit track priorities" {
+    const rule = @import("../towers/supply.zig").Rules{
+        .select = true,
+        .point_only = true,
+        .closest = true,
+        .active = false,
+        .fallback = false,
+        .offset = 3,
+    };
+    try equal(model.Target.Track, rule.targeting(.Track));
+    try equal(model.Target.SmartTrack, rule.targeting(.SmartTrack));
+    try equal(model.Target.TargetSelectedPoint, rule.targeting(.First));
+}
+
+test "acid pool targeting fixes the ground point at the start of the windup" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var acid = attack;
+    acid.reach = 50;
+    acid.animation = 5;
+    acid.supply = .{ .select = false, .point_only = false, .closest = false, .active = false, .fallback = true, .offset = 0 };
+    w.data.attacks = &.{acid};
+    w.bloons.items[0].pos = .{ .x = 20 };
+    w.bloons.items[0].altitude = 27;
+    const cycle = &w.cycles[0];
+    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try expect(cycle.pending != null and cycle.pending.?.point != null);
+    w.bloons.items[0].pos.x = 25;
+    try equal(20, cycle.pending.?.point.?.pos.x);
+    try equal(7, cycle.pending.?.point.?.height);
+}
+
+test "burst clocks can go negative and the final shot resets the normal reload" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var burst = attack;
+    burst.burst = 2;
+    burst.interval = 9;
+    burst.period = 93;
+    burst.animation = 6;
+    w.data.attacks = &.{burst};
+    const cycle = &w.cycles[0];
+    w.clock = 39;
+    try cycle.fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    w.tick += 6;
+    w.clock += 6;
+    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try equal(-39, w.fires.items[0].last);
+    try equal(115, cycle.ready);
+    w.tick += 9;
+    w.clock += 9;
+    try cycle.fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    w.tick += 6;
+    w.clock += 6;
+    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try equal(54, w.fires.items[1].last);
+    try equal(208, cycle.ready);
+}
+
+test "ring damage uses height and still spends pierce on an excluded contact" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var ring = attack;
+    ring.inner_ring = 0.5;
+    w.data.attacks = &.{ring};
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 1,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .ttl = 30,
+        .pierce = 2,
+        .height = 0,
+        .step = 0,
+        .radius = 10,
+        .origin = .{},
+    };
+    try damage.strike(&w, &shot, 0);
+    try equal(1, shot.pierce);
+    try equal(1, w.bloons.items[0].hp);
+    shot.height = 6;
+    shot.id = 2;
+    shot.hits.clearRetainingCapacity();
+    try damage.strike(&w, &shot, 0);
+    try equal(0, w.bloons.items[0].hp);
+}
+
+test "freeplay changes recursive leak independently of scaled health" {
+    const schedule = @import("schedule.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers: [5]model.Layer = @splat(layer);
+    var info: [5]schedule.LayerInfo = @splat(.{ .name = "", .base = "", .fixed = false, .ceramic = false, .fixed_leak = false, .leak_part = 1, .bonus = 0, .test_bloon = false });
+    const order = [_]u32{ 0, 1, 2, 3, 4 };
+    layers[0].leak = 7;
+    layers[1].leak = 39;
+    layers[2].leak = 47;
+    layers[2].children = &.{ 0, 1 };
+    layers[3].hp = 10;
+    layers[3].leak = 104;
+    layers[3].children = &.{ 2, 2 };
+    info[3].ceramic = true;
+    layers[4].moab = true;
+    layers[4].hp = 200;
+    layers[4].leak = 616;
+    layers[4].children = &.{ 3, 3, 3, 3 };
+    info[4].leak_part = 200;
+    const original = try schedule.scale(arena.allocator(), &layers, &info, &order, 0, 80);
+    for ([_]u32{ 81, 141, 500 }) |round| {
+        const scaled = try schedule.scale(arena.allocator(), &layers, &info, &order, 0, round);
+        try equal(8, scaled[2].leak);
+        try equal(65, scaled[3].leak);
+        try equal(60, scaled[3].hp);
+        try equal(460, scaled[4].leak);
+        try expect(scaled[4].hp > 200);
+    }
+    try equal(616, original[4].leak);
+    try equal(2, original[3].children.len);
+}
+
+test "shockwave consumes the application tick before the first movement" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var shockwave = status.grow_block;
+    shockwave.kind = .SlowModel;
+    shockwave.name = "Stun:Shockwave";
+    shockwave.speed = 0;
+    shockwave.frames = 45;
+    shockwave.block_growth = false;
+    shockwave.adjustments = &.{.{ .tags = 1, .speed = 1, .duration = 1, .override = 12, .invert = false, .reset = false, .prevent = false }};
+    var ddt = layer;
+    ddt.tags = 1;
+    ddt.moab = true;
+    ddt.kind = .Ddt;
+    var w = try setup(arena.allocator(), &.{ddt}, &.{shockwave});
+    w.cycles[0].ready = 1000;
+    try status.attach(&w, &w.bloons.items[0], 0, 0, 0);
+    for (0..11) |_| {
+        try w.advance();
+        try equal(20, w.bloons.items[0].distance);
+    }
+    try w.advance();
+    try equal(21, w.bloons.items[0].distance);
+    try equal(0, w.bloons.items[0].effects.len);
+}
+
+test "CryoIce uses absolute blimp speed and distinct mutation IDs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var freeze = status.grow_block;
+    freeze.kind = .FreezeModel;
+    freeze.name = "CryoIce:Regular:Freeze";
+    freeze.speed = 0;
+    freeze.moabs = true;
+    freeze.frames = 90;
+    var blimp = layer;
+    blimp.moab = true;
+    blimp.speed = 48;
+    blimp.kind = .Moab;
+    var w = try setup(arena.allocator(), &.{blimp}, &.{freeze});
+    const b = &w.bloons.items[0];
+    try status.attach(&w, b, 0, 0, 0);
+    try equal(5, b.speed.?);
+    try expect(b.frozen and status.has(b, &w, "CryoIce"));
+    try expect(!status.has(b, &w, "Ice"));
+    try expect(status.hasKey(b, &w, "Ice"));
+    try expect(!status.hasKey(b, &w, "ice"));
+    try expect(!status.hasKey(b, &w, ""));
+    try status.update(&w, 0, 89, .before_move);
+    try expect(b.frozen);
+    try status.update(&w, 0, 90, .before_move);
+    try expect(!b.frozen and b.speed == null);
+    blimp.kind = .Bad;
+    blimp.bad = true;
+    var bad = try setup(arena.allocator(), &.{blimp}, &.{freeze});
+    try status.attach(&bad, &bad.bloons.items[0], 0, 0, 0);
+    try equal(0, bad.bloons.items[0].effects.len);
+}
+
+test "non-cascading shard freezes keep independent timers across a chill" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var freeze = status.grow_block;
+    freeze.kind = .FreezeModel;
+    freeze.name = "IceShardFreeze";
+    freeze.speed = 0;
+    freeze.moabs = true;
+    freeze.frames = 180;
+    var chilled = freeze;
+    chilled.kind = .ChilledModel;
+    chilled.name = "ChilledSlow";
+    chilled.speed = 0.9;
+    var blimp = layer;
+    blimp.moab = true;
+    blimp.speed = 48;
+    blimp.kind = .Bfb;
+    var w = try setup(arena.allocator(), &.{blimp}, &.{ freeze, chilled });
+    const victim = &w.bloons.items[0];
+    try status.attach(&w, victim, 0, 0, 0);
+    victim.elapsed = 10;
+    try status.attach(&w, victim, 1, 0, 0);
+    try status.attach(&w, victim, 0, 0, 0);
+    try equal(3, victim.effects.len);
+    try equal(5, victim.speed.?);
+    try status.update(&w, 0, 180, .before_move);
+    try equal(2, victim.effects.len);
+    try expect(victim.frozen);
+    try status.update(&w, 0, 190, .before_move);
+    try expect(!victim.frozen);
+}
+
+test "a split places siblings on their own bend and writes the shared collision group" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers = [_]model.Layer{ layer, layer, layer };
+    layers[0].children = &.{ 1, 2 };
+    for (layers[1..]) |*child| {
+        child.moab = true;
+        child.circles = &.{.{ 0, 6, 14 }};
+        child.collision_axis = 1;
+    }
+    var w = try setup(arena.allocator(), &layers, &.{});
+    var path = w.data.paths[0];
+    path.bends = &.{ 0, 15 };
+    path.angles = &.{ 90, 0 };
+    w.data.paths = &.{path};
+    w.bloons.items[0].orient(30);
+    try w.cycles[0].fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    try damage.degrade(&w, null, 0, 0, 0, 1, &.{});
+    try equal(30, w.bloons.items[0].rotation);
+    try equal(90, w.bloons.items[1].rotation);
+    try equal(w.bloons.items[1].axis, w.collisionAxis(1).*);
+    try equal(w.bloons.items[1].id, w.shots.items[0].next_bloon_at_emit);
+}
+
+test "the last brew charge buffs the projectile and expires before fire observation" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var boosted = attack;
+    boosted.period = 24;
+    boosted.missed_rate = 0.5;
+    w.cycles[0].fraction = 0.75;
+    boosted.pierce = 3;
+    w.data.attacks = &.{ attack, boosted };
+    var allies = [_]@import("../towers/mixture.zig").Ally{.{
+        .owner = 1,
+        .pos = .{},
+        .height = 0,
+        .shop = 0,
+        .armed = true,
+        .accepts_acid = true,
+        .state = .{ .brew = 1, .level = 1, .duration = 20, .acid = 3 },
+    }};
+    w.data.allies = &allies;
+    var weapon = w.data.weapons[0];
+    weapon.recipient = 0;
+    weapon.variants = .{ 0, 0, 1, 1, 1, 1, 0, 1, 1 };
+    try w.cycles[0].fireAs(&w, 0, .{ .id = 1 }, weapon);
+    try equal(2, w.shots.items.len);
+    try equal(2, allies[0].state.acid);
+    try equal(3, w.shots.items[0].pierce);
+    try equal(30, w.fires.items[0].rate);
+    try equal(w.clock, w.fires.items[0].last);
+    try equal(0, allies[0].state.level);
+}
+
+test "a damage stack changes an active reload after this tick's weapon decision" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.reach = 80;
+    a.rate = 0.5;
+    a.rules = .{ .life_rate = .{ 1, 1, 0 } };
+    w.data.attacks = &.{a};
+    var weapon = w.data.weapons[0];
+    weapon.controller = true;
+    weapon.momentum = 0;
+    w.data.weapons = &.{weapon};
+    var shared = [_]@import("../towers/timing.zig").Momentum{.{
+        .threshold = 10,
+        .increase = 1,
+        .limit = 1,
+        .timeout = 3,
+        .cap = 0,
+        .amount = 0,
+        .pending = 0,
+        .quiet = 0,
+        .stacks = 0,
+    }};
+    w.momentum = &shared;
+    const c = &w.cycles[0];
+    c.timing.loss_origin = 2;
+    w.lives = 2;
+    c.ready = 116;
+    c.last_period = 30;
+    shared[0].hit(10);
+    try w.advance();
+    try equal(0, w.fires.items.len);
+    try equal(101, c.ready);
+    try w.advance();
+    try equal(1, w.fires.items.len);
+    try equal(117, c.ready);
+    w.lives = 1;
+    try w.advance();
+    try equal(117, c.ready);
+    try w.advance();
+    try equal(0, shared[0].amount);
+    try equal(1, shared[0].stacks);
+    try w.advance();
+    try equal(0, shared[0].stacks);
+    try equal(117, c.ready);
+}
+
+test "weapon windup remembers active time and random rate shifts one reload with one draw" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var delayed = attack;
+    delayed.animation = 6;
+    delayed.random_rate = 19;
+    w.data.attacks = &.{delayed};
+    w.tick = 11516;
+    w.clock = 8722;
+    w.rng = .init(42);
+    var expected = w.rng;
+    const extra: u32 = @intFromFloat(expected.double() * 19);
+    const cycle = &w.cycles[0];
+    try cycle.fireAs(&w, 0, .{ .id = 1 }, w.data.weapons[0]);
+    try equal(0, w.fires.items.len);
+    try equal(8722, cycle.last_emission);
+    w.tick += 6;
+    w.clock += 6;
+    try cycle.fireAs(&w, 0, null, w.data.weapons[0]);
+    try equal(1, w.fires.items.len);
+    try equal(8722 + extra, w.fires.items[0].last);
+    try equal(-1, w.fires.items[0].started);
+    try equal(11516 + delayed.period + extra, cycle.ready);
+    try equal(expected.next(), w.rng.next());
+}
+
+test "emission uses the new model offset before a split target has moved" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    w.bloons.items[0].altitude = 120;
+    var weapon = w.data.weapons[0];
+    weapon.height = 7;
+    try w.cycles[0].fireAs(&w, 0, .{ .id = 1 }, weapon);
+    try w.flush();
+    try equal(1, w.shots.items.len);
+    try equal(100, w.shots.items[0].height);
+}
+
+test "track targets use the segment height above an elevated path" {
+    var list = @import("../towers/supply.zig").Segments{
+        .paths = &.{.{ .length = 7, .spawn = 0, .leak = 7, .segments = &.{.{ 0, 0, 1, 0, 7 }} }},
+        .caches = &.{.{ .count = 1, .height_count = 1, .heights = &.{6}, .points = &.{.{ .x = 3.5 }} }},
+        .origin = .{},
+        .reach = 10,
+    };
+    const target = list.next().?;
+    try equal(3.5, target.pos.x);
+    try equal(8, target.height);
+}
+
+test "angle filter lifetime does not refresh a secondary dart's pierce" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Node = @import("../ingest/json.zig").Node;
+    const travel = @import("../ingest/travel.zig");
+    const cases = [_]struct { json: []const u8, view: u32, pierce: u32 }{
+        .{ .json = "{\"view\":90,\"refresh\":6,\"behaviors\":[\"DamageModel\"]}", .view = 6, .pierce = 0 },
+        .{ .json = "{\"view\":90,\"viewRefresh\":6}", .view = 6, .pierce = 0 },
+        .{ .json = "{\"view\":90,\"viewRefresh\":6,\"refresh\":12,\"behaviors\":[\"RefreshPierceModel\"]}", .view = 6, .pierce = 12 },
+        .{ .json = "{\"refresh\":12}", .view = 0, .pierce = 12 },
+    };
+    for (cases) |case| {
+        var dart = attack;
+        try travel.apply(a, try Node.parse(a, case.json), &dart);
+        try equal(case.view, dart.view_refresh);
+        try equal(case.pierce, dart.refresh);
+    }
+}
+
+test "parallel volleys start on the right and apply both longitudinal offsets" {
+    const offset = @import("../combat/emission.zig").parallelOffset;
+    const spread = [3]f32{ -1.5, 3, 1 };
+    const first = offset(.{ .y = 1 }, spread, 2, 0);
+    const last = offset(.{ .y = 1 }, spread, 2, 1);
+    try equal(@as(f32, 1.5), first.x);
+    try equal(@as(f32, -1.5), last.x);
+    try equal(@as(f32, -2), first.y);
+    try equal(@as(f32, 0), offset(.{ .y = 1 }, .{ 0, 0, 0 }, 1, 0).x);
+}
+
+test "refresh and collision history reset on the projectile turn at the interval" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.pierce = 25;
+    a.refresh = 6;
+    a.clear = 6;
+    w.data.attacks = &.{a};
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .elapsed = 4,
+        .ttl = 10,
+        .pierce = 24,
+        .height = 0,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+    };
+    try shot.remember(w.alloc, host.id);
+    try shot.travel(&w);
+    try equal(24, shot.pierce);
+    try expect(shot.hasHit(host.id));
+    try shot.travel(&w);
+    try equal(25, shot.pierce);
+    try expect(!shot.hasHit(host.id));
+}
+
+test "Instant wrappers preserve circle offsets and sample fixed targets once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var attacks = [_]model.Attack{attack};
+    w.data.attacks = &attacks;
+    const a = &attacks[0];
+    a.at_target = true;
+    a.collidable = false;
+    a.instant_position = .{ .fixed = false, .expire = false, .ignore_z = false };
+    var missile = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .target = host.id,
+        .pos = .{},
+        .dir = .{},
+        .ttl = 30,
+        .pierce = 1,
+        .height = 7,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+        .motion = .{ .offset = .{ .x = 3 } },
+    };
+    var fixed = missile;
+    w.bloons.items[0].pos.x = 10;
+    try missile.travel(&w);
+    try equal(13, missile.pos.x);
+    w.bloons.items[0].pos.x = 11;
+    try missile.travel(&w);
+    try equal(14, missile.pos.x);
+    a.instant_position = .{ .fixed = true, .expire = true, .ignore_z = true };
+    try fixed.travel(&w);
+    try equal(14, fixed.pos.x);
+    try equal(7, fixed.height);
+    w.bloons.items[0].pos.x = 15;
+    try fixed.travel(&w);
+    try equal(14, fixed.pos.x);
+    w.bloons.items[0].hp = 0;
+    a.instant_position = .{ .fixed = false, .expire = false, .ignore_z = false };
+    try missile.travel(&w);
+    try equal(14, missile.pos.x);
+    a.instant_position.?.expire = true;
+    try missile.travel(&w);
+    try equal(0, missile.ttl);
+}
+
+test "delayed Instant retargets after movement and keeps a vanished endpoint" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.instant = true;
+    a.at_target = true;
+    a.only_target = true;
+    a.bounce = .{ .distance = 40, .minimum = 0, .limit = 4, .delay = 6, .expire = true };
+    w.data.attacks = &.{a};
+    w.bloons.items[0].pos = .{ .x = 20 };
+    try w.brackets.append(w.alloc, .{ .path = 0, .distance = 20 });
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .ttl = 30,
+        .pierce = 4,
+        .height = 0,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+        .motion = .{ .bounce_due = w.tick + 1 },
+    };
+    try shot.travel(&w);
+    try equal(0, shot.target);
+    w.tick += 1;
+    try shot.travel(&w);
+    try equal(host.id, shot.target);
+    try equal(0, shot.pos.x);
+    try equal(1, w.bloons.items[0].hp);
+    w.bloons.items[0].hp = 0;
+    w.bloons.items[0].pos.x = 30;
+    try shot.travel(&w);
+    try equal(20, shot.pos.x);
+}
+
+test "an icicle stripped before its first travel turn is absent at frame end" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{status.grow_block});
+    w.cycles[0].ready = 150;
+    // The host survives on a new layer without the original effect.
+    try w.queueShot(.{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .ttl = 90,
+        .pierce = 6,
+        .height = 0,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+        .carrier = .{ .host = host.id, .spec = 0, .start = 0 },
+    });
+    try w.advance();
+    try equal(1, w.bloons.items.len);
+    try equal(0, w.shots.items.len);
+}
+
+test "surplus instant projectiles keep their age and never acquire an unrelated target" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var a = attack;
+    a.instant = true;
+    a.only_target = true;
+    a.lifetime = 6;
+    w.data.attacks = &.{a};
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .dir = .{},
+        .ttl = a.lifetime,
+        .pierce = 1,
+        .height = 0,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+    };
+    try expect(!shot.allows(&w, &host, &a));
+    shot.target = host.id;
+    try expect(shot.allows(&w, &host, &a));
+    shot.target = 99;
+    try expect(!shot.allows(&w, &host, &a));
+    try w.addShot(shot);
+    try w.flush();
+    w.cycles[0].ready = 150;
+    for (1..6) |elapsed| {
+        try w.advance();
+        try equal(1, w.shots.items.len);
+        try equal(6 - elapsed, w.shots.items[0].ttl);
+    }
+    try w.advance();
+    try equal(0, w.shots.items.len);
+    try equal(1, w.bloons.items[0].hp);
+}
+
+test "contact emission uses the victim transform and falls back to the parent without a victim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var parent = attack;
+    parent.triggers = &.{.{
+        .kind = .contact,
+        .child = 1,
+        .at_bloon = true,
+        .pass_hits = false,
+        .every = 1,
+        .count = 2,
+        .cooldown = 0,
+        .rotation = false,
+        .pierce_fraction = 0,
+        .duration_fraction = 0,
+        .target_position = false,
+    }};
+    w.data.attacks = &.{ parent, attack };
+    var shot = @import("../combat/projectile.zig").Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{ .x = 5 },
+        .dir = .{},
+        .ttl = 1,
+        .pierce = 1,
+        .height = 8,
+        .step = 0,
+        .radius = 1,
+        .origin = .{},
+    };
+    var victim = host;
+    victim.altitude = 120;
+    try shot.trigger(&w, .contact, victim, true);
+    try shot.trigger(&w, .contact, null, false);
+    try w.flush();
+    try equal(2, w.shots.items.len);
+    try equal(victim.pos, w.shots.items[0].pos);
+    try equal(120, w.shots.items[0].height);
+    try equal(shot.pos, w.shots.items[1].pos);
+    try equal(8, w.shots.items[1].height);
+}
+
+test "a hit consuming every child leaves the destroyed target on its original model" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.moab = true;
+    blimp.children = &.{ 1, 1 };
+    var w = try setup(arena.allocator(), &.{ blimp, layer }, &.{});
+    w.bloons.items[0].altitude = 120;
+    const ref = @import("../combat/flight.zig").EmissionTarget.capture(&w.bloons.items[0], &w);
+    try damage.degrade(&w, null, 0, 0, 0, 10, &.{});
+    try equal(1, w.bloons.items.len);
+    try equal(0, w.bloons.items[0].hp);
+    try equal(0, ref.surface(&w));
+}
+
+test "a copied target keeps its initial height but reads the current model through recycling" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.moab = true;
+    var w = try setup(arena.allocator(), &.{ blimp, layer }, &.{});
+    const b = &w.bloons.items[0];
+    b.altitude = 124;
+    var ref = @import("../combat/flight.zig").EmissionTarget.capture(b, &w);
+    try equal(4, ref.surface(&w));
+    b.layer = 1;
+    b.altitude = 23;
+    try equal(3, ref.surface(&w));
+    b.hp = 0;
+    try equal(104, ref.surface(&w));
+    ref.beforeCompact(&w);
+    try equal(@as(?u32, 0), ref.slot);
+    ref.recycle(&.{0}, 1);
+    b.* = host;
+    b.id = 2;
+    b.altitude = 128;
+    try equal(8, ref.surface(&w));
+    // Reuse between cleanup passes, with no further deaths.
+    w.cycles[0].pending_target = ref;
+    try w.flushBloons(true);
+    try equal(2, w.cycles[0].pending_target.id);
+    try equal(null, w.cycles[0].pending_target.slot);
+    ref.recycle(&.{}, 0);
+    try equal(null, ref.slot);
+}
+
+test "a lingering effect emits at the outgoing bloon height" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var spec = status.grow_block;
+    spec.event = .EmitOnDestroyModel;
+    spec.payload = 0;
+    var w = try setup(arena.allocator(), &.{layer}, &.{spec});
+    var b = host;
+    b.altitude = 27;
+    try status.attachFor(&w, &b, 0, 0, 60);
+    b.elapsed += 1;
+    try status.popped(&w, &b);
+    try w.flush();
+    try equal(1, w.shots.items.len);
+    try equal(27, w.shots.items[0].height);
+}
+
+test "a recycled bloon is visible in the previous grid at its original pool slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try setup(a, &.{layer}, &.{});
+    const dead = model.none;
+    try w.factory.slots.appendSlice(a, &.{ dead, dead, 0, dead, 1, 2 });
+    w.factory.live = 3;
+    try w.collisions.beginFill(a, 1);
+    w.collisions.addSlot(dead, 1, .{}, 5);
+    var copy = try w.collisions.clone(a);
+    var factory = try w.factory.clone(a);
+    copy.recycle(try factory.begin(a, 59, 3));
+    var before = copy.query(.{}, 1, false, false);
+    try expect(before.candidate() == null);
+    copy.recycle(try factory.begin(a, 60, 3));
+    var after = copy.query(.{}, 1, false, false);
+    try equal(@as(?usize, 4), after.candidate());
+    try expect(after.candidate() == null);
+}
+
+test "brew takes the last eligible ally tied at the range boundary" {
+    const mixture = @import("../towers/mixture.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    const first = mixture.Ally{ .owner = 2, .pos = .{ .x = 10, .y = 0 }, .height = 0, .shop = 0, .armed = true, .accepts_acid = true };
+    var allies = [_]mixture.Ally{ first, first };
+    allies[1].pos.x = -10;
+    allies[1].owner = 3;
+    w.data.allies = &allies;
+    const brew = mixture.Recipe{ .acid = false, .permanent = false, .charges = 1, .cap = 1, .exclude = 0 };
+    try equal(3, brew.select(&w, w.data.weapons[0], 10).?.point.?.ally);
+    allies[1].state.block = 1;
+    try equal(2, brew.select(&w, w.data.weapons[0], 10).?.point.?.ally);
+    try expect(brew.select(&w, w.data.weapons[0], 9) == null);
+}
+
+test "one accepted hit distributes through a child immune to a new hit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers = [_]model.Layer{ layer, layer, layer };
+    layers[0].children = &.{ 1, 1 };
+    layers[1].children = &.{2};
+    layers[1].properties = 2;
+    layers[1].distribute = false;
+    var w = try setup(arena.allocator(), &layers, &.{});
+    var payload = attack;
+    payload.immune = 2;
+    w.data.attacks = &.{payload};
+    try damage.degrade(&w, null, 0, 0, 0, 2, &.{});
+    try equal(3, w.cycles[0].damage);
+    try equal(2, w.bloons.items.len);
+    for (w.bloons.items) |b| try equal(2, b.layer);
+    w.bloons.items[0].layer = 1;
+    try damage.degrade(&w, null, 0, 0, 0, 2, &.{});
+    try equal(3, w.cycles[0].damage);
+}
+
+test "a regrown split pays for both deeper branches before publishing unpaid siblings" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers = [_]model.Layer{ layer, layer, layer };
+    layers[0].children = &.{ 1, 1 };
+    layers[1].children = &.{2};
+    var w = try setup(arena.allocator(), &layers, &.{});
+    w.bloons.items[0].restored = 1;
+    try damage.degrade(&w, null, 0, 0, 0, 2, &.{});
+    try equal(2, w.bloons.items.len);
+    try equal(2, w.cash);
+    try equal(2, w.cycles[0].damage);
+    try expect(!w.bloons.items[0].unpaid and w.bloons.items[1].unpaid);
+    try damage.degrade(&w, null, 1, 0, 0, 1, &.{});
+    try equal(2, w.cash);
+    try damage.degrade(&w, null, 0, 0, 0, 1, &.{});
+    try equal(3, w.cash);
+}
+
+test "a fortified override restores the unfortified camo parent and keeps the remaining clock" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers: [5]model.Layer = @splat(layer);
+    layers[0].kind = .Lead;
+    layers[0].camo = true;
+    layers[0].override_child = .Black;
+    layers[1] = layers[0];
+    layers[0].fortified = true;
+    layers[2].kind = .Black;
+    layers[2].camo = true;
+    layers[2].grow_to = 3;
+    var w = try setup(arena.allocator(), &layers, &.{});
+    var b = host;
+    var skipped = host;
+    try skipped.degrade(&w, 2, true);
+    try equal(3, skipped.lost[0]);
+    try expect(try b.move(&w));
+    try b.degrade(&w, 2, true);
+    try equal(1, b.lost[0]);
+    b.regrow_in = 7;
+    try b.degrade(&w, 4, false);
+    try equal(7, b.regrow_in);
+    try equal(1, b.lost[1]);
+    layers[0].override_child = null;
+    var ordinary = host;
+    try ordinary.degrade(&w, 2, false);
+    try equal(3, ordinary.lost[0]);
+}
+
+test "a processed override survives a later parent without an override" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers: [4]model.Layer = @splat(layer);
+    layers[0].kind = .White;
+    layers[0].override_child = .Pink;
+    layers[1].kind = .Zebra;
+    layers[2].kind = .Black;
+    layers[3].kind = .Pink;
+    layers[3].grow_to = 2;
+    var w = try setup(arena.allocator(), &layers, &.{});
+    var b = host;
+    try expect(try b.move(&w));
+    b.changeLayer(&layers, 1, false);
+    try b.degrade(&w, 2, false);
+    try expect(try b.move(&w));
+    try b.degrade(&w, 3, true);
+    try equal(0, b.lost[0]);
+}
+
+fn dot(name: []const u8, interval: u32) status.Spec {
+    var s = status.grow_block;
+    s.name = name;
+    s.block_growth = false;
+    s.frames = 400;
+    s.dot = 0;
+    s.unique = true;
+    s.interval = interval;
+    return s;
+}
+
+test "cascading applications reset the first duration and keep its damage model and cadence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var effect = dot("burn", 90);
+    effect.cascade = true;
+    var w = try setup(arena.allocator(), &.{layer}, &.{ effect, effect });
+    var b = host;
+    try status.attachFor(&w, &b, 0, 0, 186);
+    b.elapsed = 30;
+    w.clock += 30;
+    try status.attachFor(&w, &b, 1, 0, 240);
+    try equal(1, b.effects.len);
+    try equal(0, b.effects[0].spec);
+    try equal(216, b.effects[0].expires);
+    try equal(190, b.effects[0].due.?);
+    try equal(1, w.effect_order);
+}
+
+test "a later application keeps the original damage callback after the first timer expires" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var effect = dot("acid", 120);
+    effect.frames = 40;
+    var w = try setup(arena.allocator(), &.{layer}, &.{effect});
+    const b = &w.bloons.items[0];
+    try status.growthZone(&w, b, true);
+    try status.attach(&w, b, 0, 0, 0);
+    b.elapsed = 10;
+    w.clock += 10;
+    try status.attach(&w, b, 0, 0, 0);
+    try equal(3, b.effects.len);
+    try equal(40, b.effects[0].expires);
+    try equal(220, b.effects[0].due.?);
+    try expect(b.effects[1].due == null);
+    w.clock += 30;
+    try status.update(&w, 0, 40, .after_move);
+    try equal(2, b.effects.len);
+    try equal(50, b.effects[0].expires);
+    try equal(220, b.effects[0].due.?);
+    try equal(1, b.effects[0].registration.order);
+    try equal(1, w.effect_order);
+}
+
+test "unique damage effects keep both timed slots but install one child callback" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const effects = [_]status.Spec{ dot("fast", 30), dot("slow", 120) };
+    var w = try setup(arena.allocator(), &.{layer}, &effects);
+    var b = host;
+    try status.growthZone(&w, &b, true);
+    try status.attach(&w, &b, 0, 0, 0);
+    try status.attach(&w, &b, 0, 0, 0);
+    try equal(1, w.effect_order);
+    w.clock += 10;
+    try status.attach(&w, &b, 1, 0, 0);
+    try equal(4, b.effects.len);
+    var child = b;
+    w.clock += 3;
+    try status.publish(&w, &child, true);
+    try equal(4, w.effect_order);
+    try equal(1, child.effects[0].spec);
+    try equal(3, child.effects[0].registration.order);
+    try equal(4, child.effects[2].registration.order);
+    try expect(child.effects[3].due == null);
+    for (child.effects) |e| {
+        if (e.registration.order == 3) try equal(110 + effects[e.spec].interval, e.due.?);
+        if (e.registration.order == 4) try equal(113 + effects[e.spec].interval, e.due.?);
+    }
+    try expect(!child.zone_blocks_growth and child.growth_blocked);
+    try child.enterZones(&w);
+    try equal(5, child.effects.len);
+    try expect(child.zone_blocks_growth);
+    try status.growthZone(&w, &child, false);
+    try expect(child.growth_blocked and b.growth_blocked);
+    try equal(4, child.effects.len);
+    try equal(4, b.effects.len);
+}
+
+test "newly generated vine bands activate on the following zone pass" {
+    const forest = @import("../towers/forest.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const config = forest.Setup{
+        .slot = 0,
+        .limit = 24,
+        .growth = 0.05,
+        .step = 6,
+        .rings = &.{&.{}},
+        .areas = &.{.{ .radius = 24, .on_screen = true, .effect = 0 }},
+        .initial = .{ .radius = 12, .generated = 6, .ring = 0 },
+    };
+    var state = config.initial;
+    var w = try setup(arena.allocator(), &.{layer}, &.{dot("forest", 30)});
+    w.bloons.items[0].pos.x = 11;
+    try state.update(&w, &config);
+    try equal(12, state.generated);
+    try equal(0, w.bloons.items[0].effects.len);
+    w.clock += 1;
+    try state.update(&w, &config);
+    try equal(1, w.bloons.items[0].effects.len);
+}
+
+test "orbit updates existing display projectiles independently of damage reload" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    const orbit = @import("../towers/orbit.zig");
+    var state = orbit.State{};
+    const spec = orbit.Config{ .count = 3, .radius = 24, .pierce = 11 };
+    w.bloons.items[0].pos.x = 100;
+    try state.process(&w, 0, spec);
+    try w.flush();
+    try equal(3, w.shots.items.len);
+    try equal(3, state.angle);
+    w.bloons.items[0].pos.x = 10;
+    try state.process(&w, 0, spec);
+    try w.flush();
+    try equal(6.5, state.angle);
+    try equal(3, w.shots.items.len);
+    try equal(4, w.next_shot);
+    for (w.shots.items) |shot| {
+        try equal(11, shot.pierce);
+        try expect(@abs(shot.pos.len2() - 576) < 0.001);
+    }
+}
+
+test "a grown vine covers offscreen track and checks due damage on zone exit" {
+    const forest = @import("../towers/forest.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const config = forest.Setup{
+        .slot = 0,
+        .limit = 180,
+        .growth = 0,
+        .step = 6,
+        .rings = &.{},
+        .areas = &.{.{ .radius = 180, .on_screen = true, .effect = 0 }},
+        .initial = .{ .radius = 180, .generated = 180, .ring = 0 },
+    };
+    for ([_]u32{ 29, 30 }) |elapsed| {
+        var state = config.initial;
+        var w = try setup(arena.allocator(), &.{layer}, &.{dot("forest", 30)});
+        w.bloons.items[0].hp = 5;
+        w.bloons.items[0].pos.x = 180;
+        try state.update(&w, &config);
+        try equal(1, w.bloons.items[0].effects.len);
+        w.clock += elapsed;
+        w.bloons.items[0].pos.x = 181;
+        try state.update(&w, &config);
+        try equal(0, w.bloons.items[0].effects.len);
+        try equal(@as(u32, if (elapsed == 30) 4 else 5), w.bloons.items[0].hp);
+    }
+}
+
+test "a removed tick samples the outgoing tags and damages only the original survivor" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var layers = [_]model.Layer{ layer, layer };
+    layers[0].moab = true;
+    layers[0].children = &.{ 1, 1 };
+    layers[1].hp = 10;
+    layers[1].tags = 1;
+    var payload = attack;
+    payload.modifiers = &.{.{ .tags = 1, .every = false, .invert = false, .multiplier = 1, .add = 2, .uncapped = false }};
+    const effects = [_]status.Spec{dot("periodic", 30)};
+    for ([_]u32{ 29, 30 }) |elapsed| {
+        var w = try setup(arena.allocator(), &layers, &effects);
+        w.data.attacks = &.{payload};
+        try status.attach(&w, &w.bloons.items[0], 0, 0, 0);
+        w.clock += elapsed;
+        try damage.degrade(&w, null, 0, 0, 0, 1, &.{});
+        try equal(2, w.bloons.items.len);
+        try equal(@as(u32, if (elapsed == 30) 9 else 10), w.bloons.items[0].hp);
+        try equal(10, w.bloons.items[1].hp);
+        for (w.bloons.items) |b| try equal(0, b.effects.len);
+    }
+}
+
+test "acidic mixture reaches nested periodic damage and survives a bank clone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var base = [_]model.Attack{ attack, attack };
+    base[0].damage = 0;
+    base[0].effects = &.{ 0, 1 };
+    base[1].immune = 9;
+    var periodic = dot("damage", 30);
+    periodic.dot = 1;
+    const modifier = model.Modifier{ .tags = 1, .every = false, .invert = false, .multiplier = 1, .add = 1, .uncapped = false };
+    var lingering = status.grow_block;
+    lingering.event = .EmitOnDestroyModel;
+    lingering.payload = 1;
+    var bank = variants.Bank{ .base_specs = &.{ periodic, lingering } };
+    const id = try bank.derive(arena.allocator(), &base, 0, .{}, &.{
+        .{ .kind = .acidicMixture, .value = 0, .modifier = &modifier },
+        .{ .kind = .damage, .value = 4 },
+    });
+    const copy = try bank.clone(arena.allocator());
+    const status_id = copy.get(&base, id).effects[0];
+    const amended = copy.get(&base, copy.statuses()[status_id].dot);
+    try equal(8, amended.immune);
+    var tagged = layer;
+    tagged.tags = 1;
+    try equal(2, amended.directDamage(&tagged, 0));
+    try equal(1, amended.directDamage(&layer, 0));
+    const emitted = copy.statuses()[copy.get(&base, id).effects[1]];
+    try equal(5, copy.get(&base, emitted.payload).directDamage(&layer, 0));
+    try equal(6, copy.get(&base, emitted.payload).directDamage(&tagged, 0));
+    try equal(9, base[1].immune);
+    try equal(1, copy.statuses()[0].dot);
+}
+
+test "a visible segment can supply sight for an obstructed circle inside the search envelope" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.moab = true;
+    blimp.circles = &.{.{ -5, 0, 5 }};
+    var w = try setup(arena.allocator(), &.{blimp}, &.{});
+    const track = @import("../core/track.zig");
+    var points = [_]track.Vec{.{ .x = 18, .y = 5 }};
+    w.caches = &.{.{ .points = &points, .count = 1, .heights = null, .height_count = 0 }};
+    w.cached = true;
+    w.bloons.items[0].pos = .{ .x = 18 };
+    w.collisionAxis(0).* = .{ .y = 1 };
+    w.data.terrain = .{ .walls = &.{.{ .height = 5, .edges = &.{.{ 5, -1, 5, 1 }} }} };
+    const select = @import("../bloons/bloon.zig").select;
+    const weapon = w.data.weapons[0];
+    const aim = select(&w, weapon, &attack, null, null) orelse return error.MissedCircle;
+    try equal(-5, aim.offset.x);
+    points[0] = .{ .x = 50 };
+    w.data.terrain = .{};
+    try expect(select(&w, weapon, &attack, null, null) == null);
+}
+
+test "a segment visible from the owner can be obstructed from the rotated eject point" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    const track = @import("../core/track.zig");
+    const points = [_]track.Vec{.{ .x = 9 }};
+    w.caches = &.{.{ .points = &points, .count = 1, .heights = null, .height_count = 0 }};
+    w.cached = true;
+    w.data.terrain = .{ .walls = &.{.{ .height = 5, .edges = &.{.{ 5, -3, 5, -0.5 }} }} };
+    const select = @import("../bloons/bloon.zig").select;
+    const weapon = w.data.weapons[0];
+    var a = attack;
+    a.eject = .{ 2, 1, 0 };
+    try expect(select(&w, weapon, &a, null, null) != null);
+    a.check_eject = true;
+    try expect(select(&w, weapon, &a, null, null) == null);
+    a.through = true;
+    try expect(select(&w, weapon, &a, null, null) != null);
+}
+
+test "a timed projectile uses round time and samples the live host at its process slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var timer = status.grow_block;
+    timer.event = .ProjectileOverTimeModel;
+    timer.interval = 2;
+    timer.payload = 0;
+    timer.self_hit = false;
+    var w = try setup(arena.allocator(), &.{layer}, &.{timer});
+    const b = &w.bloons.items[0];
+    try status.attachFor(&w, b, 0, 0, 10);
+    w.clock += 1;
+    b.elapsed += 1;
+    try status.attachFor(&w, b, 0, 0, 10);
+    try equal(102, b.effects[0].due.?);
+    try equal(1, w.effect_order);
+    w.clock += 1;
+    try status.update(&w, 0, 2, .combat);
+    try status.update(&w, 0, 2, .after_move);
+    try equal(0, w.created.items.len);
+    b.pos.x = 42;
+    b.altitude = 27;
+    try status.runBefore(&w, .end, 0);
+    try equal(104, b.effects[0].due.?);
+    try w.flush();
+    try equal(1, w.shots.items.len);
+    const shot = w.shots.items[0];
+    try equal(42, shot.origin.x);
+    try equal(27, shot.height);
+    try std.testing.expectEqualSlices(u32, &.{b.id}, shot.hits.items);
+}
+
+test "a timed emission on expiry fires once even if the process deadline coincides" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var timer = status.grow_block;
+    timer.event = .ProjectileOverTimeModel;
+    timer.interval = 2;
+    timer.payload = 0;
+    timer.emit_on_destroy = true;
+    var w = try setup(arena.allocator(), &.{layer}, &.{timer});
+    try status.attachFor(&w, &w.bloons.items[0], 0, 0, 2);
+    w.clock += 2;
+    try status.update(&w, 0, 2, .after_move);
+    try status.runBefore(&w, .end, 0);
+    try equal(0, w.bloons.items[0].effects.len);
+    try equal(1, w.created.items.len);
+}
+
+test "a queued damage callback rechecks the current deadline before dealing damage" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const effects = [_]status.Spec{dot("slow", 30)};
+    var w = try setup(arena.allocator(), &.{layer}, &effects);
+    const b = &w.bloons.items[0];
+    b.hp = 3;
+    try status.attach(&w, b, 0, 0, 0);
+    w.clock = 130;
+    try status.update(&w, 0, 30, .after_move);
+    try equal(130, b.effects[0].due.?);
+    var delayed = b.effects[0];
+    delayed.due = 131;
+    b.effects = &.{delayed};
+    try status.runBefore(&w, .end, 0);
+    try equal(3, b.hp);
+    w.clock = 131;
+    try status.update(&w, 0, 31, .after_move);
+    try status.runBefore(&w, .end, 0);
+    try equal(2, b.hp);
+    try equal(161, b.effects[0].due.?);
+}

@@ -1,0 +1,17 @@
+{
+  "startThrough": 25,
+  "untilIdle": true,
+  "steps": [
+    {"op":"place","tower":"NinjaMonkey","x":12,"y":-12},
+    {"op":"place","tower":"DartMonkey","x":0,"y":12},
+    {"op":"place","tower":"TackShooter","x":0,"y":-12,"round":8},
+    {"op":"upgrade","id":3,"path":2,"round":9},
+    {"op":"upgrade","id":3,"path":2,"round":10},
+    {"op":"upgrade","id":3,"path":0,"round":11},
+    {"op":"upgrade","id":3,"path":0,"round":13},
+    {"op":"upgrade","id":3,"path":2,"round":15},
+    {"op":"upgrade","id":1,"path":0,"round":17},
+    {"op":"upgrade","id":1,"path":0,"round":19},
+    {"op":"upgrade","id":1,"path":0,"round":21}
+  ]
+}

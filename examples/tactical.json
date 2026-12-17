@@ -1,0 +1,15 @@
+{
+  "seed": 42,
+  "steps": [
+    {"op": "place", "tower": "Needle", "x": -12, "y": 0},
+    {"op": "start"},
+    {"op": "cursor", "x": 0, "y": 0, "round": 6, "frame": 12},
+    {"op": "target", "id": 1, "previous": true, "round": 6, "frame": 30},
+    {"op": "target", "id": 1, "previous": false, "delay": 12},
+    {"op": "upgrade", "id": 1, "path": 2, "round": 7},
+    {"op": "start", "round": 7},
+    {"op": "start", "round": 8}
+  ],
+  "afterTicks": 1000,
+  "untilIdle": true
+}

@@ -13,3 +13,4 @@ zig-out/
 *.pdb
 *.so
 *.dylib
+btd6_engine_dump/

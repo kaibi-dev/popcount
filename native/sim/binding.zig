@@ -1,0 +1,1015 @@
+//! Resolve the active weapon slots of a match. Rebinding translates durable
+//! owner IDs to dense local indices, including owners of retired projectiles.
+const std = @import("std");
+const model = @import("../catalog/model.zig");
+const rounds = @import("schedule.zig");
+const Match = @import("match.zig").Match;
+const Tower = @import("match.zig").Tower;
+const World = @import("world.zig").World;
+const track = @import("../core/track.zig");
+const supply = @import("../towers/supply.zig");
+const money = @import("../economy/economy.zig");
+const Allocator = std.mem.Allocator;
+const none = model.none;
+const air = @import("../towers/air/air.zig");
+const scrap = @import("../towers/scrapper.zig");
+const comanche = @import("../towers/air/comanche.zig");
+const subtower = @import("../towers/subtower.zig");
+const Momentum = @import("../towers/timing.zig").Momentum;
+const variants = @import("../towers/variants.zig");
+const ability = @import("../towers/abilities/ability.zig");
+const support = @import("../towers/support.zig");
+
+fn farmSchedule(m: *const Match, a: Allocator, old: ?*const World, spec: *money.Input) !void {
+    var accounts: std.ArrayList(money.Account) = .empty;
+    var balances: std.ArrayList(money.Balance) = .empty;
+    var collectors: std.ArrayList(money.Collector) = .empty;
+    var banks: std.ArrayList(u32) = .empty;
+    spec.loans = m.loans;
+    spec.cursor = m.cursor;
+    if (old) |w| spec.pickups = w.economy.pickups.items;
+    var central: f32 = 1;
+    for (m.towers.items) |*t| central = @max(central, m.profile(t).central);
+    for (m.towers.items) |*t| {
+        const p = m.profile(t);
+        if (p.collector) try collectors.append(a, .{ .center = t.pos, .radius = if (p.collection.radius != 0) p.collection.radius else t.range, .owner = t.id, .rules = p.collection });
+        if (p.farmer) |f| if (f.camo) |c| {
+            try collectors.append(a, .{ .center = t.pos, .radius = if (c.rules.radius != 0) c.rules.radius else t.range, .owner = t.id, .rules = c.rules, .camo_only = true });
+        };
+        // CashPerTowerInMakeshiftArea.OnRoundComplete (1031130) counts
+        // each receiver at its current height across the host's areas.
+        var cash = t.trade.cash;
+        if (p.cash_per_occupant != 0) for (m.towers.items) |*occupant| {
+            if (occupant.terrain.host == t.id and !occupant.passenger) cash += p.cash_per_occupant;
+        };
+        if (!(p.collector and p.collection.count) and p.farm == null and !p.trap and cash == 0 and p.round_lives == 0) {
+            for (p.abilities) |power| {
+                for (power.effects) |e| {
+                    if (e == .drops) break;
+                } else continue;
+                break;
+            } else continue;
+        }
+        var state = money.Balance{ .next = 0, .ready = 0, .cash = t.bank, .interest_from = t.interest, .deposited = t.deposited };
+        if (p.farmer) |f| if (f.peels != 0) if (old) |w| {
+            for (w.data.economy.accounts, w.economy.balances) |prior, b| {
+                if (prior.owner == t.id) state.peels = b.peels;
+            }
+        };
+        if (p.farm) |id| {
+            var farm = spec.farms[id];
+            if (t.crates) |c| c.apply(&farm);
+            var reuse = false;
+            if (old) |w| {
+                for (w.data.economy.accounts, w.economy.balances) |prior, b| {
+                    if (prior.owner != t.id) continue;
+                    state.ready = b.ready;
+                    if (!m.ready_for_round) state.camo_count = b.camo_count;
+                    state.regrows = b.regrows;
+                    if (!m.ready_for_round and prior.farm != null and
+                        (if (prior.crates) |c| c.count else w.data.economy.farms[prior.farm.?].count) == farm.count)
+                    {
+                        reuse = true;
+                        state.next = b.next;
+                    }
+                    break;
+                }
+            }
+            if (!reuse and m.active) {
+                while (state.next < farm.count and farm.due(spec.first, spec.duration, state.next) <= m.tick) state.next += 1;
+            }
+            if (farm.bank != null) try banks.append(a, @intCast(accounts.items.len));
+        }
+        try accounts.append(a, .{ .owner = t.id, .pos = t.pos, .z = t.terrain.height, .farm = p.farm, .income = t.income * m.powers.income(t.id), .central = if (t.tiers[0] == 4) central else 1, .round_cash = cash, .round_lives = p.round_lives, .regen = if (p.regeneration) |r| r.amount else 0, .regen_cap = if (p.regeneration) |r| @as(f32, @floatCast(m.data().setup.lives)) + r.extra else 0, .crates = t.crates });
+        if (p.farm != null and m.data().powers.len != 0) @import("../economy/farmer.zig").configure(m, t, &accounts.items[accounts.items.len - 1]);
+        try balances.append(a, state);
+    }
+    spec.banks = banks.items;
+    spec.accounts = accounts.items;
+    spec.balances = balances.items;
+    spec.collectors = collectors.items;
+}
+
+const Slots = struct {
+    alloc: Allocator,
+    m: *Match,
+    source: ?*const World,
+    map: []u32,
+    list: std.ArrayList(model.Weapon) = .empty,
+    prior: std.ArrayList(u32) = .empty,
+    reordered: std.ArrayList(struct { first: u32, slots: []const u32 }) = .empty,
+    groups: std.ArrayList(comanche.Group) = .empty,
+    wings: std.ArrayList(air.Setup) = .empty,
+    machines: std.ArrayList(scrap.Setup) = .empty,
+    momentum: std.ArrayList(Momentum) = .empty,
+    controls: std.ArrayList(supply.Pointer) = .empty,
+    providers: std.ArrayList(model.Provider) = .empty,
+    zones: std.ArrayList(model.Zone) = .empty,
+    allies: std.ArrayList(@import("../towers/mixture.zig").Ally) = .empty,
+    forests: std.ArrayList(@import("../towers/forest.zig").Setup) = .empty,
+    graves: u32 = 0,
+    income: f32,
+
+    fn previous(s: *const Slots, t: *const Tower, index: u32, exact: bool) ?u32 {
+        const w = s.source orelse return null;
+        for (w.data.weapons[0..w.data.firing], 0..) |old, i| {
+            if (old.owner == t.id and old.slot == index and (!exact or t.generation == old.generation)) return @intCast(i);
+        }
+        return null;
+    }
+
+    // DartlingMaintainLastPos.OnUpgraded (1046dc0) restores the matching
+    // RotateToPointer angle, falling back to barrel zero for added barrels.
+    fn pointer(s: *Slots, t: *const Tower, key: u32) !u32 {
+        var aim = t.pointer;
+        if (s.source) |w| {
+            const previous_slot = s.previous(t, key, false) orelse s.previous(t, 0, false);
+            if (previous_slot) |slot| {
+                const old = w.data.weapons[slot];
+                if (old.control != none) {
+                    const prior = w.controls[old.control];
+                    aim.angle = prior.angle;
+                    aim.velocity = if (old.generation == t.generation) prior.velocity else 0;
+                }
+            }
+        }
+        const control: u32 = @intCast(s.controls.items.len);
+        try s.controls.append(s.alloc, aim);
+        return control;
+    }
+
+    fn wing(s: *Slots, t: *const Tower, cfg: air.Config, mode: model.Target, delay: u32, old: ?u32) !u32 {
+        const points = if (delay == 0) try s.alloc.dupe(track.Vec, t.waypoints[0..t.point_count]) else &.{};
+        var setup = try cfg.setup(mode, t.pos, t.range, points, delay);
+        // AirUnit.Attatched (100c7d0) copies the parent transform. An
+        // existing plane keeps its live transform across a rebind below.
+        if (setup.plane != null) setup.initial.height = t.terrain.height;
+        var previous_order: u64 = 0;
+        if (old) |index| {
+            const prior = s.source.?;
+            const ref = prior.data.weapons[index];
+            if (ref.air != none) {
+                const prev = prior.data.aircraft[ref.air];
+                if (prev.wing) |flight| previous_order = flight.order;
+                setup.initial = prior.aircraft[ref.air];
+                const state = &setup.initial;
+                // PathMovement.UpdatedModel (10a6a90) clears the supplier.
+                // FindCurrSupplier (10a4fd0) keeps phase but leaves the path
+                // until catch-up succeeds. Ordinary rebinds keep following.
+                if (setup.plane != null and ref.generation != t.generation and !state.taking_off)
+                    state.following = false;
+                if (delay == 0 and (prev.mode != mode or ref.guidance != t.guidance)) {
+                    state.waypoint = 0;
+                    if (prev.mode != mode) {
+                        state.destination = if (mode == .Pursuit) state.pos else null;
+                        if (!state.taking_off) state.following = false;
+                    }
+                    if (mode == .Centered and points.len != 0) state.following = false;
+                }
+                if (setup.hover) |h| if (h.cooldown < 0) {
+                    state.hover.cooldown = 0;
+                };
+                if (!setup.valid()) return error.InvalidAircraft;
+            }
+        }
+        if (setup.wing) |*flight| {
+            flight.order = t.wing_order;
+            flight.config.speed *= s.m.powers.dart_rate;
+            if (previous_order != flight.order) {
+                setup.initial.wing = .init(s.source, flight.config, t.camo);
+                setup.initial.destination = setup.initial.pos;
+            }
+        }
+        @import("../towers/air/jet.zig").scale(&setup, t.workshop.movement);
+        if (setup.heli != null or setup.fighter != null or setup.plane != null) setup.speed *= s.m.powers.dart_rate;
+        if (setup.jet) |*j| {
+            j.pursuit = t.pursuit;
+            j.alternate = t.focus;
+            if (@import("../towers/grants.zig").find(s.m, t.id, .flight)) |g| {
+                const scale = g.effect.flight.speed;
+                j.boost = true;
+                @import("../towers/air/jet.zig").scale(&setup, scale);
+            }
+            if (!t.pursuit and t.point_count == 1 and (old == null or s.source.?.data.weapons[old.?].guidance != t.guidance)) {
+                setup.initial.jump = .{ .point = t.waypoints[0], .lift = j.config.up };
+            }
+        }
+        const id: u32 = @intCast(s.wings.items.len);
+        try s.wings.append(s.alloc, setup);
+        return id;
+    }
+
+    fn child(s: *Slots, t: *const Tower, unit: *const subtower.Spec, key: u32, pos: track.Vec, height: f32, retreat: ?track.Vec) !u32 {
+        return s.spawnChild(t, unit, key, pos, height, retreat, null);
+    }
+
+    fn spawnChild(s: *Slots, t: *const Tower, unit: *const subtower.Spec, key: u32, pos: track.Vec, height: f32, retreat: ?track.Vec, item: ?*const @import("../towers/heroes/geraldo.zig").Deployment) !u32 {
+        const cfg = unit.aircraft;
+        const sync = if (item) |u| u.kind == .PetRabbit or u.kind == .ShootyTurret else s.m.profile(t).sync_priority and (cfg != null or unit.orbit != null);
+        const mode = if (sync) t.mode orelse unit.mode else unit.mode;
+        var wing_id: u32 = none;
+        if (cfg) |motion| {
+            const old = s.previous(t, key, false);
+            var anchor = t.*;
+            if (item != null) {
+                anchor.pos = pos;
+                anchor.point_count = 0;
+            }
+            wing_id = try s.wing(&anchor, motion, mode, 0, old);
+            const setup = &s.wings.items[wing_id];
+            if (motion.heli != null) {
+                setup.reinforcement = true;
+                setup.retreat = retreat;
+                if (old == null) {
+                    setup.initial.pos = pos;
+                    setup.initial.angle = pos.scaled(-1).rotation();
+                }
+            }
+            // A lord phoenix takes over the regular phoenix's circle.
+            // Only the flight transform transfers between the two models.
+            if (old == null and motion.circle != null) if (s.source) |w| {
+                for (w.data.weapons[0..w.data.firing]) |prior| {
+                    if (prior.owner != t.id or prior.air == none or w.data.aircraft[prior.air].circle == null) continue;
+                    setup.initial = w.aircraft[prior.air];
+                    break;
+                }
+            };
+        }
+        var effects = if (item == null) try support.effectsFor(s.m, t) else @import("../towers/variants.zig").Effects{};
+        if (item) |u| {
+            try u.buffs.apply(&s.m.data().geraldo.?, &effects);
+            if (u.kind == .BottleHotSauce and t.camo) try effects.add(.visibility, 1);
+        }
+        if (t.ascended != null) if (s.m.profile(t).ascension) |q| {
+            try effects.add(.damage, q.orb_damage);
+            try effects.add(.pierce, q.orb_pierce);
+        };
+        for (unit.weapons, 0..) |part, i| {
+            const slot = key + @as(u32, @intCast(i));
+            const prior = s.previous(t, slot, false) orelse none;
+            if (prior != none) s.map[prior] = @intCast(s.list.items.len);
+            try s.prior.append(s.alloc, prior);
+            const attack = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{}, effects.slice());
+            const base = s.m.data().setup.attacks[part.attack];
+            const sites: []const @import("../bloons/bloon.zig").Point = if (base.deployment != null) blk: {
+                for (s.m.abilities.children.items) |c| {
+                    if (c.key != key) continue;
+                    for (c.patterns) |pattern| if (pattern.slot == i) break :blk try pattern.targets(s.m, s.alloc);
+                }
+                break :blk &.{};
+            } else &.{};
+            try s.list.append(s.alloc, .{
+                .sites = sites,
+                .control = if (base.turn > 0 or base.supply != null) try s.pointer(t, slot) else none,
+                .slot = slot,
+                .generation = t.generation,
+                .guidance = t.guidance,
+                .owner = t.id,
+                .attack = attack,
+                .gate = part.gate,
+                .controller = i == 0,
+                .mode = part.priority orelse mode,
+                .pos = pos,
+                .air = wing_id,
+                .orbit = unit.orbit,
+                .not_before = if (t.paragon) |paragon| paragon.ready else 0,
+                .muted_until = s.m.abilities.shutoff(t.id),
+                .height = height + unit.height,
+                .income = t.pop * s.income,
+                .ready = if (part.starting > 0) s.m.tick +| part.starting else 0,
+            });
+        }
+        return wing_id;
+    }
+
+    fn drones(s: *Slots, t: *const Tower, fleet: *const @import("../towers/air/drones.zig").Fleet, swarm: ?@import("../towers/air/drones.zig").Swarm) !void {
+        const base: u32 = if (swarm == null) 0 else @import("../towers/air/drones.zig").Swarm.base;
+        for (0..fleet.count) |i| {
+            if (swarm) |q| if (q.gone(i)) continue;
+            const key = base + @as(u32, @intCast(i)) * 64;
+            const first = s.list.items.len;
+            const selected = fleet.mode(t.mode orelse .First, i);
+            const id = try s.child(t, &fleet.unit, key, t.pos, t.terrain.height, null);
+            for (s.list.items[first..]) |*item| item.mode = selected;
+            const setup = &s.wings.items[id];
+            setup.drone = .{ .owner = t.id, .returning = if (swarm) |q| q.returning else false, .clearance = fleet.clearance, .range = t.range, .radius = s.m.data().shop[t.shop].shape.radius, .idle = fleet.idle };
+            setup.reinforcement = false;
+            if (s.previous(t, key, false) == null) {
+                const state = &setup.initial;
+                state.delay = fleet.delay;
+                state.drone.ignore = fleet.ignore;
+                state.pos = t.pos.add(fleet.start[i]);
+                if (fleet.end.len > i) state.destination = t.pos.add(fleet.end[i]);
+            }
+        }
+    }
+
+    fn squadron(s: *Slots, t: *const Tower) !void {
+        const p = s.m.profile(t);
+        if (p.drones) |*fleet| {
+            try s.drones(t, fleet, null);
+            for (s.m.abilities.slots.items) |slot| {
+                if (slot.owner == t.id and slot.swarm != null) try s.drones(t, slot.swarm.?.fleet, slot.swarm);
+            }
+        }
+        for (s.m.geraldo.units.items) |*u| {
+            const unit = if (u.version.unit) |*v| v else continue;
+            const attached = u.kind == .BottleHotSauce;
+            const parent = if (attached) s.m.geraldo.find(u.owner) else null;
+            if ((if (parent) |g| g.owner else u.owner) != t.id) continue;
+            const pos = if (attached and parent == null) t.pos else u.pos;
+            const height = if (attached and parent == null) t.terrain.height else u.height;
+            _ = try s.spawnChild(t, unit, u.key, pos, height, null, u);
+        }
+        var hidden = false;
+        for (s.m.abilities.children.items) |c| {
+            if (c.owner != t.id or c.pending) continue;
+            _ = try s.child(t, c.spec, c.key, c.site.pos, c.site.height, null);
+            if (c.spec.aircraft != null) hidden = true;
+        }
+        if (!hidden) if (p.permanent) |*unit| {
+            const wing_id = try s.child(t, unit, subtower.Phoenix.slot, t.pos, t.terrain.height, null);
+            // A newly spawned child joins the locked process list next tick.
+            if (subtower.Phoenix.applies(p) and t.phoenix == null)
+                s.wings.items[wing_id].initial.delay = 1;
+        };
+        if (p.reinforcements) |*q| {
+            var group = comanche.Group{ .owner = t.id, .camo = t.camo, .state = t.defence, .config = q };
+            for (t.defence.starts, 0..) |start, j| {
+                const pos = start orelse continue;
+                const key = comanche.base + @as(u32, @intCast(j)) * 64;
+                group.indices[j] = try s.child(t, &q.unit, key, pos, 0, if (t.defence.retreating) pos else null);
+            }
+            if (!q.immediate) try s.groups.append(s.alloc, group);
+        }
+        var effects: variants.Effects = .{};
+        if (t.paragon != null) {
+            effects = try support.effectsFor(s.m, t);
+        } else {
+            try t.temple.effects(&effects);
+            try t.temple.transform(false, &effects);
+            if (t.trade.rate != 1) try effects.add(.rate, t.trade.rate);
+        }
+        var base: u32 = 65536;
+        for (s.m.profile(t).fleet) |unit| {
+            for (0..unit.count) |j| {
+                const old = s.previous(t, base, unit.reset);
+                const id = try s.wing(t, unit.aircraft, unit.mode, 1 + @as(u32, @intCast(j)) * unit.interval, old);
+                for (unit.weapons, 0..) |part, i| {
+                    const slot = base + @as(u32, @intCast(i));
+                    const prior = s.previous(t, slot, unit.reset) orelse none;
+                    if (prior != none) s.map[prior] = @intCast(s.list.items.len);
+                    try s.prior.append(s.alloc, prior);
+                    const id_attack = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{}, effects.slice());
+                    try s.list.append(s.alloc, .{ .slot = slot, .generation = t.generation, .owner = t.id, .attack = id_attack, .not_before = if (t.paragon) |par| par.ready else 0, .gate = part.gate, .controller = i == 0, .mode = part.priority orelse if (p.sync_priority) t.mode orelse unit.mode else unit.mode, .pos = t.pos, .air = id, .height = t.terrain.height, .income = t.pop * s.income, .ready = 0 });
+                }
+                base += 64;
+            }
+        }
+    }
+
+    fn early(s: *Slots, data: *model.Inputs) !void {
+        var sequences: std.ArrayList(ability.Sequence) = .empty;
+        for (s.m.abilities.slots.items) |*slot| {
+            const r = slot.run orelse continue;
+            const t = s.m.tower(slot.owner) orelse return error.MissingAbilityOwner;
+            const q = r.attack;
+            const resume_at = if (t.lifted) none else s.m.abilities.paused(t.id, true);
+            var seq: u32 = none;
+            if (q.phases.len != 0) {
+                seq = @intCast(sequences.items.len);
+                var state = ability.Sequence{ .owner = t.id, .start = r.start, .phase = 0, .count = @intCast(q.phases.len), .seen = &.{} };
+                if (s.previous(t, r.key, false)) |index| {
+                    const w = s.source.?;
+                    state = w.sequences[w.data.weapons[index].activation.?.sequence];
+                    state.seen = try s.alloc.dupe(u32, state.seen);
+                }
+                try sequences.append(s.alloc, state);
+            }
+            var effects: variants.Effects = if (t.paragon != null) try support.effectsFor(s.m, t) else .{};
+            if (t.paragon == null) try support.paragonSupport(t, s.m.profile(t).hero != null, true, &effects);
+            // DamageUpPerAbilityActivate (f976f0 / f97810) stores the
+            // number of activations before each spawned projectile.
+            if (s.m.profile(t).beacon) |b| {
+                const n: f32 = @floatFromInt(@min(t.beacon_uses, b.max));
+                try effects.add(.damageMultiplier, 1 + b.per_cast * n);
+            }
+            if (s.m.powers.links > 0) try @import("../powers/techbot.zig").abilityDamage(s.m, t, &effects);
+            if (slot.spec.pet) |path| {
+                const cfg = &s.m.profile(t).handler.?;
+                try @import("../towers/handler.zig").scale(cfg, cfg.spec(path).?, &t.handler.?.pets[path].?, &effects);
+            }
+            for (q.group, 0..) |part, i| {
+                const key = r.key + @as(u32, @intCast(i));
+                const prior = s.previous(t, key, false) orelse none;
+                if (prior != none) s.map[prior] = @intCast(s.list.items.len);
+                try s.prior.append(s.alloc, prior);
+                const trigger = ability.Trigger{ .start = r.start, .end = r.end, .automatic = part.auto, .main_rotation = part.mainRotation, .spin = part.spin, .sequence = seq, .phase = @intCast(i), .limit = if (seq != none) q.phases[i] else 0 };
+                try s.list.append(s.alloc, .{
+                    .slot = key,
+                    .generation = t.generation,
+                    .owner = t.id,
+                    .attack = try s.m.bank.derive(s.m.storage.allocator(), data.attacks, part.attack, .{ .scrap = r.scrap }, effects.slice()),
+                    .pos = t.pos,
+                    .height = t.terrain.height,
+                    .mode = if (q.replace or data.attacks[part.attack].scrap != null) t.mode orelse part.mode else part.mode,
+                    .income = s.income * t.pop,
+                    .ready = r.created +| part.starting,
+                    .muted_until = resume_at,
+                    .marks = s.m.profile(t).marks,
+                    .activation = trigger,
+                    .timing = .{ .next_critical = slot.next_critical },
+                    .control = if (data.attacks[part.attack].supply) |q_supply| if (q_supply.select) try s.pointer(t, key) else none else none,
+                });
+            }
+        }
+        data.early = @intCast(s.list.items.len);
+        data.sequences = sequences.items;
+    }
+
+    fn transformed(s: *Slots, t: *const Tower, q: *const @import("../powers/powers.zig").Morph) !void {
+        const effects = try support.effectsFor(s.m, t);
+        var mode = t.mode orelse q.targets[0];
+        if (std.mem.findScalar(model.Target, q.targets, mode) == null) mode = q.targets[0];
+        for (q.weapons, 0..) |part, i| {
+            const key = 0x40000000 + @as(u32, @intCast(i));
+            const prior = s.previous(t, key, false) orelse none;
+            if (prior != none) s.map[prior] = @intCast(s.list.items.len);
+            try s.prior.append(s.alloc, prior);
+            const id = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{}, effects.slice());
+            try s.list.append(s.alloc, .{ .owner = t.id, .slot = key, .generation = t.generation, .attack = id, .gate = part.gate, .pos = t.pos, .height = t.terrain.height, .mode = part.priority orelse mode, .income = s.income * t.pop, .ready = s.m.tick +| part.starting, .muted_until = s.m.abilities.paused(t.id, false) });
+        }
+    }
+
+    // Weapon.UpdatedModel (f43470) recalculates rate without clearing
+    // lastEmission. Preserve only clocks of identifiable
+    // secondary attacks. New slots and unrelated replacements start fresh.
+    fn continuation(s: *const Slots, t: *const Tower, key: u32, attack: *const model.Attack) ?*const @import("../towers/weapon.zig").Cycle {
+        if (key == 0 or (attack.mixture == null and attack.supply == null)) return null;
+        const previous_slot = s.previous(t, key, false) orelse return null;
+        const old = s.source.?;
+        const before = old.attack(old.data.weapons[previous_slot].attack);
+        if (attack.mixture) |recipe| {
+            if (before.mixture == null or recipe.acid != before.mixture.?.acid) return null;
+        } else if (before.supply == null or !std.meta.eql(attack.supply.?, before.supply.?)) return null;
+        return &old.cycles[previous_slot];
+    }
+
+    fn add(s: *Slots, t: *const Tower) !void {
+        if (t.morph) |q| return s.transformed(t, q);
+        const p = s.m.profile(t);
+        const a = s.alloc;
+        const input = &s.m.data().setup;
+        var effects = try support.effectsFor(s.m, t);
+        var recipient: u32 = none;
+        if (s.m.recipes.active() or t.terrain.coating.ammo != 0) {
+            recipient = @intCast(s.allies.items.len);
+            var ally = @import("../towers/mixture.zig").Ally.from(s.m, t);
+            if (s.source) |old| {
+                for (old.data.allies) |q| if (q.owner == t.id) {
+                    ally.state = q.state;
+                    break;
+                };
+            }
+            ally.pool = t.terrain.coating;
+            if (ally.pool.ammo == 0) {
+                ally.state.pool = 0;
+                ally.state.next_refill = 0;
+            } else if (s.m.ready_for_round) {
+                ally.refill();
+            } else if (ally.state.next_refill == 0) {
+                ally.state.next_refill = ally.pool.refresh;
+            }
+            try s.allies.append(a, ally);
+        }
+        try s.providers.append(a, .{ .base = @as(u64, 1) << @intCast(t.shop), .owner = t.id, .pos = t.pos, .reach = p.provider, .height = t.terrain.height + p.height, .camo = t.camo, .supplies = p.supplies, .through = p.through });
+        var mom: u32 = none;
+        if (p.momentum) |spec| {
+            mom = @intCast(s.momentum.items.len);
+            var value = spec;
+            if (s.previous(t, 0, false)) |slot| {
+                const w = s.source.?;
+                const old = w.data.weapons[slot].momentum;
+                if (old != none) {
+                    const saved = w.momentum[old];
+                    value.amount = saved.amount;
+                    value.pending = saved.pending;
+                    value.stacks = saved.stacks;
+                    value.quiet = saved.quiet;
+                    value.opening = saved.opening;
+                }
+            }
+            if (s.m.ready_for_round) {
+                // DruidOfWrathBuff.OnRoundStart (104eeb0). The first
+                // real hit clears the extended idle timeout.
+                const opening = support.wrathStart(s.m, t);
+                if (opening > 0) {
+                    value.amount = opening;
+                    value.quiet = 0;
+                    value.opening = true;
+                    value.advance();
+                }
+            }
+            try s.momentum.append(a, value);
+        }
+        const prior_controller = s.previous(t, 0, false);
+        const aircraft = if (p.aircraft) |cfg| try s.wing(t, cfg, t.mode orelse return error.InvalidTarget, 0, prior_controller) else none;
+        if (t.trip) |trip| {
+            if (aircraft == none) return error.MissingCarrier;
+            s.wings.items[aircraft].delivery = trip.goal();
+        }
+        for (p.support.zones) |z| {
+            try s.zones.append(a, .{ .pos = t.pos, .air = if (z.follow) aircraft else none, .group = @as(u64, 1) << @intCast(z.group), .include = z.include, .exclude = z.exclude, .invisible = z.invisible and !t.camo, .radius = if (z.bind) t.range + z.offset else z.radius, .scale = z.scale, .grow = z.grow });
+        }
+        var machine: u32 = none;
+        if (p.scrapper) |item| {
+            var spec = item;
+            if (prior_controller) |prev| {
+                const w = s.source.?;
+                const old = w.data.weapons[prev];
+                if (old.scrapper != none) spec.initial = w.scrappers[old.scrapper].save();
+                if (aircraft != none and old.air == none) spec.initial.direction = .{ .y = 1 };
+            }
+            spec.weapon = @intCast(s.list.items.len);
+            machine = @intCast(s.machines.items.len);
+            try s.machines.append(a, spec);
+        }
+        if (p.sky) |cfg| if (cfg.camo) {
+            try s.zones.append(a, .{ .pos = t.pos, .group = 0, .radius = t.range, .exclude = 0, .include = 0, .invisible = false, .scale = 1, .grow = false, .camo_block = true });
+        };
+        if (p.forest) |spec| {
+            const plant = t.forest.?;
+            try s.forests.append(a, .{ .slot = @intCast(s.list.items.len), .limit = spec.limit, .growth = spec.growth, .step = spec.step, .rings = plant.rings, .areas = spec.areas, .initial = plant.state });
+        }
+        var grave: u32 = none;
+        var levels: u32 = 0;
+        if (p.support.grave) for (p.weapons) |part| {
+            const wave = input.attacks[part.attack].undead orelse continue;
+            if (wave.prince) continue;
+            grave = s.graves;
+            s.graves += 1;
+            levels = wave.damage_cap;
+            break;
+        };
+        if (t.weapon_order.len != 0 and t.weapon_order.len == p.weapons.len)
+            try s.reordered.append(a, .{ .first = @intCast(s.list.items.len), .slots = t.weapon_order });
+        for (p.weapons, 0..) |normal, i| {
+            var part = normal;
+            if (t.focus and i == 0) if (p.sky) |cfg| {
+                part.attack = cfg.long orelse part.attack;
+            };
+            const attack = &input.attacks[part.attack];
+            if ((attack.airborne and aircraft == none) or attack.undead != null and grave == none or
+                (attack.capture != null or attack.scrap != null) and machine == none or
+                (attack.falcon != null and t.handler == null)) return error.MissingController;
+            const key: u32 = @intCast(i);
+            const original = effects.count;
+            defer effects.count = original;
+            try t.temple.transform(i == 0, &effects);
+            var pos = t.pos;
+            var height = t.terrain.height;
+            if (t.terrain.water) height += p.support.water_height;
+            var muted = if ((t.lifted and !t.passenger) or t.transform_at != 0) none else @max(t.temple.until, s.m.abilities.paused(t.id, false));
+            var nest: ?@import("../towers/falcon.zig").Nest = null;
+            if (p.handler) |*cfg| if (i < cfg.pets.len) {
+                const spec = &cfg.pets[i];
+                const pet = &t.handler.?.pets[spec.path].?;
+                if (pet.parent != null) {
+                    muted = none;
+                } else {
+                    pos = pet.pos;
+                    height = pet.height;
+                    if (attack.falcon) |rule| nest = try @import("../towers/handler.zig").nest(s.m, t, a, rule, s.source);
+                    try @import("../towers/handler.zig").scale(cfg, spec, pet, &effects);
+                    try s.m.team.petRate(s.m, t, spec.path, &effects);
+                }
+            };
+            const sites: []const @import("../bloons/bloon.zig").Point = for (t.patterns) |pattern| {
+                if (pattern.slot == key) break try pattern.targets(s.m, a);
+            } else &.{};
+            var change: variants.Change = .{ .grave = levels };
+            if (part.local) change.local = s.m.data().profiles[t.profile].range;
+            if (part.inherit) change.inherit = input.attacks[p.weapons[0].attack].eject;
+            for (p.support.links) |q| {
+                if (q.slot != key) continue;
+                if (q.paired) change.paired_radius = t.range + q.offset else change.radius = t.range + q.offset;
+            }
+            const derived = try s.m.bank.derive(s.m.storage.allocator(), input.attacks, part.attack, change, effects.slice());
+            const prior = s.previous(t, key, true) orelse none;
+            const continued = if (prior == none) s.continuation(t, key, attack) else null;
+            const period = s.m.bank.get(input.attacks, derived).period;
+            // Weapon.UpdatedModel (f43470) recalculates the rate. Process
+            // (f41f80) compares lastEmission + rateFrames against elapsed.
+            // Keep explicit starting cooldowns and other deadline overrides.
+            var ready = if (i == 0) t.ready else if (continued) |cycle| cycle.readyAtRate(period) else if (part.starting != 0) t.changed +| part.starting else 0;
+            if (i != 0 and i < t.track_start.len and part.starting != 0 and attack.supply != null and
+                (continued == null or continued.?.last_emission == 0))
+                ready = @intCast(std.math.clamp(t.track_start[i] + period, 0, std.math.maxInt(u32)));
+            if (i == 0 and prior == none and part.starting == 0) {
+                if (prior_controller) |prev| {
+                    const cycle = &s.source.?.cycles[prev];
+                    if (cycle.ready == t.ready) ready = cycle.readyAtRate(period);
+                }
+            }
+            if (prior != none) s.map[prior] = @intCast(s.list.items.len);
+            try s.prior.append(a, prior);
+            try s.list.append(a, .{
+                .owner = t.id,
+                .air = aircraft,
+                .guidance = t.guidance,
+                .scrapper = machine,
+                .stream = input.streams != null and i == 0 and attack.line != null and attack.turn > 0 and
+                    t.tiers[0] >= 4 and std.mem.eql(u8, s.m.data().shop[t.shop].name, "DartlingGunner"),
+                .generation = t.generation,
+                .slot = key,
+                .attack = derived,
+                .muted_until = muted,
+                .nest = nest,
+                .sites = sites,
+                .recipient = recipient,
+                .grave = grave,
+                .variants = if (recipient == none) null else try s.m.recipes.bind(s.m, t, s.allies.items[recipient], key, part.attack, derived, change, &effects),
+                .gate = try s.m.bank.derive(s.m.storage.allocator(), input.attacks, part.gate, .{}, effects.slice()),
+                // The original air attack keeps the movement registration
+                // when a model update inserts another weapon ahead of it.
+                .controller = i == (if (aircraft != none and t.weapon_order.len == p.weapons.len) t.weapon_order[0] else @as(u32, 0)),
+                .mode = part.priority orelse t.mode orelse .First,
+                .pos = pos,
+                .height = height,
+                .income = s.income * t.pop,
+                .control = if (attack.turn > 0 or attack.supply != null) try s.pointer(t, key) else none,
+                .momentum = mom,
+                .marks = p.marks,
+                .supplier = t.supplier,
+                .not_before = if (t.paragon) |q| q.ready else t.ascended orelse 0,
+                .prefer_marked = t.prefer_marked,
+                .follow_cursor = @import("../towers/grants.zig").find(s.m, t.id, .pointer) != null,
+                .ammo = if (t.magazine) |mag| mag.remaining else 0,
+                .peels = if (p.farmer) |f| f.peels else 0,
+                .preemptive_all = t.paragon != null,
+                .preemptive = if (i == 0 and (t.paragon == null or t.mode != .Submerge)) try s.m.bank.derive(s.m.storage.allocator(), input.attacks, p.preemptive, .{}, effects.slice()) else none,
+                .sky = p.sky,
+                .shove = if (i == 0) p.shove else null,
+                .fragments = t.fragments,
+                .fragment_tier = t.tier(),
+                .fragment_start = t.fragment_start orelse 0,
+                .detects = t.camo,
+                .zap = if (i == 0) if (@import("../towers/grants.zig").find(s.m, t.id, .zap)) |g| g.effect.zap else null else null,
+                .checked = if (attack.view > 0) t.changed else null,
+                .ready = ready,
+                .dispenser = if (continued) |cycle| .{ .next = cycle.dispenser.next } else .{},
+                .clip = if (i < t.first_bursts.len and t.first_bursts[i] != 0) attack.burst -| t.first_bursts[i] else 0,
+                .timing = .{ .initial_lives = t.initial_lives, .loss_origin = t.loss_origin, .next_critical = if (t.crits.len != 0) t.crits[i] else 0 },
+            });
+        }
+    }
+
+    // A live shot or debuff may outlive an upgrade, a transformation or sale.
+    fn owner(s: *Slots, index: u32) !u32 {
+        if (s.map[index] != none) return s.map[index];
+        const old = if (s.source) |w| w.data.weapons[index] else s.m.data().setup.weapons[index];
+        const t = s.m.tower(old.owner);
+        var item = model.Weapon{ .owner = old.owner, .attack = old.attack, .pos = old.pos, .mode = old.mode, .income = s.income, .ready = 0, .sold = t == null, .marks = old.marks };
+        if (t) |current| {
+            item.income *= current.pop;
+            item.mode = current.mode orelse item.mode;
+            for (s.list.items) |q| if (q.owner == current.id and q.controller) {
+                item.momentum = q.momentum;
+                item.scrapper = q.scrapper;
+                break;
+            };
+        }
+        s.map[index] = @intCast(s.list.items.len);
+        try s.list.append(s.alloc, item);
+        return s.map[index];
+    }
+
+    fn carry(s: *Slots, data: *model.Inputs) !void {
+        const a = s.alloc;
+        const w = s.source orelse {
+            const shots = try a.dupe(model.ExistingShot, data.shots);
+            for (shots) |*shot| shot.weapon = try s.owner(shot.weapon);
+            data.shots = shots;
+            return;
+        };
+        const live = try a.dupe(@import("../bloons/bloon.zig").Bloon, w.bloons.items);
+        const grow_block: u32 = for (s.zones.items) |zone| {
+            if (zone.grow) break @intCast(s.m.bank.statuses().len);
+        } else none;
+        for (live) |*b| {
+            if (b.held_by != none) {
+                const slot = w.data.scrappers[b.held_by].weapon;
+                const owner_id = w.data.weapons[slot].owner;
+                b.held_by = none;
+                for (s.list.items) |item| if (item.owner == owner_id and item.controller) {
+                    b.held_by = item.scrapper;
+                    break;
+                };
+                if (b.held_by == none) {
+                    b.pos = w.data.paths[b.path].point(w.caches[b.path], b.distance);
+                    b.altitude = null;
+                }
+            }
+            if (b.sky.len != 0) b.sky = try a.dupe(@import("../towers/sky.zig").Ailments, b.sky);
+            b.lost = try a.dupe(u32, b.lost);
+            b.ancestors = try a.dupe(u32, b.ancestors);
+            b.checked = try b.checked.clone(a);
+            if (b.knock) |*q| q.slot = try s.owner(q.slot);
+            if (b.psi) |*held| held.slot = try s.owner(held.slot);
+            if (b.barrage) |*active| active.slot = try s.owner(active.slot);
+            const effects = try a.dupe(@import("../bloons/status.zig").Active, b.effects);
+            var n: usize = 0;
+            for (effects) |e| {
+                effects[n] = e;
+                if (e.weapon == none and e.spec == w.grow_block) {
+                    if (grow_block == none) continue;
+                    effects[n].spec = grow_block;
+                } else effects[n].weapon = try s.owner(e.weapon);
+                n += 1;
+            }
+            b.effects = effects[0..n];
+            if ((b.zone_blocks_growth or n != effects.len) and grow_block == none) {
+                b.zone_blocks_growth = false;
+                @import("../bloons/status.zig").refresh(b, w);
+            }
+        }
+        data.bloons = live;
+        const sentries = try a.dupe(@import("../towers/sentry.zig").Unit, w.sentries.items);
+        for (sentries) |*unit| unit.slot = try s.owner(unit.slot);
+        data.sentries = sentries;
+        const shots = try a.alloc(model.ExistingShot, w.shots.items.len + w.created.items.len);
+        for (shots, 0..) |*out, i| {
+            const queued = i >= w.shots.items.len;
+            const shot = if (queued) w.created.items[i - w.shots.items.len] else w.shots.items[i];
+            out.* = shot.save();
+            out.weapon = try s.owner(shot.weapon);
+            out.queued = queued;
+        }
+        data.shots = shots;
+    }
+
+    fn cycles(s: *const Slots, world: *World) !void {
+        const source = s.source orelse return;
+        for (s.prior.items, 0..) |id, index| {
+            if (id == none) continue;
+            const c = &world.cycles[index];
+            const bird = c.bird;
+            c.* = source.cycles[id];
+            // A support update can change the base rate without replacing
+            // the weapon. Keep the last emission and any pending windup.
+            const weapon = world.data.weapons[index];
+            if (weapon.variants == null) c.refreshRate(world, weapon);
+            c.spent_ammo = 0;
+            c.bird = bird;
+            const a = s.alloc;
+            if (c.dispenser.order) |order| {
+                // Attack.UpdatedModel (10da040) refreshes the path cache.
+                // TrackTargetSupplier.ThrowCacheUpdated (1134800) retains
+                // currentPoint while requesting a new shuffled order.
+                c.dispenser.order = if (source.data.weapons[id].attack != weapon.attack)
+                    null
+                else
+                    try a.dupe(u32, order);
+            }
+            if (c.drag != null) world.dragging = true;
+        }
+    }
+};
+
+pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
+    const d = m.data();
+    var data = d.setup;
+    m.bank.base_specs = data.effects;
+    data.frame = m.frame;
+    data.tick = m.tick;
+    data.clock = m.clock;
+    data.rng = m.rng;
+    data.lives = m.lives;
+    data.cash = m.cash;
+    data.shield = m.shield;
+    data.extra_shield = m.extra_shield;
+    data.leaked = m.leaked;
+    data.next_bloon = m.next_bloon;
+    data.next_shot = m.next_shot;
+    data.pointer = m.cursor orelse .{};
+    const number = m.spawning();
+    data.late_round = number > 80;
+    if (d.progressive) data.layers = try rounds.scale(a, data.layers, d.info, d.children_first, d.super_tag, number);
+    const paths = try a.dupe(track.Path, data.paths);
+    data.paths = paths;
+    if (number - d.start < d.rounds.len) {
+        const round = d.rounds[number - d.start];
+        data.pop_income = round.income * m.powers.cash_factor;
+        data.economy.reward = round.reward;
+        if (m.ready_for_round or (m.active and m.maps.reroute)) {
+            const schedule = try rounds.Schedule.build(a, d.split, paths, data.layers, number, round.groups, m.tick - m.frame);
+            var first: usize = 0;
+            while (first < schedule.entries.len and schedule.entries[first].frame <= m.frame) first += 1;
+            data.schedule = schedule.entries[first..];
+            data.economy.first = schedule.first;
+            data.economy.duration = schedule.duration;
+            d.split.markActive(paths, number);
+        } else if (old) |w| {
+            if (m.active) {
+                data.schedule = try a.dupe(model.Spawn, w.data.schedule[w.cursor..]);
+                data.economy.first = w.data.economy.first;
+                data.economy.duration = w.data.economy.duration;
+            }
+            for (paths, w.data.paths) |*to, from| to.active = from.active;
+        }
+    }
+    try farmSchedule(m, a, old, &data.economy);
+    const count = if (old) |w| w.data.weapons.len else data.weapons.len;
+    var slots = Slots{ .alloc = a, .m = m, .source = old, .map = try a.alloc(u32, count), .income = data.pop_income };
+    @memset(slots.map, none);
+    try slots.early(&data);
+    for (m.towers.items) |*t| try slots.add(t);
+    for (m.towers.items) |*t| try slots.squadron(t);
+    if (m.wing_sequence != 0) try @import("../towers/air/wingmonkey.zig").group(a, slots.wings.items);
+    data.aircraft = slots.wings.items;
+    data.scrappers = slots.machines.items;
+    data.firing = @intCast(slots.list.items.len);
+    try @import("../towers/abilities/casting.zig").timers(m, a, &data, slots.list.items);
+    var rods: std.ArrayList(@import("../towers/sky.zig").Rod) = .empty;
+    if (old) |source| for (source.rods.items) |item| {
+        var rod = item;
+        rod.slot = try slots.owner(item.slot);
+        try rods.append(a, rod);
+    };
+    var hexes: std.ArrayList(@import("../towers/heroes/hex.zig").Jump) = .empty;
+    if (old) |source| for (source.hexes.items) |entry| {
+        var jump = entry;
+        jump.slot = try slots.owner(entry.slot);
+        try hexes.append(a, jump);
+    };
+    try slots.carry(&data);
+    if (d.powers.len != 0) try @import("../powers/power_inventory.zig").bind(a, &slots.list, d.powers, slots.income);
+    if (m.maps.power.device) |*actor| {
+        actor.slot = none;
+        if (m.tower(actor.owner)) |tower| {
+            for (slots.list.items, 0..) |item, i| {
+                if (item.owner != actor.owner) continue;
+                actor.slot = @intCast(i);
+                break;
+            } else {
+                actor.slot = @intCast(slots.list.items.len);
+                try slots.list.append(a, .{ .owner = tower.id, .attack = actor.attack(), .mode = .Close, .pos = tower.pos, .height = tower.terrain.height, .income = slots.income, .ready = 0 });
+            }
+        }
+    }
+    if (d.maps.shots.len != 0) {
+        const map_owner = @import("../maps/map_fire.zig").owner;
+        for (slots.list.items) |*item| {
+            if (item.owner != map_owner) continue;
+            item.sold = false;
+            break;
+        } else try slots.list.append(a, .{ .owner = map_owner, .attack = d.maps.shots[0].attack, .mode = .Strong, .pos = .{}, .income = slots.income, .ready = 0 });
+    }
+    if (d.maps.freeze != null or d.maps.events.len != 0) for (slots.list.items[0..data.firing]) |*weapon| {
+        const t = m.tower(weapon.owner) orelse continue;
+        if (@import("../maps/maps.zig").blocked(m, t)) weapon.muted_until = none;
+    };
+    if (data.encounters.len != 0) for (slots.list.items) |*weapon| {
+        const t = m.tower(weapon.owner) orelse continue;
+        weapon.category = d.shop[t.shop].category;
+    };
+    data.weapons = slots.list.items;
+    data.controls = slots.controls.items;
+    data.momentum = slots.momentum.items;
+    data.providers = slots.providers.items;
+    // ActivateSlowZoneOnAbility (1143090, 11439b0) affects new entrants
+    // as well as existing bloons. The three filters share a mutation ID.
+    for (m.abilities.slots.items) |*slot| {
+        if (slot.timer.until <= m.clock) continue;
+        for (slot.spec.effects) |e| if (e == .eclipse) {
+            const t = m.tower(slot.owner) orelse continue;
+            const z = e.eclipse;
+            try slots.zones.append(a, .{ .pos = t.pos, .until = slot.timer.until, .group = 1 << 63, .include = z.include, .exclude = z.exclude, .radius = z.radius, .scale = z.scale, .grow = false, .invisible = false });
+        };
+    }
+    data.zones = slots.zones.items;
+    data.effects = m.bank.statuses();
+    data.forests = slots.forests.items;
+    data.allies = slots.allies.items;
+    var w = try World.initPrepared(a, data, m.catalog.caches);
+    w.cursor_active = m.cursor != null;
+    for (slots.reordered.items) |group| {
+        const start = group.first - data.early;
+        for (group.slots, 0..) |slot, j| w.weapon_order.slots[start + j] = group.first + slot;
+    }
+    if (old) |source| {
+        w.weapon_order.restore(source.weapon_order, source.data.weapons, data.weapons);
+        w.factory = try source.factory.clone(a);
+        @memcpy(w.collision_axes, source.collision_axes);
+        w.collisions = try source.collisions.clone(a);
+        w.shot_factory = try source.shot_factory.clone(a);
+        for (w.shots.items, source.shots.items) |*current, previous| {
+            current.next_bloon_at_emit = previous.next_bloon_at_emit;
+            current.factory_slot = previous.factory_slot;
+            // Orbit projectiles share the damaging slot for ownership.
+            // Keep the display index across live rebinds and forks so
+            // these actors never enter normal projectile collision.
+            current.orbit_index = previous.orbit_index;
+            current.shred_hit = previous.shred_hit;
+        }
+    }
+    if (data.encounters.len != 0) try w.boss.restore(m, &w, old);
+    try @import("../towers/air/door_gunner.zig").bind(m, &w, slots.list.items[0..data.firing]);
+    w.map_speed = m.maps.gizmos.speed * m.powers.bloon_speed;
+    w.map_counters = m.maps.fire.counters;
+    if (m.maps.power.chip != null) w.map_power = &m.maps.power;
+    if (m.maps.power.device) |*actor| if (actor.slot != none) {
+        w.map_actor = actor;
+    };
+    if (m.overlap.spawned != 0) w.overlap = &m.overlap;
+    if (d.split.connected) {
+        w.junctions = try a.alloc(track.Cursor, paths.len);
+        if (old) |previous| {
+            @memcpy(w.junctions, previous.junctions);
+            if (m.ready_for_round) for (w.junctions) |*cursor| cursor.reset();
+        } else @memset(w.junctions, .{});
+    }
+    w.squadrons = slots.groups.items;
+    w.primordial = m.primordial;
+    w.variants = m.bank.values.items;
+    for (m.towers.items) |*t| if (m.profile(t).support.resistance) |r| {
+        if (w.resistance == null or r.chance > w.resistance.?.chance) w.resistance = r;
+    };
+    try @import("../towers/heroes/benjamin.zig").bind(m, &w);
+    try @import("../towers/abilities/blades.zig").bind(&w, m);
+    try @import("../towers/heroes/vigilante.zig").bind(&w, m);
+    @import("../bloons/leak.zig").bind(m, &w);
+    w.corvus = m.corvus;
+    if (w.corvus) |*manager| {
+        manager.slot = @import("../towers/abilities/casting.zig").primary(w.data.weapons[0..w.data.firing], manager.id) orelse return error.MissingSpirit;
+        const t = m.tower(manager.id) orelse return error.MissingSpirit;
+        manager.mode = t.mode orelse .First;
+        manager.reach = t.range;
+        manager.camo = t.camo;
+    }
+    w.rods = rods;
+    w.hexes = hexes;
+    if (old) |source| {
+        for (source.wards.items) |ward| {
+            if (m.tower(ward.owner) != null and ward.end > m.clock) try w.wards.append(a, ward);
+        }
+        if (source.blast) |blast| if (blast.until > m.clock and m.tower(blast.owner) != null) {
+            w.blast = blast;
+        };
+        if (source.spikes) |s| if (m.tower(s.owner) != null) {
+            w.spikes = try s.copy(a, try slots.owner(s.slot));
+        };
+        if (source.carpet) |r| if (m.tower(r.owner) != null) {
+            w.carpet = r;
+            w.carpet.?.slot = try slots.owner(r.slot);
+        };
+        if (source.strike) |c| if (m.tower(c.owner) != null) {
+            w.strike = c;
+            w.strike.?.slot = try slots.owner(c.slot);
+        };
+        if (source.single_out) |c| if (m.tower(c.owner) != null) {
+            w.single_out = c;
+            w.single_out.?.slot = try slots.owner(c.slot);
+        };
+        w.gust_until = source.gust_until;
+        w.effect_order = source.effect_order;
+        w.charged_until = source.charged_until;
+    }
+    try @import("../towers/necro.zig").bind(&w, slots.graves, old);
+    // Cleared after restoration. These slices may borrow the previous arena.
+    for (slots.machines.items) |*machine| machine.initial.queue = &.{};
+    w.data.shots = &.{};
+    w.data.bloons = &.{};
+    w.data.sentries = &.{};
+    w.data.economy.pickups = &.{};
+    w.data.economy.loans = &.{};
+    w.active = m.active;
+    try slots.cycles(&w);
+    for (m.towers.items) |*t| if (m.profile(t).streak) |rule| {
+        w.streak = .{ .id = t.id, .rule = rule };
+        if (old) |source| if (source.streak) |prev| if (prev.id == t.id) {
+            w.streak = prev;
+        };
+    };
+    for (m.towers.items) |*t| if (m.profile(t).magus) |*cfg| {
+        w.magus = .init(t.id, cfg);
+        if (old) |source| if (source.magus) |prev| if (prev.owner == t.id) {
+            w.magus = prev;
+        };
+    };
+    try @import("../economy/resupply.zig").bind(&w, m, old);
+    for (m.towers.items) |*t| if (m.profile(t).hooks) |*pool| {
+        const slot = @import("../towers/abilities/casting.zig").primary(w.data.weapons[0..w.data.firing], t.id) orelse return error.MissingHook;
+        var hooks = @import("../towers/grapple.zig").Manager{ .pool = pool, .slot = slot, .owner = t.id, .camo = t.camo };
+        if (old) |source| if (source.hooks) |prev| if (prev.owner == t.id) {
+            hooks.ready = prev.ready;
+            hooks.left = prev.left;
+        };
+        w.hooks = hooks;
+    };
+    if (m.data().geraldo != null) {
+        try @import("../towers/abilities/idol.zig").bind(&w, &m.geraldo, old);
+        try @import("../towers/rabbit.zig").bind(&w, m, old);
+    }
+    return w;
+}

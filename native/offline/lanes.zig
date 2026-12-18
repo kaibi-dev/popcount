@@ -12,8 +12,10 @@ pub fn Pool(comptime Work: type) type {
         threads: [max_jobs - 1]std.Thread = undefined,
         count: usize = 0,
         current: ?*Work = null,
-        ready: std.Io.Semaphore = .{},
-        finished: std.Io.Semaphore = .{},
+        // Workers consume permits while other lanes post completion. Keep
+        // the two concurrently written counters off each other's cache line.
+        ready: std.Io.Semaphore align(64) = .{},
+        finished: std.Io.Semaphore align(64) = .{},
         // Only the platform wait/wake operations are needed. Do not install
         // process signal handlers or a second scheduler inside a host DLL.
         waits: std.Io.Threaded = .init_single_threaded,

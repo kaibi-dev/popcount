@@ -26,94 +26,136 @@ pub const ProcessList = struct {
     pending: std.ArrayList(Entry) = .empty,
     locked: bool = false,
     effect_order: u64 = 0,
-    winds: std.AutoHashMapUnmanaged(u32, @import("../catalog/types/impact.zig").Wind) = .empty,
-    slow_zones: std.AutoHashMapUnmanaged(u32, std.ArrayList(SlowZone)) = .empty,
+    winds: Effects(@import("../catalog/types/impact.zig").Wind) = .{},
+    slow_zones: Effects(std.ArrayList(SlowZone)) = .{},
     // These are derived from each world's storage, including after a clone.
     bloons: Index = .{},
     shots: Index = .{},
 
-    // IDs normally increase by one. Keep the full ID beside the dense
-    // position so retired registrations cannot alias a reused slot. Sparse
-    // imports and long-lived actors spanning a wrap spill only on collision.
+    // Keep the full ID beside its dense position. Multiplying by an odd
+    // constant spreads consecutive IDs across the ring. Sparse imports probe adjacent slots.
     const Index = struct {
         const Slot = struct { id: u32 = 0, pos: u32 = none };
         slots: []Slot = &.{},
-        overflow: std.AutoHashMapUnmanaged(u32, u32) = .empty,
         count: usize = 0,
         duplicates: bool = false,
 
-        inline fn slot(self: *const Index, id: u32) *Slot {
-            return &self.slots[id & (self.slots.len - 1)];
+        inline fn home(id: u32, mask: usize) usize {
+            return ((id ^ (id >> 16)) *% 0x9e3779b9) & mask;
+        }
+
+        inline fn locate(self: *const Index, id: u32) usize {
+            const mask = self.slots.len - 1;
+            var i = home(id, mask);
+            while (self.slots[i].pos != none and self.slots[i].id != id) i = (i + 1) & mask;
+            return i;
         }
 
         pub inline fn get(self: *const Index, id: u32) ?u32 {
-            if (self.slots.len == 0) return null;
-            const cell = self.slot(id);
-            if (cell.id == id and cell.pos != none) return cell.pos;
-            return if (self.overflow.count() == 0) null else self.overflow.get(id);
+            if (self.count == 0) return null;
+            const pos = self.slots[self.locate(id)].pos;
+            return if (pos != none) pos else null;
         }
 
         fn grow(self: *Index, a: Allocator) !void {
             const old = self.slots;
-            self.slots = try a.alloc(Slot, @max(256, old.len * 2));
+            self.slots = try a.alloc(Slot, @max(32, old.len * 2));
             @memset(self.slots, .{});
-            // Doubling preserves distinct low bits. Existing overflow keys
-            // stay in the fallback until their owners retire.
             for (old) |cell| if (cell.pos != none) {
-                self.slot(cell.id).* = cell;
+                self.slots[self.locate(cell.id)] = cell;
             };
             a.free(old);
         }
 
         pub fn put(self: *Index, a: Allocator, id: u32, pos: usize) !void {
             if (self.count >= self.slots.len / 2) try self.grow(a);
-            const cell = self.slot(id);
-            if (cell.pos != none and cell.id == id) {
-                self.duplicates = true;
-                cell.pos = @intCast(pos);
-                return;
-            }
-            if (self.overflow.count() != 0) {
-                if (self.overflow.getPtr(id)) |prior| {
-                    self.duplicates = true;
-                    prior.* = @intCast(pos);
-                    return;
-                }
-            }
-            if (cell.pos == none) {
-                cell.* = .{ .id = id, .pos = @intCast(pos) };
-            } else try self.overflow.put(a, id, @intCast(pos));
-            self.count += 1;
+            const cell = &self.slots[self.locate(id)];
+            if (cell.pos == none) self.count += 1 else self.duplicates = true;
+            cell.* = .{ .id = id, .pos = @intCast(pos) };
         }
 
         pub fn move(self: *Index, id: u32, pos: usize) void {
-            const cell = self.slot(id);
-            if (cell.id == id and cell.pos != none) {
-                cell.pos = @intCast(pos);
-            } else self.overflow.getPtr(id).?.* = @intCast(pos);
+            const cell = &self.slots[self.locate(id)];
+            std.debug.assert(cell.pos != none);
+            cell.pos = @intCast(pos);
         }
 
         pub fn remove(self: *Index, id: u32) void {
-            const cell = self.slot(id);
-            if (cell.id == id and cell.pos != none) {
-                cell.pos = none;
-            } else if (!self.overflow.remove(id)) return;
+            if (self.count == 0) return;
+            const mask = self.slots.len - 1;
+            var hole = self.locate(id);
+            if (self.slots[hole].pos == none) return;
             self.count -= 1;
+            // Shift only keys whose probe crossed the hole. Bounded load
+            // ensures we find an empty cell even after repeated turnover.
+            var i = (hole + 1) & mask;
+            while (self.slots[i].pos != none) : (i = (i + 1) & mask) {
+                const start = home(self.slots[i].id, mask);
+                if (((hole -% start) & mask) >= ((i -% start) & mask)) continue;
+                self.slots[hole] = self.slots[i];
+                hole = i;
+            }
+            self.slots[hole].pos = none;
         }
 
         pub fn reset(self: *Index, a: Allocator, items: anytype) !void {
             @memset(self.slots, .{});
-            self.overflow.clearRetainingCapacity();
             self.count = 0;
             self.duplicates = false;
             for (items, 0..) |*item, i| try self.put(a, item.id, i);
         }
     };
 
+    // Effects are uncommon. Only their owners pay for a payload, and the
+    // active registration order lives in the process list, not this array.
+    fn Effects(comptime T: type) type {
+        return struct {
+            const Self = @This();
+            const Item = struct { id: u32, value: T };
+            index: Index = .{},
+            entries: std.ArrayList(Item) = .empty,
+
+            pub fn getPtr(self: *const Self, id: u32) ?*T {
+                return &self.entries.items[self.index.get(id) orelse return null].value;
+            }
+
+            pub fn get(self: *const Self, id: u32) ?T {
+                return (self.getPtr(id) orelse return null).*;
+            }
+
+            pub fn contains(self: *const Self, id: u32) bool {
+                return self.index.get(id) != null;
+            }
+
+            pub fn put(self: *Self, a: Allocator, id: u32, value: T) !void {
+                if (self.getPtr(id)) |prior| {
+                    prior.* = value;
+                    return;
+                }
+                try self.entries.ensureUnusedCapacity(a, 1);
+                try self.index.put(a, id, self.entries.items.len);
+                self.entries.appendAssumeCapacity(.{ .id = id, .value = value });
+            }
+
+            pub fn remove(self: *Self, id: u32) ?T {
+                const i = self.index.get(id) orelse return null;
+                self.index.remove(id);
+                const item = self.entries.swapRemove(i);
+                if (i < self.entries.items.len) self.index.move(self.entries.items[i].id, i);
+                return item.value;
+            }
+
+            fn clone(self: *const Self, a: Allocator) !Self {
+                var copy = Self{ .entries = try self.entries.clone(a) };
+                try copy.index.reset(a, copy.entries.items);
+                return copy;
+            }
+        };
+    }
+
     pub fn clone(list: *const ProcessList, a: Allocator) !ProcessList {
-        var zones = try list.slow_zones.clone(a);
-        var it = zones.valueIterator();
-        while (it.next()) |state| state.* = try state.clone(a);
+        const zones = try list.slow_zones.clone(a);
+        for (zones.entries.items) |*item| item.value = try item.value.clone(a);
         return .{
             .alloc = a,
             .active = try list.active.clone(a),
@@ -195,8 +237,8 @@ pub const ProcessList = struct {
         for (list.active.items) |entry| {
             switch (entry) {
                 .bloon => |id| if (list.bloons.get(id) == null) {
-                    if (list.slow_zones.fetchRemove(id)) |removed| {
-                        var zones = removed.value;
+                    if (list.slow_zones.remove(id)) |removed| {
+                        var zones = removed;
                         zones.deinit(list.alloc);
                     }
                     continue;
@@ -410,4 +452,24 @@ test "shot index refreshes on external compaction and preserves last duplicate" 
     try std.testing.expectEqual(1, list.shots.get(9000).?);
     try list.syncShots(items[2..]);
     try std.testing.expectEqual(null, list.shots.get(5));
+}
+
+test "sparse effect IDs survive wrapped clusters, swap removal and cloning" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var effects = ProcessList.Effects(u32){};
+    for (0..120) |i| try effects.put(a, @intCast(i * 256 + 7), @intCast(i));
+    var copy = try effects.clone(a);
+    for (0..120) |i| {
+        const id: u32 = @intCast(i * 256 + 7);
+        if (i % 3 == 1) try std.testing.expectEqual(i, copy.remove(id).?);
+    }
+    for (0..120) |i| {
+        const id: u32 = @intCast(i * 256 + 7);
+        try std.testing.expectEqual(i, effects.get(id).?);
+        if (i % 3 == 1) {
+            try std.testing.expect(!copy.contains(id));
+        } else try std.testing.expectEqual(i, copy.get(id).?);
+    }
 }

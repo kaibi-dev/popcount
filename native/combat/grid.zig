@@ -59,11 +59,21 @@ const Bounds = struct {
     bottom: i32 = -1,
 };
 
+// Map a sparse set of cells back into the game's distance/tie order.
+// In particular the last shell in a query need not be complete.
+const ranks = blk: {
+    @setEvalBranchQuota(50000);
+    var table: [2 * height + 1][2 * width + 1]u16 = undefined;
+    for (order.neighbors, 0..) |d, i| table[d.dy + height][d.dx + width] = i;
+    break :blk table;
+};
+
 pub const Grid = struct {
     cells: []Bucket = &.{},
     occupied: []u16 = &.{},
     count: usize = 0,
     bounds: Bounds = .{},
+    rows: [height]u64 = @splat(0),
     entries: std.ArrayList(Entry) = .empty,
 
     fn init(grid: *Grid, a: std.mem.Allocator) !void {
@@ -74,7 +84,7 @@ pub const Grid = struct {
 
     pub fn clone(grid: *const Grid, a: std.mem.Allocator) !Grid {
         if (grid.count == 0) return .{};
-        var copy = Grid{ .count = grid.count, .bounds = grid.bounds, .entries = try grid.entries.clone(a) };
+        var copy = Grid{ .count = grid.count, .bounds = grid.bounds, .rows = grid.rows, .entries = try grid.entries.clone(a) };
         try copy.init(a);
         @memcpy(copy.occupied[0..grid.count], grid.occupied[0..grid.count]);
         for (grid.occupied[0..grid.count]) |i| copy.cells[i] = grid.cells[i];
@@ -97,7 +107,10 @@ pub const Grid = struct {
     // CollisionGrid.Fill (2abf670) and Bucket.Add (2a86fd0). Link each
     // bucket in source order, recycling only cells occupied last frame.
     pub fn beginFill(grid: *Grid, alloc: std.mem.Allocator, capacity: usize) !void {
-        for (grid.occupied[0..grid.count]) |i| grid.cells[i] = .{};
+        for (grid.occupied[0..grid.count]) |i| {
+            grid.cells[i] = .{};
+            grid.rows[i / width] = 0;
+        }
         grid.count = 0;
         grid.bounds = .{};
         grid.entries.clearRetainingCapacity();
@@ -123,6 +136,7 @@ pub const Grid = struct {
             // native grid wraps out-of-range x positions into other rows.
             const x = k % width;
             const y = k / width;
+            grid.rows[y] |= @as(u64, 1) << @intCast(x);
             grid.bounds.left = @min(grid.bounds.left, x);
             grid.bounds.right = @max(grid.bounds.right, x);
             grid.bounds.top = @min(grid.bounds.top, y);
@@ -172,7 +186,7 @@ pub const Grid = struct {
         const r = query_reach[half];
         const b = grid.bounds;
         const outside = x + r < b.left or x - r > b.right or y + r < b.top or y - r > b.bottom;
-        return .{
+        var q = Query{
             .grid = grid,
             .pos = pos,
             .x = x,
@@ -182,6 +196,8 @@ pub const Grid = struct {
             .span = span(size),
             .end = if (grid.count == 0 or outside) 0 else @min(side * side, order.neighbors.len),
         };
+        if (q.end >= 25 and q.end <= 256) q.collect(r);
+        return q;
     }
 };
 
@@ -199,6 +215,38 @@ test "MOAB exclusion changes the search before distance filtering" {
     try std.testing.expectEqual(@as(?usize, 0), threshold.candidate());
 }
 
+test "occupied masks preserve neighbor ties, clipped shells and covered cells" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var grid = Grid{};
+    try grid.beginFill(a, area);
+    for (0..area) |i| {
+        if (i % 3 == 0) continue;
+        grid.add(@intCast(i), .{
+            .x = @as(f32, @floatFromInt(10 * (i % width))) - 199,
+            .y = @as(f32, @floatFromInt(10 * (i / width))) - 166,
+        }, if (i % 5 == 0) 5 else 40);
+    }
+    const copy = try grid.clone(a);
+    try grid.beginFill(a, 0);
+    for (grid.rows) |row| try std.testing.expectEqual(@as(u64, 0), row);
+    for ([_]Vec{ .{}, .{ .x = -224, .y = -161 }, .{ .x = 194, .y = 183 } }) |p| {
+        for (2..8) |half| {
+            var masked = copy.query(p, @floatFromInt(half * 10), true, false);
+            var linear = masked;
+            linear.words = 0;
+            linear.end = (2 * half + 1) * (2 * half + 1);
+            while (linear.candidate()) |i| {
+                try std.testing.expectEqual(i, masked.candidate().?);
+                try std.testing.expectEqual(linear.bucket, masked.bucket);
+                try std.testing.expectEqual(linear.covered, masked.covered);
+            }
+            try std.testing.expectEqual(null, masked.candidate());
+        }
+    }
+}
+
 pub const Query = struct {
     grid: *const Grid,
     pos: Vec,
@@ -212,6 +260,29 @@ pub const Query = struct {
     current: u32 = none,
     covered: bool = false,
     bucket: usize = 0,
+    masks: [4]u64 = @splat(0),
+    words: u4 = 0,
+
+    fn collect(q: *Query, r: i32) void {
+        const b = q.grid.bounds;
+        const left: u6 = @intCast(@max(b.left, q.x - r));
+        const right: u6 = @intCast(@min(b.right, q.x + r) + 1);
+        const columns = (@as(u64, 1) << right) - (@as(u64, 1) << left);
+        var y = @max(b.top, q.y - r);
+        const bottom = @min(b.bottom, q.y + r);
+        while (y <= bottom) : (y += 1) {
+            var row = q.grid.rows[@intCast(y)] & columns;
+            while (row != 0) : (row &= row - 1) {
+                const x: i32 = @ctz(row);
+                const rank = ranks[@intCast(y - q.y + height)][@intCast(x - q.x + width)];
+                if (rank >= q.end) continue;
+                q.masks[rank / 64] |= @as(u64, 1) << @truncate(rank);
+                q.words |= @as(u4, 1) << @intCast(rank / 64);
+            }
+        }
+        // No linear scan remains once the occupied ranks have been collected.
+        q.end = 0;
+    }
 
     // CollisionState.MoveNext (2ac0880). Its first cell bypasses the
     // broad circle, as do fully enclosed cells. Additional blimp circles
@@ -238,9 +309,19 @@ pub const Query = struct {
                 if (i == none) continue;
                 return i;
             }
-            if (q.cursor == q.end) return null;
-            const d = order.neighbors[q.cursor];
-            q.cursor += 1;
+            const rank = if (q.words != 0) blk: {
+                const word: usize = @ctz(q.words);
+                const bits = &q.masks[word];
+                const rank = word * 64 + @ctz(bits.*);
+                bits.* &= bits.* - 1;
+                if (bits.* == 0) q.words &= q.words - 1;
+                break :blk rank;
+            } else blk: {
+                if (q.cursor == q.end) return null;
+                q.cursor += 1;
+                break :blk q.cursor - 1;
+            };
+            const d = order.neighbors[rank];
             const x = q.x + d.dx;
             const y = q.y + d.dy;
             if (x < 0 or x >= width or y < 0 or y >= height) continue;
@@ -250,7 +331,7 @@ pub const Query = struct {
             if (bucket.span <= 0 or @max(d.dx, d.dy) - q.span > bucket.span) continue;
             const cx: f32 = @floatFromInt(10 * x + 5);
             const cy: f32 = @floatFromInt(10 * y + 5);
-            q.covered = q.cursor == 1 or (q.pos.x - q.radius < cx - extent and cx + extent < q.pos.x + q.radius and
+            q.covered = rank == 0 or (q.pos.x - q.radius < cx - extent and cx + extent < q.pos.x + q.radius and
                 q.pos.y - q.radius < cy - extent and cy + extent < q.pos.y + q.radius);
             q.current = bucket.head;
         }

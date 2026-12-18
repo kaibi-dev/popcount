@@ -188,10 +188,26 @@ pub fn move(b: *Bloon, world: anytype) !bool {
     if (b.sky.len != 0) b.zone_scale *= b.sky[0].scale(world.clock);
     if (world.wards.items.len != 0) b.zone_scale *= @import("../towers/abilities/ward.zig").scale(world, b.pos, world.data.layers[b.layer]);
     b.revealed = false;
+    if (world.data.zones.len != 0 or world.process_list.slow_zones.entries.items.len != 0 or b.zone_blocks_growth)
+        try updateZones(b, world);
+    // Bloon.Process (12f42b0) moves and checks leaks before the
+    // attached Grow.Process (1350df0) can replace the active model.
+    // Damage already resolved this tick still affects movement.
+    if (!advancePosition(b, world)) return false;
+    // Grow.Process (1350df0) records the override before checking
+    // blockers. An intermediate layer skipped by a hit never runs
+    // this callback. CreatedChildren (1362320) copies prior colors.
+    if (world.data.layers[b.layer].override_child != null) b.growth_origin = b.layer;
+    if (b.regrow_in != 0 and !b.growth_blocked and !b.zone_blocks_growth) grow(b, world);
+    return true;
+}
+
+fn updateZones(b: *Bloon, world: anytype) !void {
     var grow_zone = false;
     const prior = world.data.layers[b.layer];
     const active = &world.process_list.slow_zones;
-    if (active.getPtr(b.id)) |entries| {
+    var current = active.getPtr(b.id);
+    if (current) |entries| {
         var kept: usize = 0;
         for (entries.items) |e| {
             for (world.data.zones) |z| {
@@ -208,15 +224,17 @@ pub fn move(b: *Bloon, world: anytype) !bool {
         if (zone.camo_block) b.revealed = true;
         grow_zone = grow_zone or (zone.grow and prior.grow_frames != 0);
         if (zone.scale == 1) continue;
-        const state = try active.getOrPut(world.alloc, b.id);
-        if (!state.found_existing) state.value_ptr.* = .empty;
-        for (state.value_ptr.items) |e| {
+        if (current == null) {
+            try active.put(world.alloc, b.id, .empty);
+            current = active.getPtr(b.id).?;
+        }
+        for (current.?.items) |e| {
             if (std.meta.eql(e.zone, zone)) break;
-        } else try state.value_ptr.append(world.alloc, .{ .zone = zone });
+        } else try current.?.append(world.alloc, .{ .zone = zone });
     }
     // BloonEnter (10c0f80) inserts a new mutator ahead of the older
     // one. BloonExit (10c1050) removes that particular source.
-    if (active.get(b.id)) |entries| {
+    if (current) |entries| {
         var groups: u64 = 0;
         var zones = std.mem.reverseIterator(entries.items);
         while (zones.next()) |e| {
@@ -226,16 +244,6 @@ pub fn move(b: *Bloon, world: anytype) !bool {
         }
     }
     try status.growthZone(world, b, grow_zone);
-    // Bloon.Process (12f42b0) moves and checks leaks before the
-    // attached Grow.Process (1350df0) can replace the active model.
-    // Damage already resolved this tick still affects movement.
-    if (!advancePosition(b, world)) return false;
-    // Grow.Process (1350df0) records the override before checking
-    // blockers. An intermediate layer skipped by a hit never runs
-    // this callback. CreatedChildren (1362320) copies prior colors.
-    if (world.data.layers[b.layer].override_child != null) b.growth_origin = b.layer;
-    if (b.regrow_in != 0 and !b.growth_blocked and !b.zone_blocks_growth) grow(b, world);
-    return true;
 }
 
 fn grow(b: *Bloon, world: anytype) void {
@@ -255,15 +263,15 @@ pub fn speedFrames(b: *const Bloon, layer: Layer) f32 {
 }
 
 fn advancePosition(b: *Bloon, world: anytype) bool {
-    var path = world.data.paths[b.path];
-    const layer = world.data.layers[b.layer];
+    var path = &world.data.paths[b.path];
+    const layer = &world.data.layers[b.layer];
     if (b.effects.len > 0) b.elapsed += 1;
     // PatsBigSqueezeWind.Process (135b5f0) returns children to their
     // own path distances. The stun continues on a separate clock.
     if (b.squeeze_until != 0) {
         if (world.tick < b.squeeze_until) return true;
         b.invulnerable = false;
-        b.affect(path, layer);
+        if (path.effects.len != 0) b.affect(path.*, layer.*);
         const to = path.point(world.caches[b.path], b.distance);
         const z = geometry.trackHeight(b, world);
         const dz = z - geometry.height(b, world);
@@ -274,7 +282,7 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
         b.squeeze_until = 0;
     }
     if (b.lift != null) return true;
-    if (b.trance) |*state| if (@import("../towers/heroes/trance.zig").move(state, b, world, layer)) return true;
+    if (b.trance) |*state| if (@import("../towers/heroes/trance.zig").move(state, b, world, layer.*)) return true;
     if (b.held_by != model.none) return true;
     if (b.wind_step > 0) {
         if (world.process_list.winds.contains(b.id)) return true;
@@ -298,13 +306,13 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     if (world.clock < b.idol_stun) b.zone_scale = 0;
     if (world.clock < b.shove_until) b.zone_scale *= b.shove_factor;
     if (world.boss.actors.items.len != 0) b.zone_scale *= @import("../boss/runtime.zig").motion(world, b);
-    const speed = speedFrames(b, layer);
+    const speed = speedFrames(b, layer.*);
     const step = speed * b.track_speed * world.map_speed;
     b.distance += step;
     if (b.distance < 0 and path.previous.len == 0) b.distance = 0;
     if ((b.distance >= path.length and path.next.len > 0) or b.distance < 0) {
         if (!track.Cursor.route(world.junctions, world.data.paths, &b.path, &b.distance, layer.moab)) return false;
-        path = world.data.paths[b.path];
+        path = &world.data.paths[b.path];
         b.invulnerable = false;
         b.track_speed = 1;
     }
@@ -312,7 +320,11 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     // Bloon.Process (12f42b0) applies the entrance floor after routing.
     // Split siblings can start behind it even with positive velocity.
     if (layer.radius * 1.25 + b.distance <= path.spawn) b.distance = path.spawn - layer.radius * 1.25;
-    b.pos = path.point(world.caches[b.path], b.distance);
+    const cache = world.caches[b.path];
+    if (cache.count != 0) {
+        const p = cache.sample(b.distance);
+        b.pos = .{ .x = p.x, .y = p.y - 4 };
+    } else b.pos = path.point(cache, b.distance);
     b.altitude = null;
     if (layer.circles.len != 0) {
         var delta = path.heading(b.distance) - b.rotation;
@@ -321,7 +333,7 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
         b.orient(b.rotation + delta * std.math.clamp(step * 0.5, 0, 1));
         world.collisionAxis(b.layer).* = b.axis;
     }
-    b.affect(path, layer);
+    if (path.effects.len != 0) b.affect(path.*, layer.*);
     if (b.encounter != model.none and world.boss.actor(b).invulnerable) b.invulnerable = true;
     return true;
 }
@@ -433,6 +445,8 @@ pub fn selectRemaining(world: anytype, w: model.Weapon, a: *const model.Attack, 
 }
 
 fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32, seen: []const u32, lineage: bool, preference: []const u64) ?Aim {
+    if (world.targets.range.enabled and world.fires.items.len == 0 and !a.global and !a.shared and
+        a.reach >= 0 and !world.targets.range.overlaps(w.pos, a.reach)) return null;
     var target: ?Aim = null;
     var best: f32 = std.math.inf(f32);
     var danger: f32 = -std.math.inf(f32);

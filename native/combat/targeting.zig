@@ -3,6 +3,8 @@
 //! These indices are frame-local. They never outlive the movement compaction.
 const std = @import("std");
 const Path = @import("../core/track.zig").Path;
+const Vec = @import("../core/track.zig").Vec;
+const Cache = @import("../core/track.zig").Cache;
 const Iterator = @import("../sim/factory.zig").Iterator;
 const none = std.math.maxInt(u32);
 
@@ -24,11 +26,91 @@ const skip_moab = 1;
 const skip_camo = 2;
 const Lane = [4]Ends;
 
+test "static range batches retain exact boundary hits and partial groups" {
+    var range = Range{};
+    defer range.groups.deinit(std.testing.allocator);
+    try range.reset(std.testing.allocator, 5);
+    try std.testing.expect(!range.overlaps(.{}, 100));
+    for (0..4) |i| range.add(i, .{ .x = if (i < 2) -50 else 50 }, false);
+    try std.testing.expect(!range.overlaps(.{}, 47.999));
+    try std.testing.expect(range.overlaps(.{}, 48));
+    range.add(4, .{ .y = 41 }, true);
+    try std.testing.expect(!range.overlaps(.{}, 0.999));
+    try std.testing.expect(range.overlaps(.{}, 1));
+    try std.testing.expect(!range.overlaps(.{ .x = 200 }, 100));
+}
+
+// Only reject whole searches. The scalar selector still owns factory order,
+// exact ties, visibility, and all per-target side effects. Four centers fit
+// one SIMD register per axis and the same proxies serve every static tower.
+const Floats = @Vector(4, f32);
+const Group = struct {
+    x: [4]f32 align(16),
+    y: [4]f32 align(16),
+    margin: [4]f32 align(16),
+};
+
+pub const Range = struct {
+    groups: std.ArrayList(Group) = .empty,
+    enabled: bool = false,
+    min: Vec = .{},
+    max: Vec = .{},
+    margin: f32 = 2,
+
+    fn reset(r: *Range, a: std.mem.Allocator, count: usize) !void {
+        r.groups.clearRetainingCapacity();
+        try r.groups.ensureTotalCapacity(a, (count + 3) / 4);
+        r.enabled = true;
+        r.margin = 2;
+    }
+
+    fn add(r: *Range, n: usize, p: Vec, blimp: bool) void {
+        const margin: f32 = if (blimp) 40 else 2;
+        r.margin = @max(r.margin, margin);
+        if (n == 0) {
+            r.min = p;
+            r.max = p;
+        } else {
+            r.min.x = @min(r.min.x, p.x);
+            r.min.y = @min(r.min.y, p.y);
+            r.max.x = @max(r.max.x, p.x);
+            r.max.y = @max(r.max.y, p.y);
+        }
+        // Duplicate the first point in the unfilled tail lanes.
+        if (n % 4 == 0) {
+            r.groups.appendAssumeCapacity(.{ .x = @splat(p.x), .y = @splat(p.y), .margin = @splat(margin) });
+        } else {
+            const group = &r.groups.items[n / 4];
+            group.x[n % 4] = p.x;
+            group.y[n % 4] = p.y;
+            group.margin[n % 4] = margin;
+        }
+    }
+
+    pub fn overlaps(r: *const Range, pos: Vec, reach: f32) bool {
+        if (r.groups.items.len == 0) return false;
+        // Use the same subtraction and squared limit as selectRanked.
+        // Expanding the bounds with addition can round the other way.
+        const dx = std.math.clamp(pos.x, r.min.x, r.max.x) - pos.x;
+        const dy = std.math.clamp(pos.y, r.min.y, r.max.y) - pos.y;
+        const limit = reach + r.margin;
+        if (dx * dx + dy * dy > limit * limit) return false;
+        for (r.groups.items) |*group| {
+            const x = @as(Floats, group.x) - @as(Floats, @splat(pos.x));
+            const y = @as(Floats, group.y) - @as(Floats, @splat(pos.y));
+            const radii = @as(Floats, group.margin) + @as(Floats, @splat(reach));
+            if (@reduce(.Or, x * x + y * y <= radii * radii)) return true;
+        }
+        return false;
+    }
+};
+
 pub const Frame = struct {
     lanes: []Lane,
     heads: Lane = @splat(.{}),
     count: ?usize = null,
     segments: []const @import("seeking.zig").Bracket = &.{},
+    range: Range = .{},
 
     pub fn init(a: std.mem.Allocator, lanes: usize) !Frame {
         return .{ .lanes = try a.alloc(Lane, lanes) };
@@ -36,19 +118,41 @@ pub const Frame = struct {
 
     // Path.FindBestBloon (12adca0) compares exact distance within a lane.
     // The source has separate tables for attacks ignoring camo and blimps.
-    pub fn begin(self: *Frame, comptime Bloon: type, comptime Layer: type, items: []const Bloon, factory: Iterator, layers: []const Layer, paths: []const Path) void {
+    pub fn begin(self: *Frame, comptime Bloon: type, comptime Layer: type, items: []const Bloon, factory: Iterator, layers: []const Layer, paths: []const Path, caches: []const Cache, a: std.mem.Allocator) !void {
         self.count = items.len;
         self.heads = @splat(.{});
+        self.range.enabled = false;
+        if (caches.len != 0) try self.range.reset(a, items.len);
         if (items.len == 0) return;
         @memset(self.lanes, @splat(.{}));
         var order = factory;
+        var n: usize = 0;
+        var distinct: usize = 0;
         while (order.next()) |i| {
             const b = &items[i];
-            if (b.hp == 0 or b.offTrack()) continue;
+            if (b.hp == 0) continue;
+            if (b.offTrack()) {
+                self.range.enabled = false;
+                continue;
+            }
             const layer = &layers[b.layer];
+            if (self.range.enabled) {
+                self.range.add(n, paths[b.path].center(caches[b.path], b.distance), layer.circles.len != 0);
+                n += 1;
+            }
             const lane = &self.lanes[b.path];
+            // All filters give the same answer until a disallowed actor
+            // appears. Split the proxy tables only at that first divergence.
+            const flags_here = @as(usize, @intFromBool(layer.moab)) | (@as(usize, @intFromBool(layer.camo)) << 1);
+            const next = distinct | flags_here;
+            if (next != distinct) {
+                for (self.lanes) |*other| {
+                    for (0..4) |f| other[f] = other[f & distinct];
+                }
+                distinct = next;
+            }
             inline for (0..4) |flags| {
-                if (!(flags & skip_moab != 0 and layer.moab or flags & skip_camo != 0 and layer.camo)) {
+                if (flags & distinct == flags and flags & flags_here == 0) {
                     const ends = &lane[flags];
                     if (ends.first == none or items[ends.first].distance < b.distance) ends.first = @intCast(i);
                     if (ends.last == none or items[ends.last].distance > b.distance) ends.last = @intCast(i);
@@ -56,6 +160,9 @@ pub const Frame = struct {
                 }
             }
         }
+        if (distinct != 3) for (self.lanes) |*lane| {
+            for (0..4) |f| lane[f] = lane[f & distinct];
+        };
         if (self.lanes.len == 1) {
             self.heads = self.lanes[0];
             return;

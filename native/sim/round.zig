@@ -40,7 +40,7 @@ fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
             continue;
         }
         if (between_rounds and !self.attack(shot.attack).absolute_age) continue;
-        self.record(.collision, shot, index, null, null, null);
+        if (self.events != null) self.record(.collision, shot, index, null, null, null);
         try projectile.checkCollisions(shot, self);
     }
     try self.collisions.beginFill(self.alloc, self.bloons.items.len);
@@ -190,7 +190,10 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
     try collisionsPass(self, false);
     // The first proxy must reflect collision survivors. Otherwise two
     // survivors in one 7-unit bracket can tie behind a destroyed leader.
-    if (self.data.firing > 0) self.targets.begin(Bloon, model.Layer, self.bloons.items, self.factoryOrder(), self.data.layers, self.data.paths);
+    if (self.data.firing > 0) {
+        const static = self.cached and self.data.firing > 1 and self.hooks == null and self.map_actor == null and self.data.early == 0;
+        try self.targets.begin(Bloon, model.Layer, self.bloons.items, self.factoryOrder(), self.data.layers, self.data.paths, if (static) self.caches else &.{}, self.alloc);
+    }
     var pending = try reserveWave(self);
     if (self.hooks) |*hooks| try @import("../towers/grapple.zig").advanceManager(hooks, self);
     if (self.map_actor) |actor| try @import("../maps/map_actor.zig").advance(actor, self);
@@ -198,6 +201,11 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         const cycle = &self.cycles[i];
         if (cycle.child != .absent) cycle.child = .paused;
         const w = &self.data.weapons[i];
+        // A special controller or an emission can move, split, or lift a
+        // target before the next weapon. Only share the read-only prefix.
+        if (self.targets.range.enabled and (self.fires.items.len != 0 or cycle.bird != null or
+            w.air != model.none or w.scrapper != model.none or w.shove != null or w.sky != null or
+            w.activation != null or cycle.delayed != null)) self.targets.range.enabled = false;
         if (i < self.data.early) {
             try ability.fireSlot(self, i);
             continue;
@@ -272,6 +280,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             }
         }
     }
+    self.targets.range.enabled = false;
     if (self.data.streams) |s| try @import("../combat/streams.zig").advance(s, self);
     if (self.check_psi) @import("../towers/heroes/psi.zig").cap(self);
     return pending;
@@ -382,7 +391,7 @@ fn moveBloon(self: *World, i: usize) !void {
         // another full interval on the following turn.
         try status.update(self, i, elapsed + 1, .after_move);
     }
-    self.record(.movement, null, i, i, null, null);
+    if (self.events != null) self.record(.movement, null, i, i, null, null);
 }
 
 fn process(self: *World, comptime between_rounds: bool) !void {
@@ -406,7 +415,7 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                     continue;
                 }
                 try projectile.travel(shot, self);
-                self.record(.travel, shot, i, null, null, null);
+                if (self.events != null) self.record(.travel, shot, i, null, null, null);
                 if (between_rounds or shot.pierce <= 0 or shot.ttl == 0) continue;
                 const seek = self.attack(shot.attack).get(.seek) orelse continue;
                 if (flight.deferred(seek)) flight.process(seek, self, shot, self.brackets.items);
@@ -575,13 +584,15 @@ pub fn advanceBound(self: *World, m: ?*const Match) !void {
         self.rebind = true;
     };
     if (self.recovery) |*q| @import("../bloons/leak.zig").advance(q, self);
-    ability.advanceTimers(self);
+    if (self.timers.len != 0) ability.advanceTimers(self);
     if (self.data.economy.farms.len != 0 or self.economy.pickups.items.len != 0) try economy.advance(&self.economy, self);
     for (self.blades) |*entry| try @import("../towers/abilities/blades.zig").advance(entry, self);
     if (self.supplies.items.len != 0) try @import("../economy/resupply.zig").advance(self);
     for (self.squadrons) |*s| s.advance(self);
-    const pending = try combat(self, m);
-    try move(self, pending);
+    if (!emptyWave(self)) {
+        const pending = try combat(self, m);
+        try move(self, pending);
+    }
     try self.process_list.unlock();
     self.fire_count += self.fires.items.len;
     self.economy.settle(self);
@@ -603,4 +614,19 @@ pub fn advanceBound(self: *World, m: ?*const Match) !void {
         try ability.trigger(self, .end);
         economy.finish(&self.economy, self);
     }
+}
+
+// Empty gaps with no registered behavior can advance without a combat pass.
+// Keep the ordinary tick/flush/timer and round-end paths, including the tick
+// that crosses a factory epoch or actually reserves the next wave.
+fn emptyWave(w: *const World) bool {
+    return w.weapon_order.slots.len == 0 and w.bloons.items.len == 0 and w.shots.items.len == 0 and
+        w.cursor < w.data.schedule.len and w.data.schedule[w.cursor].frame > w.frame and
+        w.created.items.len == 0 and w.process_list.active.items.len == 0 and w.process_list.pending.items.len == 0 and
+        w.shot_factory.slots.items.len == 0 and w.shot_factory.epoch == w.tick / 60 and w.collisions.count == 0 and
+        w.sentries.items.len == 0 and w.boss.actors.items.len == 0 and w.forests.len == 0 and
+        w.idols.len == 0 and w.wards.items.len == 0 and w.hexes.items.len == 0 and w.rods.items.len == 0 and
+        w.gust_until <= w.clock and w.charged_until <= w.clock and !w.dragging and w.spikes == null and
+        w.carpet == null and w.strike == null and w.single_out == null and w.magus == null and w.corvus == null and
+        w.hooks == null and w.map_actor == null and w.data.streams == null and !w.check_psi and w.brackets.items.len == 0;
 }

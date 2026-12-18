@@ -125,7 +125,7 @@ fn nearest(m: *Match, source: *const Tower, e: *const Effect) !void {
         candidates[n] = .{ .id = t.id, .distance = t.pos.sub(source.pos).len2() };
         n += 1;
     }
-    std.mem.sort(Candidate, candidates[0..n], {}, Candidate.before);
+    @import("../core/stable_sort.zig").sort(Candidate, candidates[0..n], {}, Candidate.before);
     const club = e.* == .club;
     const duration, const limit = switch (e.*) {
         .club => |q| .{ q.duration, q.count - 1 },

@@ -35,7 +35,7 @@ pub fn group(alloc: std.mem.Allocator, setups: []air.Setup) !void {
         if (flight.config.grouping) try members.append(alloc, @intCast(index));
     }
     if (members.items.len < 2) return;
-    std.mem.sort(u32, members.items, @as([]const air.Setup, setups), earlier);
+    @import("../../core/stable_sort.zig").sort(u32, members.items, @as([]const air.Setup, setups), earlier);
     for (members.items, 0..) |index, i| {
         const role = i % 3;
         if (role == 0) continue;

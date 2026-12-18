@@ -57,7 +57,7 @@ pub const Point = struct {
 
     pub fn sort(points: []Point) void {
         const first: usize = if (Layout.hasInterior(points)) Layout.interior else 0;
-        std.mem.sort(Point, points[first..], {}, less);
+        @import("../../core/stable_sort.zig").sort(Point, points[first..], {}, less);
     }
 
     pub fn less(_: void, a: Point, b: Point) bool {

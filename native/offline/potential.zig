@@ -98,7 +98,7 @@ pub fn coverage(m: *sim.Match) ![]const u8 {
     var disconnected: std.ArrayList(Name) = .empty;
     try disconnected.appendSlice(a, d.disconnected);
     for (d.profiles, available) |p, ok| if (!ok) try disconnected.append(a, p.name);
-    std.mem.sort(Name, disconnected.items, {}, less);
+    @import("../core/stable_sort.zig").sort(Name, disconnected.items, {}, less);
     const seen = try a.alloc(bool, d.info.len);
     @memset(seen, false);
     var checked: usize = 0;

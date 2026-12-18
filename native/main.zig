@@ -55,37 +55,15 @@ pub fn main(init: std.process.Init) !void {
         try w.writeAll(usage);
         return w.flush();
     }
-    if (std.mem.eql(u8, args[1], "schema")) {
-        if (args.len != 5) return error.InvalidArguments;
-        try assets.schema(a, io, args[2], args[3], args[4], w);
-        return w.flush();
-    }
-    if (std.mem.eql(u8, args[1], "models")) {
-        if (args.len < 4) return error.InvalidArguments;
-        try assets.inspect(a, io, args[2], args[3], args[4..], w);
-        return w.flush();
-    }
-    if (std.mem.eql(u8, args[1], "scenes")) {
-        if (args.len < 3 or args.len > 4) return error.InvalidArguments;
-        try assets.scenes(a, io, args[2], if (args.len == 4) args[3] else null, w);
-        return w.flush();
-    }
-    if (std.mem.eql(u8, args[1], "assemble")) {
-        try assets.assemble(a, io, args[2..], w);
-        return w.flush();
-    }
-    if (std.mem.eql(u8, args[1], "audit-models")) {
-        return @import("model_audit.zig").audit(init, args[1..], w);
-    }
-    if (std.mem.eql(u8, args[1], "roster")) {
-        if (args.len != 5) return error.InvalidArguments;
-        try assets.roster(a, io, args[2..], w);
-        return w.flush();
-    }
-    if (std.mem.eql(u8, args[1], "import-models")) {
-        if (args.len < 5 or args.len > 6) return error.InvalidArguments;
-        try assets.importModels(a, io, args[2..], w);
-        return w.flush();
+    if (isAssetCommand(args[1])) {
+        if (@import("builtin").output_mode != .Obj) return assetCommand(init, args, w);
+        const raw = init.minimal.args.vector;
+        const env = if (windows) null else init.minimal.environ.block.slice.ptr;
+        if (popcount_assets_cli(raw.len, raw.ptr, env)) |message| {
+            std.debug.print("error: {s}\n", .{message});
+            std.process.exit(1);
+        }
+        return;
     }
     if (std.mem.eql(u8, args[1], "dataset")) {
         try @import("offline/dataset.zig").generate(a, io, args[2..], w);
@@ -96,19 +74,6 @@ pub fn main(init: std.process.Init) !void {
         const jobs = if (args.len == 5) try std.fmt.parseInt(u32, args[4], 10) else 1;
         if (jobs == 0) return error.InvalidArguments;
         return @import("replay/comparison_suite.zig").run(a, io, args[2], jobs, w);
-    }
-    if (std.mem.eql(u8, args[1], "pack")) {
-        if (args.len != 5) return error.InvalidArguments;
-        const cwd = Io.Dir.cwd();
-        const start = Io.Clock.awake.now(io);
-        const snapshot = try cwd.readFileAlloc(io, args[2], a, .limited(128 * 1024 * 1024));
-        const models = try cwd.readFileAlloc(io, args[3], a, .limited(128 * 1024 * 1024));
-        const out = try @import("ingest.zig").pack(snapshot, models);
-        defer std.heap.page_allocator.free(out);
-        try assets.save(io, args[4], out);
-        const elapsed = Io.Clock.awake.now(io).nanoseconds - start.nanoseconds;
-        try line(w, .{ .file = args[4], .bytes = out.len, .seconds = @as(f64, @floatFromInt(elapsed)) / 1e9 });
-        return w.flush();
     }
     const mode = std.meta.stringToEnum(Mode, args[1]) orelse return error.UnknownMode;
     const live_labels = mode == .@"live-labels";
@@ -286,4 +251,98 @@ pub fn main(init: std.process.Init) !void {
         },
     }
     try w.flush();
+}
+
+// Only the original OS argument and environment vectors cross the object
+// boundary. Each object owns its I/O, allocator, and Zig error set.
+const windows = @import("builtin").os.tag == .windows;
+const Arg = if (windows) u16 else [*:0]const u8;
+const Env = ?[*:null]const ?[*:0]const u8;
+extern fn popcount_assets_cli(len: usize, argv: [*]const Arg, env: Env) ?[*:0]const u8;
+
+fn isAssetCommand(name: []const u8) bool {
+    for ([_][]const u8{ "schema", "models", "scenes", "assemble", "roster", "audit-models", "import-models", "pack" }) |cmd| {
+        if (std.mem.eql(u8, name, cmd)) return true;
+    }
+    return false;
+}
+
+pub fn assetMain(len: usize, argv: [*]const Arg, env: Env) callconv(.c) ?[*:0]const u8 {
+    runAssetCompiler(.{
+        .args = .{ .vector = argv[0..len] },
+        .environ = .{ .block = if (windows) .global else .{ .slice = std.mem.span(env.?) } },
+    }) catch |err| return @errorName(err);
+    return null;
+}
+
+fn runAssetCompiler(raw: std.process.Init.Minimal) !void {
+    const heap = std.heap.page_allocator;
+    var arena = std.heap.ArenaAllocator.init(heap);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: Io.Threaded = .init(heap, .{ .argv0 = .init(raw.args), .environ = raw.environ });
+    defer threaded.deinit();
+    var environ = try raw.environ.createMap(a);
+    const io = threaded.io();
+    var buffer: [65536]u8 = undefined;
+    var file: Io.File.Writer = .init(.stdout(), io, &buffer);
+    return assetCommand(.{
+        .minimal = raw,
+        .arena = &arena,
+        .gpa = heap,
+        .io = io,
+        .environ_map = &environ,
+        .preopens = try std.process.Preopens.init(a),
+    }, try raw.args.toSlice(a), &file.interface);
+}
+
+fn assetCommand(init: std.process.Init, args: []const [:0]const u8, w: *Io.Writer) !void {
+    const a = init.arena.allocator();
+    const io = init.io;
+    if (std.mem.eql(u8, args[1], "schema")) {
+        if (args.len != 5) return error.InvalidArguments;
+        try assets.schema(a, io, args[2], args[3], args[4], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "models")) {
+        if (args.len < 4) return error.InvalidArguments;
+        try assets.inspect(a, io, args[2], args[3], args[4..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "scenes")) {
+        if (args.len < 3 or args.len > 4) return error.InvalidArguments;
+        try assets.scenes(a, io, args[2], if (args.len == 4) args[3] else null, w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "assemble")) {
+        try assets.assemble(a, io, args[2..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "audit-models")) {
+        return @import("model_audit.zig").audit(init, args[1..], w);
+    }
+    if (std.mem.eql(u8, args[1], "roster")) {
+        if (args.len != 5) return error.InvalidArguments;
+        try assets.roster(a, io, args[2..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "import-models")) {
+        if (args.len < 5 or args.len > 6) return error.InvalidArguments;
+        try assets.importModels(a, io, args[2..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "pack")) {
+        if (args.len != 5) return error.InvalidArguments;
+        const cwd = Io.Dir.cwd();
+        const start = Io.Clock.awake.now(io);
+        const snapshot = try cwd.readFileAlloc(io, args[2], a, .limited(128 * 1024 * 1024));
+        const models = try cwd.readFileAlloc(io, args[3], a, .limited(128 * 1024 * 1024));
+        const out = try @import("ingest.zig").pack(snapshot, models);
+        defer std.heap.page_allocator.free(out);
+        try assets.save(io, args[4], out);
+        const elapsed = Io.Clock.awake.now(io).nanoseconds - start.nanoseconds;
+        try line(w, .{ .file = args[4], .bytes = out.len, .seconds = @as(f64, @floatFromInt(elapsed)) / 1e9 });
+        return w.flush();
+    }
+    return error.UnknownMode;
 }

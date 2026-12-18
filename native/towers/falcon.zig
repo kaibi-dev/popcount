@@ -141,7 +141,7 @@ fn collect(self: *State, ctrl: Controller, first: usize) !void {
             if (distance > ctrl.attack.radius * ctrl.attack.radius) continue;
             try world.contacts.append(world.alloc, .{ .index = i, .distance = distance });
         }
-        std.mem.sort(Contact, world.contacts.items, {}, Contact.less);
+        @import("../core/stable_sort.zig").sort(Contact, world.contacts.items, {}, Contact.less);
         for (world.contacts.items) |candidate| {
             // UpdateMovement compares remaining capacity to the *initial*
             // layer, then spends the candidate's post-damage cost.

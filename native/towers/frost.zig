@@ -194,7 +194,7 @@ pub const Wave = struct {
                 try self.sites.append(a, .{ .tower = t.id, .distance = t.pos.sub(source.pos).len2() });
             }
         }
-        std.mem.sort(Site, self.sites.items, {}, Site.near);
+        @import("../core/stable_sort.zig").sort(Site, self.sites.items, {}, Site.near);
         self.sites.shrinkRetainingCapacity(@min(self.sites.items.len, q.limit));
         self.start = m.tick;
         self.due = m.tick +| 1;
@@ -220,7 +220,7 @@ pub const Wave = struct {
                 });
             }
         }
-        std.mem.sort(Site, self.sites.items, {}, Site.far);
+        @import("../core/stable_sort.zig").sort(Site, self.sites.items, {}, Site.far);
         std.mem.reverse(Site, self.sites.items);
         self.due = m.tick +| q.delay +| 1;
         self.index = 0;

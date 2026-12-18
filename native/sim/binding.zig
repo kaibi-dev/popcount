@@ -20,7 +20,7 @@ const variants = @import("../towers/variants.zig");
 const ability = @import("../towers/abilities/ability.zig");
 const support = @import("../towers/support.zig");
 
-fn farmSchedule(m: *const Match, a: Allocator, old: ?*const World, spec: *money.Input) !void {
+noinline fn farmSchedule(m: *const Match, a: Allocator, old: ?*const World, spec: *money.Input) !void {
     var accounts: std.ArrayList(money.Account) = .empty;
     var balances: std.ArrayList(money.Balance) = .empty;
     var collectors: std.ArrayList(money.Collector) = .empty;
@@ -337,7 +337,7 @@ const Slots = struct {
         }
     }
 
-    fn squadron(s: *Slots, t: *const Tower) !void {
+    noinline fn squadron(s: *Slots, t: *const Tower) !void {
         const p = s.m.profile(t);
         if (p.drones) |*fleet| {
             try s.drones(t, fleet, null);
@@ -398,7 +398,7 @@ const Slots = struct {
         }
     }
 
-    fn early(s: *Slots, data: *model.Inputs) !void {
+    noinline fn early(s: *Slots, data: *model.Inputs) !void {
         var sequences: std.ArrayList(ability.Sequence) = .empty;
         for (s.m.abilities.slots.items) |*slot| {
             const r = slot.run orelse continue;
@@ -485,7 +485,7 @@ const Slots = struct {
         return &old.cycles[previous_slot];
     }
 
-    fn add(s: *Slots, t: *const Tower) !void {
+    noinline fn add(s: *Slots, t: *const Tower) !void {
         if (t.morph) |q| return s.transformed(t, q);
         const p = s.m.profile(t);
         const a = s.alloc;
@@ -757,7 +757,7 @@ const Slots = struct {
         return s.map[index];
     }
 
-    fn carry(s: *Slots, data: *model.Inputs) !void {
+    noinline fn carry(s: *Slots, data: *model.Inputs) !void {
         const a = s.alloc;
         const w = s.source orelse {
             const shots = try a.dupe(model.ExistingShot, data.shots);
@@ -971,7 +971,9 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     data.effects = m.bank.statuses();
     data.forests = slots.forests.items;
     data.allies = slots.allies.items;
-    var w = try World.initBound(a, data, m.catalog.caches, if (old) |source| &source.process_list else null);
+    // World construction and slot population are cold, large routines.
+    // Keep their allocation and error paths out of this caller's IR.
+    var w = try @call(.never_inline, World.initBound, .{ a, data, m.catalog.caches, if (old) |source| &source.process_list else null });
     w.cursor_active = m.cursor != null;
     for (slots.reordered.items) |group| {
         const start = group.first - data.early;

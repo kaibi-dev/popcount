@@ -143,7 +143,7 @@ pub const AbilityTrack = struct {
         clipToMap(spots);
         const order = try alloc.alloc(u32, spots.items.len);
         for (order, 0..) |*v, i| v.* = @intCast(i);
-        std.mem.sort(u32, order, Distance{ .origin = pos, .spots = spots.items }, Distance.less);
+        @import("../core/stable_sort.zig").sort(u32, order, Distance{ .origin = pos, .spots = spots.items }, Distance.less);
         return .{ .spec = spec, .index = index, .order = order };
     }
 
@@ -181,7 +181,7 @@ fn init(self: *State, world: *World, spots: *Spots, w: model.Weapon, a: *const m
         // Attack.SetVisiblePathSegments (10d8ca0) aliases Random
         // to Close. ShuffleInPlace (1c2cb10) consumes that stable
         // distance order, one draw for every point including the last.
-        std.mem.sort(u32, order, Distance{ .origin = w.pos, .spots = spots.items }, Distance.less);
+        @import("../core/stable_sort.zig").sort(u32, order, Distance{ .origin = w.pos, .spots = spots.items }, Distance.less);
         shuffleOrder(world, order);
     }
     self.order = order;

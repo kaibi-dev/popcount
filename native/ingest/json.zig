@@ -8,6 +8,55 @@ pub fn eq(a: Text, b: Text) bool {
     return std.mem.eql(u8, a, b);
 }
 
+// Keep diagnostics independent of the concrete field type. Passing type
+// names as string literals specializes the entire logging path per length.
+noinline fn decodeError(found: Text, expected: Text) void {
+    std.log.err("Cannot decode {s} as {s}", .{ found, expected });
+}
+
+noinline fn fieldError(expected: Text, key: Text, found: Text) void {
+    std.log.err("Expected {s} for field {s}, found {s}", .{ expected, key, found });
+}
+
+const Field = struct {
+    key: Text,
+    offset: usize,
+    default: ?*const anyopaque,
+    decode: *const fn (Allocator, [*]u8, ?Value, ?*const anyopaque) anyerror!void,
+
+    fn codec(comptime T: type) type {
+        return struct {
+            fn decode(a: Allocator, dest: [*]u8, input: ?Value, fallback: ?*const anyopaque) anyerror!void {
+                const out: *T = @ptrCast(@alignCast(dest));
+                out.* = if (input) |v|
+                    try (Node{ .v = v }).decode(a, T)
+                else if (fallback) |ptr|
+                    @as(*const T, @ptrCast(@alignCast(ptr))).*
+                else
+                    return error.MissingField;
+            }
+        };
+    }
+
+    fn schema(comptime T: type, comptime Overrides: type) []const Field {
+        const info = @typeInfo(T).@"struct";
+        var fields: [info.field_names.len]Field = undefined;
+        var count = 0;
+        for (info.field_names, info.field_types, info.field_attrs) |key, F, attrs| {
+            if (@hasField(Overrides, key)) continue;
+            fields[count] = .{
+                .key = key,
+                .offset = @offsetOf(T, key),
+                .default = attrs.default_value_ptr,
+                .decode = codec(F).decode,
+            };
+            count += 1;
+        }
+        const result = fields[0..count].*;
+        return &result;
+    }
+};
+
 pub const Node = struct {
     v: Value = .null,
 
@@ -96,7 +145,7 @@ pub const Node = struct {
         };
     }
     pub fn read(n: Node, comptime T: type, key: Text) !T {
-        errdefer std.log.err("Expected {s} for field {s}, found {s}", .{ @typeName(T), key, @tagName(n.get(key).v) });
+        errdefer fieldError(@typeName(T), key, @tagName(n.get(key).v));
         return n.get(key).scalar(T);
     }
     pub fn value(n: Node, comptime T: type, key: Text, default: T) !T {
@@ -107,7 +156,15 @@ pub const Node = struct {
         return n.value(bool, key, false);
     }
     pub fn decode(n: Node, a: Allocator, comptime T: type) !T {
-        errdefer std.log.err("Cannot decode {s} as {s}", .{ @tagName(n.v), @typeName(T) });
+        errdefer decodeError(@tagName(n.v), @typeName(T));
+        // Ordinary objects use the same table as record overrides. Leave
+        // tuples, packed fields and custom parsers to the standard library.
+        if (comptime @typeInfo(T) == .@"struct" and !@typeInfo(T).@"struct".is_tuple and
+            @typeInfo(T).@"struct".layout != .@"packed" and !std.meta.hasFn(T, "jsonParseFromValue"))
+        {
+            if (n.v != .object) return error.UnexpectedToken;
+            return n.record(a, T, .{});
+        }
         return std.json.parseFromValueLeaky(T, a, n.v, .{ .ignore_unknown_fields = true });
     }
     // Convert identical fields directly. Explicit overrides hold resolved
@@ -115,20 +172,15 @@ pub const Node = struct {
     pub fn record(n: Node, a: Allocator, comptime T: type, overrides: anytype) !T {
         if (n.v != .object) return error.ExpectedObject;
         var out: T = undefined;
-        const info = @typeInfo(T).@"struct";
         inline for (@typeInfo(@TypeOf(overrides)).@"struct".field_names) |key| {
             if (!@hasField(T, key)) @compileError(@typeName(T) ++ " has no field " ++ key);
+            @field(out, key) = @field(overrides, key);
         }
-        inline for (info.field_names, info.field_types, info.field_attrs) |key, F, attrs| {
-            if (@hasField(@TypeOf(overrides), key)) {
-                @field(out, key) = @field(overrides, key);
-            } else if (n.has(key)) {
-                @field(out, key) = try n.get(key).decode(a, F);
-            } else if (attrs.defaultValue(F)) |default| {
-                @field(out, key) = default;
-            } else return error.MissingField;
-        }
+        try n.readFields(a, std.mem.asBytes(&out), comptime Field.schema(T, @TypeOf(overrides)));
         return out;
+    }
+    noinline fn readFields(n: Node, a: Allocator, dest: [*]u8, fields: []const Field) anyerror!void {
+        for (fields) |field| try field.decode(a, dest + field.offset, n.v.object.get(field.key), field.default);
     }
     pub fn assign(n: Node, a: Allocator, out: anytype, comptime fields: anytype) !void {
         inline for (@typeInfo(@TypeOf(fields)).@"struct".field_names) |field| {
@@ -156,4 +208,23 @@ pub fn points(a: Allocator, p: Node) ![]@import("../core/track.zig").Vec {
     const out = try a.alloc(@import("../core/track.zig").Vec, rows.len);
     for (rows, out) |q, *v| v.* = try point(q);
     return out;
+}
+
+test "record tables distinguish explicit null, missing keys and overrides" {
+    const Row = struct {
+        required: u32,
+        optional: ?u32 = 17,
+        scale: f32 = 1,
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const input = try Node.parse(a,
+        \\{"required":3,"optional":null,"unused":true}
+    );
+    const decoded = try input.decode(a, Row);
+    try std.testing.expectEqualDeep(Row{ .required = 3, .optional = null }, decoded);
+    const empty = try Node.parse(a, "{}");
+    try std.testing.expectError(error.MissingField, empty.record(a, Row, .{}));
+    try std.testing.expectEqualDeep(Row{ .required = 9 }, try empty.record(a, Row, .{ .required = 9 }));
 }

@@ -59,7 +59,7 @@ pub const Schedule = struct {
                 last = @max(last, t);
             }
         }
-        std.mem.sort(model.Spawn, entries, {}, earlier);
+        @import("../core/stable_sort.zig").sort(model.Spawn, entries, {}, earlier);
         return .{ .entries = entries, .first = tick + 1, .duration = @intFromFloat(last) };
     }
 };

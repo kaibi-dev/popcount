@@ -231,7 +231,7 @@ const LegacyAttack = struct {
         inline for (std.enums.values(Behavior.Tag)) |tag| {
             const T = Behavior.Payload(tag);
             if (T != @FieldType(Behavior, @tagName(tag)) and @field(slots, @tagName(tag)) != null)
-                try r.reserve(T, 1);
+                try r.reserve(@sizeOf(T), 1);
         }
         try Behavior.fill(&slots, items, r.allocator);
         attack.setBehaviors(items);
@@ -242,46 +242,124 @@ const LegacyAttack = struct {
 // The wire order is the declaration order, independently of in-memory
 // offsets. Generate data for each record and share one loop per direction
 // instead of emitting a fallible call sequence for every field of every type.
-const WireField = struct {
-    offset: usize,
-    since: u32,
-    default: ?*const anyopaque,
-    decode: *const fn (*Reader, [*]u8, ?*const anyopaque) anyerror!void,
-    encode: *const fn (*Writer, [*]const u8) anyerror!void,
+// Keep the decoder independent of the encoder. The simulator never
+// references the writing callbacks and the compiler never references the
+// reading callbacks, so the two object files only emit their own half.
+const Decode = Wire(.read);
+const Encode = Wire(.write);
+fn Wire(comptime direction: enum { read, write }) type {
+    return struct {
+        const reading = direction == .read;
+        const WireField = struct {
+            offset: usize,
+            since: u32,
+            default: ?*const anyopaque,
+            codec: *const Codec,
+        };
 
-    fn codec(comptime T: type) type {
-        return struct {
-            fn decode(r: *Reader, dest: [*]u8, fallback: ?*const anyopaque) anyerror!void {
-                const out: *T = @ptrCast(@alignCast(dest));
-                out.* = if (fallback) |ptr| @as(*const T, @ptrCast(@alignCast(ptr))).* else try r.read(T);
-            }
-            fn encode(w: *Writer, src: [*]const u8) anyerror!void {
-                const value: *const T = @ptrCast(@alignCast(src));
-                try w.put(value.*);
+        // Share the traversal of every ordinary record, slice and fixed array.
+        // Typed adapters construct slices without relying on a private slice ABI.
+        const Codec = struct {
+            size: usize,
+            kind: union(enum) {
+                record: []const WireField,
+                array: struct { element: *const Codec, len: usize },
+                slice: struct {
+                    element: *const Codec,
+                    behaviors: bool,
+                    access: if (reading) *const fn (*Reader, [*]u8, usize) anyerror![*]u8 else *const fn ([*]const u8) Span,
+                },
+                typed: if (reading) *const fn (*Reader, [*]u8) anyerror!void else *const fn (*Writer, [*]const u8) anyerror!void,
+            },
+
+            const Span = struct { ptr: [*]const u8, len: usize };
+
+            fn of(comptime T: type) *const Codec {
+                const size = @sizeOf(T);
+                switch (@typeInfo(T)) {
+                    .optional => |o| {
+                        // Let Zig handle the optional's native representation. Its
+                        // presence byte and payload codec are independent on disk.
+                        const Optional = struct {
+                            const payload = of(o.child);
+
+                            fn decode(r: *Reader, dest: [*]u8) anyerror!void {
+                                const out: *T = @ptrCast(@alignCast(dest));
+                                if (!try r.read(bool)) {
+                                    out.* = null;
+                                    return;
+                                }
+                                var value: o.child = undefined;
+                                try r.readItem(std.mem.asBytes(&value), payload);
+                                out.* = value;
+                            }
+                            fn encode(w: *Writer, src: [*]const u8) anyerror!void {
+                                const value: *const T = @ptrCast(@alignCast(src));
+                                try w.put(value.* != null);
+                                if (value.*) |*item| try w.writeItem(std.mem.asBytes(item), payload);
+                            }
+                        };
+                        return &.{ .size = size, .kind = .{ .typed = if (reading) Optional.decode else Optional.encode } };
+                    },
+                    .@"struct" => |s| if (s.layout != .@"packed" and T != Buff and T != model.Attack and
+                        T != flight.Rail and T != model.Layer and T != status.Spec)
+                        return &.{ .size = size, .kind = .{ .record = wireFields(T) } },
+                    .array => |a| return &.{ .size = size, .kind = .{ .array = .{ .element = of(a.child), .len = a.len } } },
+                    .pointer => |p| if (p.size == .slice and p.child != u8) {
+                        const Slice = struct {
+                            fn view(src: [*]const u8) Span {
+                                const value: *const T = @ptrCast(@alignCast(src));
+                                return .{ .ptr = @ptrCast(value.ptr), .len = value.len };
+                            }
+                            fn allocate(r: *Reader, dest: [*]u8, n: usize) anyerror![*]u8 {
+                                const out: *T = @ptrCast(@alignCast(dest));
+                                const ptr = try r.allocate(@sizeOf(p.child), n, .of(p.child));
+                                out.* = @as([*]p.child, @ptrCast(@alignCast(ptr)))[0..n];
+                                return ptr;
+                            }
+                        };
+                        return &.{ .size = size, .kind = .{ .slice = .{
+                            .element = of(p.child),
+                            .behaviors = p.child == model.AttackBehavior,
+                            .access = if (reading) Slice.allocate else Slice.view,
+                        } } };
+                    },
+                    else => {},
+                }
+                const Typed = struct {
+                    fn decode(r: *Reader, dest: [*]u8) anyerror!void {
+                        const out: *T = @ptrCast(@alignCast(dest));
+                        out.* = try r.read(T);
+                    }
+                    fn encode(w: *Writer, src: [*]const u8) anyerror!void {
+                        const value: *const T = @ptrCast(@alignCast(src));
+                        try w.put(value.*);
+                    }
+                };
+                return &.{ .size = size, .kind = .{ .typed = if (reading) Typed.decode else Typed.encode } };
             }
         };
-    }
-};
 
-fn wireFields(comptime T: type) []const WireField {
-    @setEvalBranchQuota(50000);
-    const info = @typeInfo(T).@"struct";
-    var fields: [info.field_names.len]WireField = undefined;
-    var n = 0;
-    for (info.field_names, info.field_types, info.field_attrs) |name, Field, attrs| {
-        if (T == model.Attack and std.mem.eql(u8, name, "presence")) continue;
-        const since = fieldVersion(T, name);
-        fields[n] = .{
-            .offset = @offsetOf(T, name),
-            .since = since,
-            .default = if (since == 96) null else attrs.default_value_ptr.?,
-            .decode = WireField.codec(Field).decode,
-            .encode = WireField.codec(Field).encode,
-        };
-        n += 1;
-    }
-    const result = fields[0..n].*;
-    return &result;
+        fn wireFields(comptime T: type) []const WireField {
+            @setEvalBranchQuota(500000);
+            const info = @typeInfo(T).@"struct";
+            var fields: [info.field_names.len]WireField = undefined;
+            var n = 0;
+            for (info.field_names, info.field_types, info.field_attrs) |name, F, attrs| {
+                if (T == model.Attack and std.mem.eql(u8, name, "presence")) continue;
+                const since = fieldVersion(T, name);
+                fields[n] = .{
+                    .offset = @offsetOf(T, name),
+                    .since = since,
+                    .default = if (since == 96) null else attrs.default_value_ptr.?,
+                    .codec = Codec.of(F),
+                };
+                n += 1;
+            }
+            const result = fields[0..n].*;
+            return &result;
+        }
+    };
 }
 
 // Fields absent from earlier catalogs take their declared default.
@@ -332,8 +410,23 @@ const Writer = struct {
         if (b.len > limit - w.bytes.items.len) return error.ArchiveLimit;
         try w.bytes.appendSlice(heap, b);
     }
-    noinline fn record(w: *Writer, src: [*]const u8, fields: []const WireField) anyerror!void {
-        for (fields) |f| try f.encode(w, src + f.offset);
+    noinline fn record(w: *Writer, src: [*]const u8, fields: []const Encode.WireField) anyerror!void {
+        for (fields) |f| try w.writeItem(src + f.offset, f.codec);
+    }
+    fn writeItem(w: *Writer, src: [*]const u8, codec: *const Encode.Codec) anyerror!void {
+        switch (codec.kind) {
+            .record => |fields| try w.record(src, fields),
+            .array => |a| try w.sequence(src, a.len, a.element),
+            .slice => |s| {
+                const span = s.access(src);
+                try w.put(@as(u32, @intCast(span.len)));
+                try w.sequence(span.ptr, span.len, s.element);
+            },
+            .typed => |t| try t(w, src),
+        }
+    }
+    noinline fn sequence(w: *Writer, src: [*]const u8, n: usize, codec: *const Encode.Codec) anyerror!void {
+        for (0..n) |i| try w.writeItem(src + i * codec.size, codec);
     }
     noinline fn put(w: *Writer, value: anytype) anyerror!void {
         const T = @TypeOf(value);
@@ -349,20 +442,16 @@ const Writer = struct {
             .bool => try w.put(@as(u8, @intFromBool(value))),
             .int, .float => try w.append(std.mem.asBytes(&value)),
             .@"enum" => try w.put(std.math.cast(u32, @backingInt(value)) orelse return error.InvalidEnum),
-            .optional => {
-                try w.put(value != null);
-                if (value) |x| try w.put(x);
-            },
+            .optional, .array => try w.writeItem(std.mem.asBytes(&value), comptime Encode.Codec.of(T)),
             .@"struct" => |s| if (s.layout == .@"packed") {
                 inline for (s.field_names) |name| try w.put(@field(value, name));
-            } else try w.record(std.mem.asBytes(&value), comptime wireFields(T)),
-            .array => for (value) |element| try w.put(element),
+            } else try w.record(std.mem.asBytes(&value), comptime Encode.wireFields(T)),
             .pointer => |p| {
                 if (p.size == .one) return w.put(value.*);
                 if (p.size != .slice) @compileError("Expected a slice");
+                if (p.child != u8) return w.writeItem(std.mem.asBytes(&value), comptime Encode.Codec.of(T));
                 try w.put(@as(u32, @intCast(value.len)));
-                if (p.child == u8) return w.append(value);
-                for (value) |element| try w.put(element);
+                try w.append(value);
             },
             else => @compileError("Unsupported archive type " ++ @typeName(T)),
         }
@@ -381,16 +470,46 @@ const Reader = struct {
         r.bytes = r.bytes[n..];
         return result;
     }
-    fn reserve(r: *Reader, comptime T: type, n: usize) !void {
-        if (n > r.budget / @sizeOf(T)) return error.ArchiveLimit;
-        r.budget -= n * @sizeOf(T);
+    fn reserve(r: *Reader, size: usize, n: usize) !void {
+        if (n > r.budget / size) return error.ArchiveLimit;
+        r.budget -= n * size;
     }
     fn array(r: *Reader, comptime T: type, n: usize) ![]T {
-        try r.reserve(T, n);
-        return r.allocator.alloc(T, n);
+        const ptr = try r.allocate(@sizeOf(T), n, .of(T));
+        return @as([*]T, @ptrCast(@alignCast(ptr)))[0..n];
     }
-    noinline fn record(r: *Reader, dest: [*]u8, fields: []const WireField, version: u32) anyerror!void {
-        for (fields) |f| try f.decode(r, dest + f.offset, if (version < f.since) f.default else null);
+    fn allocate(r: *Reader, size: usize, n: usize, comptime alignment: std.mem.Alignment) ![*]u8 {
+        try r.reserve(size, n);
+        return r.allocator.allocBytesAligned(alignment, n * size, @returnAddress());
+    }
+    noinline fn record(r: *Reader, dest: [*]u8, fields: []const Decode.WireField, version: u32) anyerror!void {
+        for (fields) |f| {
+            const ptr = dest + f.offset;
+            if (version < f.since) {
+                @memcpy(ptr[0..f.codec.size], @as([*]const u8, @ptrCast(f.default.?))[0..f.codec.size]);
+            } else try r.readItem(ptr, f.codec);
+        }
+    }
+    fn readItem(r: *Reader, dest: [*]u8, codec: *const Decode.Codec) anyerror!void {
+        switch (codec.kind) {
+            .record => |fields| try r.record(dest, fields, r.version),
+            .array => |a| try r.sequence(dest, a.len, a.element),
+            .slice => |s| {
+                const n = try r.sliceLength(s.behaviors);
+                try r.sequence(try s.access(r, dest, n), n, s.element);
+            },
+            .typed => |t| try t(r, dest),
+        }
+    }
+    fn sliceLength(r: *Reader, behaviors: bool) !u32 {
+        const n = try r.read(u32);
+        if (n > r.bytes.len or n > 16000000) return error.ArchiveLimit;
+        if (behaviors and n > @typeInfo(model.AttackBehavior).@"union".field_names.len)
+            return error.DuplicateAttackBehavior;
+        return n;
+    }
+    noinline fn sequence(r: *Reader, dest: [*]u8, n: usize, codec: *const Decode.Codec) anyerror!void {
+        for (0..n) |i| try r.readItem(dest + i * codec.size, codec);
     }
     noinline fn read(r: *Reader, comptime T: type) anyerror!T {
         @setEvalBranchQuota(10000);
@@ -418,18 +537,15 @@ const Reader = struct {
                 if (@typeInfo(T) == .float and !std.math.isFinite(result)) return error.InvalidNumber;
             },
             .@"enum" => return std.enums.fromInt(T, try r.read(u32)) orelse error.InvalidCode,
-            .optional => |o| return if (try r.read(bool)) try r.read(o.child) else null,
+            .optional, .array => try r.readItem(std.mem.asBytes(&result), comptime Decode.Codec.of(T)),
             .@"struct" => |s| if (s.layout == .@"packed") {
                 inline for (s.field_names, s.field_types) |name, Field| @field(result, name) = try r.read(Field);
             } else if (T == Buff) {
                 const extended = r.version >= 117 and r.bytes.len != 0 and r.bytes[0] == extended_buff;
                 if (extended) _ = try r.take(1);
-                try r.record(std.mem.asBytes(&result), comptime wireFields(T), if (extended) r.version else 116);
+                try r.record(std.mem.asBytes(&result), comptime Decode.wireFields(T), if (extended) r.version else 116);
                 if (!extended) result.unique = result.stacks == 1;
-            } else try r.record(std.mem.asBytes(&result), comptime wireFields(T), r.version),
-            .array => |p| for (&result) |*elem| {
-                elem.* = try r.read(p.child);
-            },
+            } else try r.record(std.mem.asBytes(&result), comptime Decode.wireFields(T), r.version),
             .pointer => |p| {
                 if (p.size == .one) {
                     const ptr = &(try r.array(p.child, 1))[0];
@@ -437,17 +553,12 @@ const Reader = struct {
                     return ptr;
                 }
                 if (p.size != .slice) @compileError("Expected a slice");
-                const n = try r.read(u32);
-                if (n > r.bytes.len or n > 16000000) return error.ArchiveLimit;
-                if (p.child == model.AttackBehavior and n > @typeInfo(model.AttackBehavior).@"union".field_names.len)
-                    return error.DuplicateAttackBehavior;
-                const slice = try r.array(p.child, n);
                 if (p.child == u8) {
+                    const n = try r.sliceLength(false);
+                    const slice = try r.array(u8, n);
                     @memcpy(slice, try r.take(n));
-                } else {
-                    for (slice) |*item| item.* = try r.read(p.child);
-                }
-                return slice;
+                    return slice;
+                } else try r.readItem(std.mem.asBytes(&result), comptime Decode.Codec.of(T));
             },
             else => @compileError("Unsupported archive type " ++ @typeName(T)),
         }
@@ -614,8 +725,8 @@ test "support records preserve priority and uniqueness and accept pre-extension 
     defer writer.bytes.deinit(heap);
     const buff = Buff{ .group = 3, .kind = .rate, .value = 0.85, .own = false, .everywhere = true, .priority = -7, .unique = false, .stacks = 1, .mutation = .debuff };
     // Write the original declaration order, without the extension marker.
-    for (comptime wireFields(Buff)) |field| {
-        if (field.since == 96) try field.encode(&writer, @as([*]const u8, std.mem.asBytes(&buff)) + field.offset);
+    for (comptime Encode.wireFields(Buff)) |field| {
+        if (field.since == 96) try writer.writeItem(@as([*]const u8, std.mem.asBytes(&buff)) + field.offset, field.codec);
     }
     for (96..118) |version| {
         var reader = Reader{ .allocator = arena.allocator(), .bytes = writer.bytes.items, .version = @intCast(version) };

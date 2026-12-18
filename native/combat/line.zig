@@ -53,7 +53,7 @@ pub fn emit(self: *State, world: *World, line: Line, shot: *Shot, origin: Vec, t
         distance = next;
     }
     const hits = world.contacts.items;
-    std.mem.sort(projectile.Contact, hits, {}, projectile.Contact.less);
+    @import("../core/stable_sort.zig").sort(projectile.Contact, hits, {}, projectile.Contact.less);
     if (line.first != model.none and hits.len != 0) {
         const first = hits[0].index;
         var child = impact(world, shot, line.first, world.bloons.items[first].pos);

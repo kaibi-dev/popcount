@@ -116,7 +116,7 @@ pub const Layout = struct {
             for (t.fields) |f| if (f.offset != null) try inherited.append(a, f);
             key = t.parent;
         }
-        std.mem.sort(signatures.Field, inherited.items, {}, signatures.Field.less);
+        @import("../core/stable_sort.zig").sort(signatures.Field, inherited.items, {}, signatures.Field.less);
         const value = v.types.getPtr(owner).?.isValue();
         const klass = if (!value and virtual.count() != 0) try v.table(a, w, &virtual) else null;
         var used: std.StringHashMapUnmanaged(void) = .empty;

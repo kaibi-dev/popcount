@@ -65,7 +65,7 @@ pub const State = struct {
                 ids[n] = other.id;
                 n += 1;
             }
-            std.mem.sort(Total, &next.totals, {}, Total.higher);
+            std.sort.insertion(Total, &next.totals, {}, Total.higher);
             self.stages[self.count] = next;
             self.count += 1;
             self.last = m.clock;

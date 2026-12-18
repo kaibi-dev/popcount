@@ -119,14 +119,14 @@ internal sealed partial class NativeGame : IDisposable
         if (Sim.IsHeadless) bridge.Destroy();
     }
 
-    internal static object Boundary(UnityToSimulation b)
+    internal static object Boundary(UnityToSimulation b, string hero)
     {
         int p = b.GetInputId();
         return new { map = b.GetMapName(), difficulty = b.GetDifficultyName(), mode = b.Model.gameMode,
             round = b.GetCurrentRound() + 1, endRound = b.GetEndRound() + 1, player = p,
             lives = b.GetHealth(), shield = b.GetShield(), cash = b.GetAvailableCash(p),
             towers = b.Model.towerSet.Length, roundCount = b.Model.roundSet.rounds.Length,
-            seed = b.Model.randomSeed };
+            seed = b.Model.randomSeed, hero };
     }
 
     private static void Require(bool ok, string reason)
@@ -151,9 +151,9 @@ internal sealed partial class NativeGame : IDisposable
     private IEnumerable<TowerToSimulation> Towers() =>
         bridge.GetAllTowers().ToList().Where(t => t != null && !t.destroyed);
 
-    private TowerToSimulation Own(JsonElement j)
+    private TowerToSimulation Own(JsonElement j, string field = "id")
     {
-        uint key = j.GetProperty("id").GetUInt32();
+        uint key = j.GetProperty(field).GetUInt32();
         var tower = Towers().FirstOrDefault(t => t.Id.Raw == key);
         // TowerToSimulation.IsInputBlocked (7fea90) first reads the map
         // review UI. Only the area check applies to a private solo match.
@@ -189,6 +189,13 @@ internal sealed partial class NativeGame : IDisposable
         // UnityToSimulation.HasTowerInventory first consults the InGame UI.
         // In the menu, query the private solo inventory directly.
         (m.IsHero() || Game.Player.HasUnlockedTower(m.BaseId)) && Sim.GetTowerInventory(player).HasInventory(m);
+
+    internal void VerifyHero()
+    {
+        var model = bridge.Model.GetHeroWithNameAndLevel(hero, 1);
+        Require(model != null && model.BaseId == hero && model.IsHero() && Available(model),
+            $"Private hero {hero} missing from inventory");
+    }
 
     private object Stock(TowerModel m)
     {
@@ -243,7 +250,7 @@ internal sealed partial class NativeGame : IDisposable
     {
         var model = t.Def;
         var h = t.hero;
-        return new { id = t.Id.Raw, tower = model.BaseId, model = model.name, t.owner,
+        var row = new { id = t.Id.Raw, tower = model.BaseId, model = model.name, t.owner,
             x = t.tower.Position.X, y = t.tower.Position.Y, model.range, tiers = model.tiers?.ToArray(),
             target = t.TargetType?.id, targets = model.targetTypes?.Select(x => x.id).ToArray(),
             t.worth, t.sellFor, t.damageDealt, t.pops, t.cashEarned,
@@ -253,6 +260,13 @@ internal sealed partial class NativeGame : IDisposable
                 !t.IsSellingBlocked && !model.blockSelling && t.IsSelectable, stunned = t.IsStunned,
             hero = h == null ? null : new { h.level, h.maxLevel, h.relativeXp, h.relativeXpForNextLevel, h.costToLevelUp },
             upgrades = Offers(t).ToArray() };
+        if (!t.IsParagon) return row;
+        var result = JsonSerializer.SerializeToNode(row)!.AsObject();
+        var paragon = t.tower.entity.GetBehavior<Il2CppAssets.Scripts.Simulation.Towers.Behaviors.ParagonTower>();
+        result["paragonDegree"] = paragon.Degree;
+        result["paragonPending"] = paragon.doSacrifice;
+        result["cashInvestment"] = paragon.nonUpgradeCashInvestment;
+        return result;
     }
 
     private object TowerDetail(TowerToSimulation t) => new {

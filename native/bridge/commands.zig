@@ -8,7 +8,7 @@ const Text = tools.Text;
 const Allocator = tools.Allocator;
 const eq = tools.eq;
 
-pub const Op = enum { ability, target, aim, cursor, place, upgrade, sell, level, collect, remove, gizmo, item, spell, start };
+pub const Op = enum { ability, target, aim, cursor, place, upgrade, sell, level, collect, remove, gizmo, item, spell, start, paragon, merge, pet };
 pub fn decision(op: Op) bool {
     return switch (op) {
         .start, .place, .upgrade, .sell, .level, .target => true,
@@ -30,6 +30,9 @@ pub fn immediate(a: Allocator, src: Node) !Node {
     if (op == .target and !q.has("previous")) {
         q = try out.copy(a, src);
         try out.put(a, &q, "previous", false);
+    } else if (op == .paragon and !q.has("cashInvestment")) {
+        q = try out.copy(a, src);
+        try out.put(a, &q, "cashInvestment", 0);
     }
     const fields: []const Text = switch (op) {
         .start => &.{},
@@ -37,6 +40,9 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         .target => &.{ "id", "previous" },
         .place => &.{ "tower", "x", "y" },
         .upgrade => &.{ "id", "path" },
+        .paragon => &.{ "id", "cashInvestment" },
+        .merge => &.{ "id", "target", "path" },
+        .pet => &.{ "id", "path", "x", "y" },
         .spell => &.{"spell"},
         .item => &.{ "item", "x", "y" },
         .cursor => &.{ "x", "y" },
@@ -50,7 +56,7 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         } else return error.UnexpectedArguments;
     }
     switch (op) {
-        .sell, .upgrade, .level, .target, .gizmo, .remove, .aim => _ = try q.read(u32, "id"),
+        .sell, .upgrade, .level, .target, .gizmo, .remove, .aim, .paragon, .merge, .pet => _ = try q.read(u32, "id"),
         .ability => {
             if (q.has("id")) {
                 if (q.has("tower") or q.has("name")) return error.UnexpectedArguments;
@@ -70,7 +76,12 @@ pub fn immediate(a: Allocator, src: Node) !Node {
             try name(q, "tower");
             try point(q);
         },
-        .upgrade => if (try q.read(u32, "path") >= 3) return error.InvalidPath,
+        .upgrade, .merge, .pet => {
+            if (try q.read(u32, "path") >= 3) return error.InvalidPath;
+            if (op == .merge and try q.read(u32, "target") == try q.read(u32, "id")) return error.InvalidMerge;
+            if (op == .pet) try point(q);
+        },
+        .paragon => if (try q.read(u32, "cashInvestment") == std.math.maxInt(u32)) return error.InvalidInvestment,
         .target => _ = try q.read(bool, "previous"),
         .spell => try name(q, "spell"),
         .cursor => try point(q),
@@ -125,12 +136,13 @@ pub const Timed = struct {
 
     // Only these fields refer to purchases. Abilities, obstacles and gizmos
     // have their own native IDs, even when they happen to match an ordinal.
-    pub fn placementField(self: Timed) !?Text {
+    pub fn placementFields(self: Timed) ![]const Text {
         return switch (try self.action.read(Op, "op")) {
-            .ability => if (self.action.has("target")) "target" else null,
-            .collect => if (self.action.has("id")) "id" else null,
-            .target, .aim, .upgrade, .sell, .level => "id",
-            else => null,
+            .ability => if (self.action.has("target")) &.{"target"} else &.{},
+            .collect => if (self.action.has("id")) &.{"id"} else &.{},
+            .target, .aim, .upgrade, .sell, .level, .paragon, .pet => &.{"id"},
+            .merge => &.{ "id", "target" },
+            else => &.{},
         };
     }
 
@@ -216,7 +228,7 @@ pub fn program(a: Allocator, input: Node, first: u32, last: u32) ![]const Timed 
                 started = true;
             }
             if (step.action.get("op").is("place")) placed += 1;
-            if (try step.placementField()) |field| {
+            for (try step.placementFields()) |field| {
                 const ordinal = try step.action.read(u32, field);
                 if (ordinal == 0 or ordinal > placed) return error.UnknownPlacement;
             }

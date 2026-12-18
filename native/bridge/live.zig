@@ -255,6 +255,10 @@ pub fn controlMatch(c: Context, channel: anytype, v: Options) !Node {
     if (!try idle(last)) return error.NotIdle;
     if (v.micro) |path| {
         const plan = try commands.Plan.parse(c.a, try c.file(path), try last.read(u32, "round"));
+        for (plan.steps) |order| switch (try order.action.read(commands.Op, "op")) {
+            .paragon, .merge, .pet => return error.UnexpectedAction,
+            else => {},
+        };
         _ = try boundary(c, channel, last);
         const receipt = try request(c, channel, last, .{ .op = "micro", .steps = plan.commands });
         try same(last, receipt, &.{"match"});

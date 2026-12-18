@@ -21,6 +21,7 @@ internal sealed class HeadlessHost : IDisposable
     private readonly string id = Guid.NewGuid().ToString("N");
     private readonly GameModel template;
     private readonly string hero;
+    private readonly string[] acquiredKnowledge;
     private readonly bool doubleCash;
     private readonly object expected;
     private NativeGame? game;
@@ -28,6 +29,7 @@ internal sealed class HeadlessHost : IDisposable
     private int next;
     private bool atMenu;
     private bool disposed;
+    private bool offlineOnly;
     private long lastPoll;
 
     // Mod Helper emits parameterless round and result events for every simulation.
@@ -82,7 +84,11 @@ internal sealed class HeadlessHost : IDisposable
         directory = folder;
         hero = source.SelectedHero;
         doubleCash = live.Simulation.GetCashManager(live.GetInputId()).doubleCash;
-        expected = NativeGame.Boundary(live);
+        expected = NativeGame.Boundary(live, hero);
+        var knowledge = new List<string>();
+        foreach (var key in Il2CppAssets.Scripts.Unity.Game.Player.Data.acquiredKnowledge) knowledge.Add(key);
+        knowledge.Sort(StringComparer.Ordinal);
+        acquiredKnowledge = knowledge.ToArray();
         template = ClonedGame.Copy(live.Model);
         if (geometry != null)
         {
@@ -132,6 +138,7 @@ internal sealed class HeadlessHost : IDisposable
     private void Publish(string status) => Write("host.json", new {
         schema = 1, eventVersion = 2, childVersion = 1, profileVersion = 1, seedVersion = 1, probeVersion = 1, maxPage = 1024, session = id, next, status, process = Environment.ProcessId,
         version = UnityEngine.Application.version, map = template.map.mapName,
+        heroVersion = 1, bossVersion = 1, acquiredKnowledge,
         mode = template.gameMode, hero, seed = template.randomSeed, doubleCash, expected, rulesMap
     });
 
@@ -212,24 +219,41 @@ internal sealed class HeadlessHost : IDisposable
         }
         if (op == "reset")
         {
-            if (rulesMap != null) RequireOffline();
             Release();
+            offlineOnly = rulesMap != null || request.TryGetProperty("hero", out _) ||
+                request.TryGetProperty("boss", out _) || request.TryGetProperty("elite", out _);
+            if (offlineOnly) RequireOffline();
             if (request.TryGetProperty("profile", out var profile) && profile.GetBoolean())
             {
                 RequireOffline();
                 metrics = new NativeMetrics();
             }
             int? seed = null;
-            var expectedBoundary = JsonSerializer.Serialize(expected);
+            var boundary = JsonSerializer.SerializeToNode(expected)!.AsObject();
+            var activeHero = hero;
+            if (request.TryGetProperty("hero", out var requestedHero))
+            {
+                activeHero = requestedHero.GetString() ?? "";
+                if (string.IsNullOrWhiteSpace(activeHero)) throw new ArgumentException("Expected a hero base ID");
+                boundary["hero"] = activeHero;
+            }
+            ClonedGame.Boss? boss = null;
+            if (request.TryGetProperty("boss", out var requestedBoss))
+            {
+                var family = requestedBoss.GetString();
+                if (family == null || !Enum.GetNames<Il2CppAssets.Scripts.Data.Boss.BossType>().Contains(family))
+                    throw new ArgumentException("Unknown boss family");
+                boss = new(family, request.TryGetProperty("elite", out var elite) && elite.GetBoolean());
+                boundary["endRound"] = ClonedGame.Boss.Last;
+            }
+            else if (request.TryGetProperty("elite", out _)) throw new ArgumentException("Expected a boss family");
             if (request.TryGetProperty("seed", out var requestedSeed))
             {
                 RequireOffline();
                 seed = requestedSeed.GetInt32();
                 // Only the new private model changes. Keep the captured
                 // template and validate every other boundary field.
-                var boundary = System.Text.Json.Nodes.JsonNode.Parse(expectedBoundary)!.AsObject();
                 boundary["seed"] = seed.Value;
-                expectedBoundary = boundary.ToJsonString();
             }
             ClonedGame.Probe? probe = null;
             if (request.TryGetProperty("probe", out var requestedProbe))
@@ -240,28 +264,29 @@ internal sealed class HeadlessHost : IDisposable
                     p.cash is < 0 or > 16777216 || p.lives is < 1 or > 16777216)
                     throw new ArgumentException("Invalid private probe");
                 probe = p;
-                var boundary = System.Text.Json.Nodes.JsonNode.Parse(expectedBoundary)!.AsObject();
                 boundary["round"] = p.first;
                 boundary["endRound"] = p.last;
                 boundary["cash"] = p.cash;
                 boundary["lives"] = p.lives;
-                expectedBoundary = boundary.ToJsonString();
             }
+            var expectedBoundary = boundary.ToJsonString();
             var start = NativeMetrics.Now;
-            var bridge = ClonedGame.Create(template, hero, doubleCash, seed, probe);
-            game = new NativeGame(bridge, hero, metrics);
+            var bridge = ClonedGame.Create(template, activeHero, doubleCash, seed, probe, boss);
+            game = new NativeGame(bridge, activeHero, metrics);
+            if (request.TryGetProperty("hero", out _)) game.VerifyHero();
             if (metrics != null)
             {
                 metrics.Init = NativeMetrics.Now - start;
                 metrics.Initial(bridge.Simulation);
             }
-            var actual = NativeGame.Boundary(bridge);
+            var actual = NativeGame.Boundary(bridge, activeHero);
             if (JsonSerializer.Serialize(actual) != expectedBoundary)
                 throw new InvalidOperationException("Initial state mismatch. Observed " +
                     expectedBoundary + " headless " + JsonSerializer.Serialize(actual));
             return game.State();
         }
         if (game == null) throw new InvalidOperationException("Reset the private simulation first");
+        if (offlineOnly) RequireOffline();
         if (metrics is { } m)
         {
             RequireOffline();
@@ -273,12 +298,13 @@ internal sealed class HeadlessHost : IDisposable
     private static void RequireOffline()
     {
         if (!Il2CppAssets.Scripts.Unity.Game.IsOfflineMode)
-            throw new InvalidOperationException("Profiling requires offline mode");
+            throw new InvalidOperationException("Private overrides and profiling require offline mode");
     }
 
     private void Release()
     {
         var old = game;
+        offlineOnly = false;
         metrics = null;
         game = null;
         old?.Dispose();

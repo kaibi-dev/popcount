@@ -37,6 +37,11 @@ fn binding(a: Allocator, metadata: Text, trace: Node) !Text {
     const meta = try (try ingest.parse(a, metadata)).need("meta");
     const live = try trace.need("meta");
     const private = live.get("backend").is("popcount-headless-v1");
+    if (meta.has("boss") or live.has("boss")) {
+        if (!private or !meta.has("boss") or !live.has("boss") or
+            !std.mem.eql(u8, try digest(a, meta.get("boss")), try digest(a, live.get("boss"))))
+            return error.TraceBinding;
+    }
     if (meta.has("probe") or live.has("probe")) {
         const Probe = @import("../core/probe.zig").Probe;
         if (!private or !meta.has("probe") or !live.has("probe") or
@@ -146,6 +151,27 @@ fn checkChild(a: Allocator, m: *const sim.Match, row: Node, name: Text, unit: an
     for ([_]Text{ "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
 }
 
+fn boundaryPet(m: *const sim.Match, key: i64) ?Leashed {
+    if (Leashed.find(m, key)) |child| return child;
+    // Contribute (10218a0) marks the sender immediately. Its pet is still
+    // present until ProcessLeashedTower (1026760) on the next tick. Check
+    // the bound child against its pre-refresh weapon in this interval.
+    if (!m.dirty) return null;
+    const world = if (m.world) |*w| w else return null;
+    const owner = @divTrunc(key - Leashed.base, 3);
+    const path: u32 = @intCast(@mod(key - Leashed.base, 3));
+    const t = m.tower(owner) orelse return null;
+    const h = t.handler orelse return null;
+    const pet = if (h.pets[path]) |*p| p else return null;
+    if (pet.parent == null) return null;
+    const pets = m.profile(t).handler.?.pets;
+    for (world.data.weapons[0..world.data.firing]) |*weapon| {
+        if (weapon.owner != owner or weapon.generation != t.generation or weapon.slot >= pets.len or pets[weapon.slot].path != path) continue;
+        return .{ .key = key, .path = path, .name = Leashed.names[path], .pet = pet, .weapon = weapon };
+    }
+    return null;
+}
+
 fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: Node, private: bool) !i64 {
     try check("phase", m.phase, try state.read(sim.Phase, "phase"));
     // NativeGame.State reports the one-based spawner cursor. Victory has
@@ -211,7 +237,7 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
             continue;
         }
         if (key >= Leashed.base) {
-            const child = Leashed.find(m, key) orelse return error.MissingPet;
+            const child = boundaryPet(m, key) orelse return error.MissingPet;
             try checkChild(a, m, row, child.name, child.pet, child.weapon.attack, child.weapon.mode);
             continue;
         }
@@ -231,6 +257,15 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         if (!row.get("tower").is(d.shop[t.shop].name) or !row.get("model").is(m.profile(t).name)) return error.TowerModelMismatch;
         try check("owner", d.player, try row.read(i64, "owner"));
         try check("tiers", t.tiers, try row.get("tiers").decode(a, [3]u32));
+        if (private and (t.paragon != null or row.has("paragonDegree"))) {
+            const paragon = t.paragon orelse return error.UnexpectedParagon;
+            const delay = m.profile(t).paragon_delay orelse return error.UnexpectedParagon;
+            const pending = paragon.ready -| delay == m.tick;
+            try check("paragonPending", pending, try row.read(bool, "paragonPending"));
+            const degree: i32 = if (pending) -1 else @intCast(paragon.value.degree);
+            try check("paragonDegree", degree, try row.read(i32, "paragonDegree"));
+            try check("cashInvestment", paragon.value.paid, try row.read(u32, "cashInvestment"));
+        }
         // The private bridge exports TargetType.id even for an unarmed
         // tower. "None" is the native sentinel when targetTypes is null.
         if (private and t.modesFor(m.profile(t)).len == 0 and !row.get("targets").exists() and row.get("target").is("None")) {
@@ -242,7 +277,7 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         try check("sellFor", t.sale(d.sell), try row.read(f32, "sellFor"));
         try check("range", m.effectiveRange(t), try row.read(f32, "range"));
         try check("camo", m.canTargetCamo(t), try row.read(bool, "camo"));
-        try check("canSell", t.sellable and !t.lifted, try row.read(bool, "canSell"));
+        try check("canSell", @import("../boss/towers.zig").canSell(m, t), try row.read(bool, "canSell"));
         // The private bridge serializes Tower.cashEarned and Bank.cash as
         // single-precision values (Bank.Collect, 10206a0). Read their shortest
         // decimal representation at the original precision, just like worth.
@@ -316,10 +351,10 @@ fn resolveAction(m: *const sim.Match, ids: *const evidence.Ids, state: Node, com
 fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Decision, after: Node) !void {
     switch (command.op) {
         .place => try recordPurchase(a, m, ids, after),
-        .sell, .upgrade => {
+        .sell, .upgrade, .paragon => {
             if (ids.count() <= m.towers.items.len and command.op == .upgrade) return;
-            // MonkeyTemple.StartSacrifice (1073f00) destroys towers during
-            // the upgrade. Retire their bindings before checking the boundary.
+            // Retire sacrificed IDs from the action map immediately. Only
+            // the pre-process observation can still see Paragon sacrifices.
             var it = ids.iterator();
             while (it.next()) |item| {
                 const key = item.value_ptr.*;
@@ -332,7 +367,7 @@ fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Deci
     }
 }
 
-test "upgrade retires multiple sacrificed IDs and their permanent children" {
+test "Temple and Paragon upgrades retire multiple sacrifices and their permanent children" {
     const a = std.testing.allocator;
     var m: sim.Match = undefined;
     m.towers = .empty;
@@ -341,20 +376,101 @@ test "upgrade retires multiple sacrificed IDs and their permanent children" {
     temple.id = 1;
     var ids: evidence.Ids = .empty;
     defer ids.deinit(a);
-    try ids.put(a, 10, 1);
-    try ids.put(a, 11, 2);
-    try ids.put(a, 12, Phoenix.id(2));
-    try ids.put(a, 13, 3);
-    try ids.put(a, 14, Phoenix.summon_base);
-    try trackIds(a, &m, &ids, .{ .op = .upgrade, .id = 10 }, .{});
-    try std.testing.expectEqual(2, ids.count());
-    try std.testing.expect(ids.contains(10) and ids.contains(14));
+    for ([_]sim.Op{ .upgrade, .paragon }) |op| {
+        try ids.put(a, 10, 1);
+        try ids.put(a, 11, 2);
+        try ids.put(a, 12, Phoenix.id(2));
+        try ids.put(a, 13, 3);
+        try ids.put(a, 14, Phoenix.summon_base);
+        try trackIds(a, &m, &ids, .{ .op = op, .id = 10 }, .{});
+        try std.testing.expectEqual(2, ids.count());
+        try std.testing.expect(ids.contains(10) and ids.contains(14));
+    }
+}
+
+// ParagonTower.OnUpgraded (94a850) sets doSacrifice. Process (10833a0)
+// destroys the other towers on the next tick. Keep the simulated victims
+// for observation only. Neither commands nor frame evidence can use them.
+const Pending = struct {
+    tick: u32 = 0,
+    victims: std.ArrayList(sim.Tower) = .empty,
+    retired: evidence.Ids = .empty,
+
+    fn capture(self: *Pending, a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, action: sim.Action) !void {
+        if (action.op != @backingInt(sim.Op.paragon)) return;
+        if (self.tick != m.tick) {
+            self.victims.clearRetainingCapacity();
+            self.retired.clearRetainingCapacity();
+            self.tick = m.tick;
+        }
+        const buyer = m.tower(action.id) orelse return error.UnknownRecordedTower;
+        for (m.towers.items) |t| {
+            if (t.id == buyer.id or t.shop != buyer.shop) continue;
+            try self.victims.append(a, t);
+            var it = ids.iterator();
+            while (it.next()) |item| {
+                const key = item.value_ptr.*;
+                if (key == t.id or key == Phoenix.id(t.id)) try self.retired.put(a, item.key_ptr.*, key);
+            }
+        }
+    }
+
+    const Observation = struct { m: *sim.Match, ids: *const evidence.Ids };
+
+    fn observe(self: *const Pending, a: Allocator, m: *sim.Match, ids: *const evidence.Ids) !Observation {
+        if (self.tick != m.tick or self.victims.items.len == 0) return .{ .m = m, .ids = ids };
+        // A read-only view with independent roster, ID map and policy scratch.
+        // Do not rebuild the world, advance its clocks or consume RNG.
+        const view = try a.create(sim.Match);
+        view.* = m.*;
+        view.output = .init(a);
+        view.towers = try m.towers.clone(a);
+        try view.towers.appendSlice(a, self.victims.items);
+        const keys = try a.create(evidence.Ids);
+        keys.* = try ids.clone(a);
+        var it = self.retired.iterator();
+        while (it.next()) |item| {
+            const slot = try keys.getOrPut(a, item.key_ptr.*);
+            if (slot.found_existing) return error.DuplicateRecordedTower;
+            slot.value_ptr.* = item.value_ptr.*;
+        }
+        return .{ .m = view, .ids = keys };
+    }
+};
+
+test "Paragon sacrifices are observable for the purchase tick only and cannot be commanded" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m: sim.Match = undefined;
+    m.towers = .empty;
+    m.tick = 14;
+    var ids: evidence.Ids = .empty;
+    for (1..5) |i| {
+        const t = try m.towers.addOne(a);
+        t.id = @intCast(i);
+        t.shop = @intFromBool(i == 2);
+        try ids.put(a, t.id + 100, t.id);
+    }
+    var pending = Pending{};
+    try pending.capture(a, &m, &ids, .{ .op = @backingInt(sim.Op.paragon), .id = 1 });
+    m.towers.items.len = 2;
+    try trackIds(a, &m, &ids, .{ .op = .paragon, .id = 101 }, .{});
+    const now = try pending.observe(a, &m, &ids);
+    try std.testing.expectEqual(4, now.m.towers.items.len);
+    try std.testing.expectEqual(4, now.ids.count());
+    try std.testing.expect(!ids.contains(103) and !ids.contains(104));
+    m.tick += 1;
+    const later = try pending.observe(a, &m, &ids);
+    try std.testing.expectEqual(2, later.m.towers.items.len);
+    try std.testing.expectEqual(2, later.ids.count());
 }
 
 const DuringRunner = struct {
     a: Allocator,
     m: *sim.Match,
     ids: *evidence.Ids,
+    pending: *Pending,
     state: *Node,
     events: []const Node,
     index: usize = 0,
@@ -375,12 +491,14 @@ const DuringRunner = struct {
             if (self.m.frame != try event.read(u32, "frame")) return error.DuringFrameMismatch;
             const command = try Decision.parse(try event.need("action"));
             const action = try resolveAction(self.m, self.ids, self.state.*, command);
+            if (self.private) try self.pending.capture(self.a, self.m, self.ids, action);
             try self.m.apply(action);
             const after = try event.need("after");
             try trackIds(self.a, self.m, self.ids, command, after);
             try bindPhoenix(self.a, self.m, self.ids, after);
             self.state.* = after;
-            const delta = try boundary(self.a, self.m, self.ids, after, self.private);
+            const obs = try self.pending.observe(self.a, self.m, self.ids);
+            const delta = try boundary(self.a, obs.m, obs.ids, after, self.private);
             if (self.private) try check("elapsed ticks", delta, self.base_delta);
             self.index += 1;
         }
@@ -433,6 +551,7 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
         }
     }
     var ids: evidence.Ids = .empty;
+    var pending = Pending{};
     for (m.towers.items) |t| try ids.put(a, t.id, t.id);
     const steps = try (try trace.need("steps")).list();
     const selections = if (writer != null) try a.alloc(Selection, steps.len) else null;
@@ -448,14 +567,18 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
         const command = try Decision.parse(try step.need("action"));
         errdefer std.log.err("decision {d} ({s}), round {d}", .{ i, @tagName(command.op), m.number });
         const action = try resolveAction(m, &ids, state, command);
-        if (private) try masks.check(a, m, &ids, state, try View.read(m), action);
+        if (private) {
+            const obs = try pending.observe(a, m, &ids);
+            try masks.check(a, obs.m, obs.ids, state, try View.read(obs.m), action);
+            try pending.capture(a, m, &ids, action);
+        }
         const before = m.tick;
         if (selections) |list| list[i - 1] = .{ .index = try Labels.lookup(try View.read(m), action) };
         if (command.op == .start) try bindPhoenix(a, m, &ids, try step.need("after"));
         const during: []const Node = if (step.has("during")) try step.items("during") else &.{};
         if (during.len != 0 and command.op != .start) return error.UnexpectedDuringActions;
         if (file != null and command.op == .start) {
-            var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
+            var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .pending = &pending, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
             const report = try stream.check(a, m, &ids, if (during.len != 0) runner.hook() else null);
             if (runner.index != during.len) return error.MissedDuringAction;
             try reports.append(a, report);
@@ -463,7 +586,7 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
         } else {
             try m.apply(action);
             if (during.len != 0) {
-                var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
+                var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .pending = &pending, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
                 for (during) |event| {
                     const when = try event.read(u32, "tick");
                     if (when < m.tick) return error.DuringTickMismatch;
@@ -479,7 +602,8 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
         try trackIds(a, m, &ids, command, after);
         if (events) |buf| buf.boundary(i, m.tick, &m.rng);
         state = after;
-        timing[i] = try boundary(a, m, &ids, state, private);
+        const obs = try pending.observe(a, m, &ids);
+        timing[i] = try boundary(a, obs.m, obs.ids, state, private);
         if (private) try check("elapsed ticks", timing[i], timing[0]);
         if (profile) |v| try v.check(i, m.tick, m.rng.pending);
     }
@@ -488,7 +612,10 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
         try stream.finish(m);
         try stream.verifyHash();
     }
-    if (private) try masks.check(a, m, &ids, state, try View.read(m), null);
+    if (private) {
+        const obs = try pending.observe(a, m, &ids);
+        try masks.check(a, obs.m, obs.ids, state, try View.read(obs.m), null);
+    }
     if (stream.audit) |audit| if (audit.mismatchedFrames != 0) return error.CollectedEntityMismatch;
     const phase = m.phase;
     if (writer) |w| {

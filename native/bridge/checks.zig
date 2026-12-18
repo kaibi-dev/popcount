@@ -106,6 +106,91 @@ const rounds = @import("rounds.zig");
 const Session = @import("private.zig").Session;
 const Options = @import("headless.zig").Options;
 
+test "private Paragon investment, both merge ordinals and pet coordinates survive wire binding" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const program = try Node.parse(a,
+        \\{"startThrough":1,"untilIdle":true,"steps":[
+        \\ {"op":"place","tower":"BeastHandler","x":0,"y":3},
+        \\ {"op":"place","tower":"BeastHandler","x":20,"y":4},
+        \\ {"op":"place","tower":"DartMonkey","x":40,"y":0},
+        \\ {"op":"paragon","id":3,"cashInvestment":123456},
+        \\ {"op":"merge","id":2,"target":1,"path":1,"round":1,"frame":2},
+        \\ {"op":"pet","id":1,"path":1,"x":12.5,"y":-4}]}
+    );
+    const orders = try commands.program(a, program, 1, 1);
+    const ids = [_]?u32{ 88, 12, 52 };
+    const paragon = try rounds.bindPlacements(a, orders[3], &ids);
+    try std.testing.expectEqual(52, try paragon.read(u32, "id"));
+    try std.testing.expectEqual(123456, try paragon.read(u32, "cashInvestment"));
+    const zero = try commands.immediate(a, try out.node(a, .{ .op = "paragon", .id = 3 }));
+    try std.testing.expectEqual(0, try zero.read(u32, "cashInvestment"));
+    const merge = try rounds.bindPlacements(a, orders[5], &ids);
+    try std.testing.expect(common.equal(merge, try out.node(a, .{ .op = "merge", .id = 12, .target = 88, .path = 1 })));
+    try std.testing.expectError(error.SoldTower, rounds.bindPlacements(a, orders[5], &.{ null, 12, 52 }));
+    const pet = try rounds.bindPlacements(a, orders[6], &ids);
+    try std.testing.expect(common.equal(pet, try out.node(a, .{ .op = "pet", .id = 88, .path = 1, .x = 12.5, .y = -4 })));
+    try std.testing.expectError(error.InvalidPath, commands.immediate(a, try out.node(a, .{ .op = "pet", .id = 1, .path = 3, .x = 0, .y = 0 })));
+    try std.testing.expectError(error.InvalidMerge, commands.immediate(a, try out.node(a, .{ .op = "merge", .id = 1, .target = 1, .path = 0 })));
+    try std.testing.expectError(error.InvalidInvestment, commands.immediate(a, try out.node(a, .{ .op = "paragon", .id = 3, .cashInvestment = 0xffffffff })));
+    try std.testing.expectError(error.UnknownPlacement, commands.program(a, try Node.parse(a,
+        \\{"startThrough":1,"untilIdle":true,"steps":[{"op":"place","tower":"BeastHandler","x":1,"y":1},{"op":"merge","id":1,"target":2,"path":0}]}
+    ), 1, 1));
+}
+
+test "private hero reset replaces only the hero slot and uses the assembled boss calendar" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = common.Context{ .a = a, .io = std.testing.io, .w = undefined, .env = undefined };
+    const args = [_]common.Text{ "--session", "test", "--snapshot", "capture" };
+    const options = try Options.parse(c, &(args ++ .{ "--hero", "Psi", "--boss", "Lych", "--elite" }));
+    try std.testing.expectError(error.MissingBoss, Options.parse(c, &(args ++ .{"--elite"})));
+    try std.testing.expectError(error.RepeatedOption, Options.parse(c, &(args ++ .{ "--hero", "Psi", "--hero", "Quincy" })));
+    const src = @import("../assets/source.zig");
+    const layout = try out.node(a, .{ .map = "Logs" });
+    const dart = .{ .tower = "DartMonkey", .hero = false, .available = true, .price = 200 };
+    const snapshot = try out.node(a, .{
+        .schema = 1,
+        .geometry = layout,
+        .geometryHash = try common.digest(a, layout),
+        .meta = .{ .backend = "bloons-agent", .patch = src.build, .map = "Logs", .mode = "Hard", .difficulty = "Hard", .hero = "Quincy" },
+        .state = .{ .startRound = 3 },
+        .shop = .{ dart, .{ .tower = "Quincy", .hero = true, .available = true } },
+    });
+    var ch = channel.Channel{ .dir = undefined, .host = try out.node(a, .{
+        .version = src.version,
+        .map = "Logs",
+        .mode = "Hard",
+        .hero = "Quincy",
+        .expected = .{ .difficulty = "Hard" },
+        .session = "test",
+        .doubleCash = false,
+        .seed = 17,
+        .heroVersion = 1,
+        .bossVersion = 1,
+    }) };
+    var session = try Session.init(c, &ch, snapshot, options.hero);
+    defer session.deinit();
+    session.probe = .{ .first = 60, .last = 80, .cash = 5000, .lives = 100 };
+    try session.setBoss(options.boss.?, options.elite);
+    const reset = try session.resetRequest();
+    try std.testing.expect(reset.get("hero").is("Psi") and reset.get("boss").is("Lych") and try reset.flag("elite"));
+    try std.testing.expectEqual(17, try reset.read(i32, "seed"));
+    try std.testing.expect(session.meta.get("hero").is("Psi") and snapshot.get("meta").get("hero").is("Quincy"));
+    const stages = try session.meta.get("boss").items("stages");
+    try std.testing.expectEqual(2, stages.len);
+    try std.testing.expect(stages[0].get("bloon").is("LychElite2") and stages[1].get("bloon").is("LychElite3"));
+    try session.verifyShop(try out.node(a, .{ dart, .{ .tower = "Psi", .hero = true, .available = true } }));
+    try std.testing.expectError(error.InvalidHeroShop, session.verifyShop(snapshot.get("shop")));
+    try std.testing.expectError(error.InvalidHeroShop, session.verifyShop(try out.node(a, .{ dart, .{ .tower = "Psi", .hero = true, .available = false } })));
+    var original = try Session.init(c, &ch, snapshot, null);
+    defer original.deinit();
+    const plain = try original.resetRequest();
+    try std.testing.expect(!plain.has("hero") and !plain.has("boss") and !plain.has("elite") and !plain.has("seed"));
+}
+
 test "private timing fields stay off the action wire and only tower references are bound" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -129,9 +214,9 @@ test "private timing fields stay off the action wire and only tower references a
     try std.testing.expectEqual(1, steps[3].frame);
     try std.testing.expectEqual(1, steps[4].delay);
     try std.testing.expectEqual(12, steps[4].timeout);
-    try std.testing.expectEqualStrings("target", (try steps[4].placementField()).?);
-    try std.testing.expectEqualStrings("id", (try steps[6].placementField()).?);
-    try std.testing.expect(try steps[7].placementField() == null and try steps[8].placementField() == null);
+    try std.testing.expectEqualStrings("target", (try steps[4].placementFields())[0]);
+    try std.testing.expectEqualStrings("id", (try steps[6].placementFields())[0]);
+    try std.testing.expect((try steps[7].placementFields()).len == 0 and (try steps[8].placementFields()).len == 0);
     try std.testing.expect(!try steps[12].action.read(bool, "previous"));
     for (steps) |step| {
         const wire = try std.json.Stringify.valueAlloc(a, step.action.v, .{});

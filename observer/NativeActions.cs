@@ -1,7 +1,12 @@
 using System.Text.Json;
 using BTD_Mod_Helper.Extensions;
 using Il2CppAssets.Scripts;
+using Il2CppAssets.Scripts.Models.Towers;
+using Il2CppAssets.Scripts.Models.Towers.Behaviors;
 using Il2CppAssets.Scripts.Simulation.Bloons;
+using Il2CppAssets.Scripts.Simulation.Towers;
+using Il2CppAssets.Scripts.Simulation.Towers.Behaviors;
+using Il2CppAssets.Scripts.Simulation.Towers.Behaviors.Attack.Behaviors;
 using Il2CppAssets.Scripts.Simulation.Towers.Projectiles;
 using Il2CppAssets.Scripts.Simulation.Track;
 using Il2CppAssets.Scripts.Unity.Bridge;
@@ -53,6 +58,22 @@ internal sealed partial class NativeGame
                 bridge.PurchaseHeroLevelUp(player, t.Id, null);
                 break;
             }
+            case "paragon":
+            {
+                var t = Own(j);
+                uint investment = j.TryGetProperty("cashInvestment", out var amount) ? amount.GetUInt32() : 0;
+                float cost = 0;
+                Require(!t.IsParagon && t.Def.tier == 5 && t.Def.paragonUpgrade != null &&
+                    Il2CppAssets.Scripts.Unity.Game.Player.HasUpgrade(t.Def.paragonUpgrade.upgrade) &&
+                    t.CanUpgradeToParagon() &&
+                    Sim.towerManager.CanUpgradeTowerParagon(t.tower, player, ref cost, investment) &&
+                    cost >= 0 && (double)cost + investment <= cash, "Locked, blocked or unaffordable Paragon");
+                bridge.UpgradeTowerParagon(player, t.Id, investment, null);
+                Require(t.IsParagon, "Native Paragon upgrade failed");
+                break;
+            }
+            case "merge": Beast(j, true); break;
+            case "pet": Beast(j, false); break;
             case "sell":
             {
                 var t = Own(j);
@@ -99,6 +120,61 @@ internal sealed partial class NativeGame
             }
             default: throw new ArgumentException($"Unknown action {op}");
         }
+    }
+
+    private void Beast(JsonElement j, bool merge)
+    {
+        var handler = Own(j);
+        int path = Bounded(j, "path", 0, 2);
+        Require(handler.Def.BaseId == "BeastHandler", "Expected a Beast Handler");
+        var leash = handler.tower.entity.GetBehavior<BeastHandlerLeash>()
+            ?? throw new ArgumentException("No leash");
+        // The primary and secondary button slots follow the equipped
+        // models, not the upgrade path numbers (ApplyCustomInputData, 1021280).
+        bool second = leash.beastHandlerLeashModel.towerModel?.GetChild<BeastHandlerPetModel>()?.path != path;
+        var pet = (second ? leash.LeashedTowerSecond : leash.LeashedTower)
+            ?? throw new ArgumentException("Pet has not spawned");
+        var model = pet.towerModel.GetChild<BeastHandlerPetModel>();
+        Require(!pet.IsDestroyed && model != null && model.path == path &&
+            !leash.IsBeastLostThroughContribution(pet.towerModel.BaseId), "Pet unavailable");
+        string button = (merge ? "MergeButton" : "MoveButton") + (second ? "Second" : "");
+        var input = new CustomInputData { towerBehaviorObjectId = leash.Id, buttonId = button,
+            objectIdValue = ObjectId.Invalid };
+        if (merge)
+        {
+            var target = Own(j, "target");
+            Require(target.Def.BaseId == "BeastHandler" && target.Def.tiers[path] > 0 &&
+                leash.IsTowerValidForMerge(pet, target.tower), "Invalid merge target");
+            input.objectIdValue = target.Id;
+            string beast = pet.towerModel.BaseId;
+            bridge.ApplyTowerBehaviorCustomInputData(player, handler.Id, input);
+            Require(leash.GetBeastHandlerContributingTowards(beast)?.tower.Id.Raw == target.Id.Raw,
+                "Native merge failed");
+            return;
+        }
+        var point = Point(j);
+        var pos = new Il2CppAssets.Scripts.Simulation.SMath.Vector2(point.x, point.y);
+        string baseId = pet.towerModel.BaseId;
+        Require(Towers().Any(t => t.Def.BaseId == "BeastHandler" && t.owner == player &&
+            (t.Id.Raw == handler.Id.Raw || (t.Def.tiers[path] > 0 &&
+                t.tower.entity.GetBehavior<BeastHandlerLeash>() is { } other && leash.IsPartOfContributionChain(other, baseId))) &&
+            (point - new UnityEngine.Vector2(t.tower.Position.X, t.tower.Position.Y)).magnitude <= t.tower.towerModel.range),
+            "Pet destination outside handler territory");
+        if (path == 2)
+        {
+            // The bird's ActionButton selects a drop segment, not a deployment.
+            var target = leash.GetTowerBehaviorCustomInputData("ActionButton")?.TryCast<SelectTargetCIData>()
+                ?? throw new ArgumentException("No bird destination available");
+            ValidatePoints(target, new[] { pos }, handler.Id);
+            pet.entity.GetBehaviorInDependants<GyrfalconPattern>().ApplyTargetTypeData(pos);
+            return;
+        }
+        var deploy = leash.GetTowerBehaviorCustomInputData(button)?.TryCast<DeployCIData>();
+        Require(model!.canMove && deploy?.towerModelToDeploy != null &&
+            bridge.CanPlaceTowerAt(point, deploy.towerModelToDeploy, player, pet.Id), "Invalid pet deployment");
+        input.vector2Value = pos;
+        bridge.ApplyTowerBehaviorCustomInputData(player, handler.Id, input);
+        Require(pet.Position.X == point.x && pet.Position.Y == point.y, "Native pet move failed");
     }
 
     private IEnumerable<Removeable> Obstacles() =>

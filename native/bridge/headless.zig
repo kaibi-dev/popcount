@@ -25,6 +25,9 @@ pub const Options = struct {
     verify: bool = false,
     profile: bool = false,
     seed: ?i32 = null,
+    hero: ?Text = null,
+    boss: ?@import("../boss/spec.zig").Family = null,
+    elite: bool = false,
     probe: ?@import("../core/probe.zig").Probe = null,
     batch: u32 = 1024,
     page: u32 = 128,
@@ -36,6 +39,15 @@ pub const Options = struct {
         while (it.next()) |key| {
             if (eq(key, "--profile")) {
                 v.profile = true;
+            } else if (eq(key, "--hero")) {
+                if (v.hero != null) return error.RepeatedOption;
+                v.hero = try it.value();
+            } else if (eq(key, "--boss")) {
+                if (v.boss != null) return error.RepeatedOption;
+                v.boss = try @import("../catalog/types/calendar.zig").resolve(try it.value());
+            } else if (eq(key, "--elite")) {
+                if (v.elite) return error.RepeatedOption;
+                v.elite = true;
             } else if (eq(key, "--probe")) {
                 if (v.probe != null) return error.RepeatedOption;
                 v.probe = try @import("../core/probe.zig").Probe.parse(try c.file(try it.value()));
@@ -64,6 +76,7 @@ pub const Options = struct {
             }
         }
         const recordable = v.mode == .program or v.mode == .micro;
+        if (v.elite and v.boss == null) return error.MissingBoss;
         if ((v.profile or v.probe != null) and !recordable) return error.InvalidEvidenceOptions;
         if (v.batch != 1024 and v.mode != .program) return error.InvalidEvidenceOptions;
         if (recording_options and (!recordable or v.frames == null)) return error.InvalidEvidenceOptions;
@@ -133,7 +146,7 @@ pub fn run(c: Context, args: []const Text) !void {
     defer if (capture) |dest| dest.file.deinit(c.io);
     var channel = try Channel.open(c, v.session);
     defer channel.dir.close(c.io);
-    var s = try Session.init(c, &channel, snapshot);
+    var s = try Session.init(c, &channel, snapshot, v.hero);
     defer s.deinit();
     if (v.probe) |probe| {
         if ((channel.host.read(u32, "probeVersion") catch 0) != 1) return error.UnsupportedProbe;
@@ -145,6 +158,7 @@ pub fn run(c: Context, args: []const Text) !void {
         s.seed = seed;
         try out.put(c.a, &s.meta, "seed", seed);
     }
+    if (v.boss) |boss| try s.setBoss(boss, v.elite);
     if (v.profile and (channel.host.read(u32, "profileVersion") catch 0) != 1) return error.UnsupportedProfiler;
     if (v.page > (channel.host.read(u32, "maxPage") catch 256)) return error.UnsupportedPageSize;
     s.profile = v.profile;

@@ -11,6 +11,7 @@ const Node = common.Node;
 const Text = common.Text;
 const out = common.out;
 const Arena = std.heap.ArenaAllocator;
+const calendar = @import("../catalog/types/calendar.zig");
 
 pub const Session = struct {
     c: Context,
@@ -21,6 +22,7 @@ pub const Session = struct {
     active: bool = false,
     profile: bool = false,
     seed: ?i32 = null,
+    hero: ?Text = null,
     probe: ?@import("../core/probe.zig").Probe = null,
     batch: u32 = 1024,
     page_size: u32 = 128,
@@ -28,7 +30,7 @@ pub const Session = struct {
     current: u1 = 0,
     buffers: [2]Arena = .{ .init(std.heap.page_allocator), .init(std.heap.page_allocator) },
 
-    pub fn init(c: Context, ch: *Channel, snapshot: Node) !Session {
+    pub fn init(c: Context, ch: *Channel, snapshot: Node, hero: ?Text) !Session {
         const host = ch.host;
         const meta = try snapshot.need("meta");
         if (try snapshot.read(u32, "schema") != 1 or !meta.get("backend").is("bloons-agent")) return error.ExpectedSoloCapture;
@@ -37,13 +39,28 @@ pub const Session = struct {
         if (!snapshot.get("geometryHash").is(try common.digest(c.a, layout)) or !layout.get("map").is(try meta.str("map"))) return error.MismatchedGeometry;
         for ([_]Text{ "map", "mode", "hero" }) |key| {
             if (!host.has(key) or !meta.has(key)) return error.MissingIdentity;
+            if (hero != null and common.eq(key, "hero")) continue;
             try common.check(key, host.get(key), meta.get(key));
         }
         if (host.get("expected").has("difficulty")) try common.check("difficulty", host.get("expected").get("difficulty"), meta.get("difficulty"));
         var m = try out.copy(c.a, meta);
+        if (m.has("boss")) return error.ExpectedSoloCapture;
+        if (hero) |name| {
+            if ((host.read(u32, "heroVersion") catch 0) != 1) return error.UnsupportedHeroOverride;
+            try out.put(c.a, &m, "hero", name);
+        }
         if (host.get("rulesMap").exists()) try out.put(c.a, &m, "rulesMap", try host.str("rulesMap"));
         try out.extend(c.a, &m, .{ .backend = "popcount-headless-v1", .captureHash = try common.digest(c.a, snapshot), .seed = try host.read(i32, "seed"), .session = try host.str("session"), .doubleCash = try host.read(bool, "doubleCash") });
-        return .{ .c = c, .channel = ch, .snapshot = snapshot, .meta = m };
+        return .{ .c = c, .channel = ch, .snapshot = snapshot, .meta = m, .hero = hero };
+    }
+
+    pub fn setBoss(self: *Session, family: @import("../boss/spec.zig").Family, elite: bool) !void {
+        if ((self.channel.host.read(u32, "bossVersion") catch 0) != 1) return error.UnsupportedBossOverride;
+        if (self.meta.get("mode").is("Apopalypse")) return error.OverlappingBossMode;
+        const first = if (self.probe) |p| p.first else try self.snapshot.get("state").read(u32, "startRound");
+        const last = if (self.probe) |p| p.last else calendar.last;
+        const event = try @import("../boss/compile_calendar.zig").plan(self.c.a, family, elite, first, last);
+        try out.put(self.c.a, &self.meta, "boss", event.metadata);
     }
     pub fn deinit(self: *Session) void {
         for (&self.buffers) |*arena| arena.deinit();
@@ -87,17 +104,45 @@ pub const Session = struct {
         return self.c.clone(result);
     }
 
+    pub fn resetRequest(self: *const Session) !Node {
+        const a = self.c.a;
+        var request = try out.node(a, .{ .op = "reset", .profile = self.profile });
+        if (self.probe != null or self.seed != null) try out.put(a, &request, "seed", try self.meta.read(i32, "seed"));
+        if (self.probe) |probe| try out.put(a, &request, "probe", probe);
+        if (self.hero) |hero| try out.put(a, &request, "hero", hero);
+        const boss = self.meta.get("boss");
+        if (boss.exists()) try out.extend(a, &request, .{ .boss = try boss.str("family"), .elite = try boss.read(bool, "elite") });
+        return request;
+    }
+
+    pub fn verifyShop(self: *const Session, shop: Node) !void {
+        const original = try self.snapshot.need("shop");
+        const hero = self.hero orelse return common.check("shop", shop, original);
+        const rows = try shop.list();
+        const expected = try original.list();
+        if (rows.len != expected.len) return error.ShopSizeMismatch;
+        var found = false;
+        for (rows, expected) |actual, captured| {
+            if (!try captured.flag("hero")) {
+                try common.check("shop", actual, captured);
+                continue;
+            }
+            if (found or !captured.get("tower").is(try self.snapshot.get("meta").str("hero")) or
+                !try actual.flag("hero") or !actual.get("tower").is(hero) or !try actual.flag("available")) return error.InvalidHeroShop;
+            if (captured.get("tower").is(hero)) try common.check("shop", actual, captured);
+            found = true;
+        }
+        if (!found) return error.InvalidHeroShop;
+    }
+
     pub fn reset(self: *Session) !Node {
-        if (self.probe) |probe| {
-            try self.replace(.{ .op = "reset", .profile = self.profile, .seed = try self.meta.read(i32, "seed"), .probe = probe });
-        } else if (self.seed) |seed| {
-            try self.replace(.{ .op = "reset", .profile = self.profile, .seed = seed });
-        } else try self.replace(.{ .op = "reset", .profile = self.profile });
+        try self.replace(try self.resetRequest());
         self.active = true;
         const s = self.state;
         if (!self.playing() or try self.running()) return error.PrivateHostNotIdle;
-        try common.check("difficulty", s.get("difficulty"), self.meta.get("difficulty"));
+        for ([_]Text{ "map", "mode", "difficulty", "hero" }) |key| try common.check(key, s.get(key), self.meta.get(key));
         var initial = try out.copy(self.c.a, try self.snapshot.need("state"));
+        if (self.meta.has("boss")) try out.put(self.c.a, &initial, "endRound", calendar.last);
         if (self.probe) |p| {
             try out.extend(self.c.a, &initial, .{ .round = p.first, .startRound = p.first, .endRound = p.last, .availableCash = p.cash, .lives = p.lives });
         }
@@ -106,7 +151,7 @@ pub const Session = struct {
             try common.check(key, s.get(key), original);
         }
         const shop = try self.channel.call(self.c, .{ .op = "shop" });
-        try common.check("shop", shop, try self.snapshot.need("shop"));
+        try self.verifyShop(shop);
         // A displaced start has no corresponding preview in the idle capture.
         const rounds: []const Node = if (self.probe != null) &.{} else try self.snapshot.items("rounds");
         if (rounds.len > 1000) return error.InvalidPreview;
@@ -127,6 +172,8 @@ pub const Session = struct {
         var sets = out.object();
         var count: usize = 0;
         for (try grids.keys()) |key| {
+            // A replaced hero can have different terrain and footprint.
+            if (self.hero != null and self.snapshot.get("meta").get("hero").is(key) and !self.meta.get("hero").is(key)) continue;
             const rows = try grids.items(key);
             if (rows.len == 0) continue;
             if (rows.len > 256) return error.InvalidGrid;

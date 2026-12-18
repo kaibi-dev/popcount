@@ -126,6 +126,16 @@ fn micro(d: *Driver, plan: commands.Plan) !Node {
     return out.node(c.a, .{ .schema = 1, .meta = s.meta, .status = status, .index = (try submitted.list()).len, .total = plan.steps.len, .tick = try s.tick(), .elapsed = try s.tick() - origin, .steps = plan.commands, .submitted = submitted, .after = try c.clone(s.state) });
 }
 
+pub fn bindPlacements(a: common.Allocator, step: Timed, ids: []const ?u32) !Node {
+    var action = try out.copy(a, step.action);
+    for (try step.placementFields()) |field| {
+        const ordinal = try action.read(u32, field);
+        if (ordinal == 0 or ordinal > ids.len) return error.UnknownPlacement;
+        try out.put(a, &action, field, ids[ordinal - 1] orelse return error.SoldTower);
+    }
+    return action;
+}
+
 const Purchases = struct {
     ids: std.ArrayList(?u32) = .empty,
 
@@ -152,18 +162,12 @@ const Purchases = struct {
     fn submit(self: *Purchases, d: *Driver, step: Timed) !Node {
         const s = d.s;
         const a = s.c.a;
-        var action = try out.copy(a, step.action);
+        var action = try bindPlacements(a, step, self.ids.items);
         if (try step.abilityTowerField()) {
             const row = try self.findAbility(s.state, step);
             out.remove(&action, "tower");
             out.remove(&action, "name");
             try out.put(a, &action, "id", try row.read(u32, "id"));
-        }
-        if (try step.placementField()) |field| {
-            const ordinal = try action.read(u32, field);
-            const id = self.ids.items[ordinal - 1] orelse return error.SoldTower;
-            try out.put(a, &action, field, id);
-            if (action.get("op").is("sell")) self.ids.items[ordinal - 1] = null;
         }
         // A spawned child or temporary tower may already be on the map.
         // Compare the two adjacent responses while both arenas are valid.
@@ -179,6 +183,13 @@ const Purchases = struct {
                 result = id;
             }
             try self.ids.append(a, result orelse return error.MissingPurchase);
+        } else if (action.get("op").is("sell") or action.get("op").is("upgrade") or action.get("op").is("paragon")) {
+            // A sacrifice can remove several placements at once. Keep their
+            // ordinal slots retired even if a later purchase reuses a raw ID.
+            for (self.ids.items) |*slot| {
+                const id = slot.* orelse continue;
+                if (try common.id(s.state.get("towers"), id) == null) slot.* = null;
+            }
         }
         return action;
     }

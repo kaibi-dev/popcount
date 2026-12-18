@@ -95,6 +95,9 @@ internal static class ClonedGame
         copy.globalBossBloonScale = source.globalBossBloonScale;
         copy.globalTowerScale = source.globalTowerScale;
         copy.bossSpawnRounds = source.bossSpawnRounds?.ToArray();
+        // StockStandardTowerInventory writes the selected hero's count into
+        // heroSet itself. Never let a private reset modify the template rows.
+        copy.heroSet = source.heroSet.Select(CopyDefinition).ToArray();
         copy.map = CopyMap(source.map);
         copy.SetRoundSet(CopyDefinition<RoundSetModel>(source.roundSet));
         if (source.incomeSet != null) copy.SetIncomeSet(CopyDefinition<IncomeSetModel>(source.incomeSet));
@@ -106,11 +109,39 @@ internal static class ClonedGame
     }
 
     internal readonly record struct Probe(int first, int last, int cash, int lives);
+    internal readonly record struct Boss(string Family, bool Elite)
+    {
+        internal const int Last = 139;
+        internal static readonly int[] Rounds = { 39, 59, 79, 99, 119 };
 
-    internal static UnityToSimulation Create(GameModel model, string hero, bool doubleCash, int? seed = null, Probe? probe = null)
+        internal void Configure(GameModel copy)
+        {
+            // Spawner (12b3710) constructs BossBloonManager for subtype 4.
+            // OnRoundStart (128a7e0) indexes the full, zero-based calendar
+            // even if the probe starts partway through the encounter.
+            if (copy.isApopalypse) throw new ArgumentException("Boss encounters require distinct rounds");
+            if (!Rounds.Any(r => r + 1 >= copy.startRound && r + 1 <= copy.endRound))
+                throw new ArgumentException("No boss in private round range");
+            for (int tier = 1; tier <= Rounds.Length; tier++)
+            {
+                string id = Family + (Elite ? "Elite" : "") + tier;
+                if (copy.GetBloon(id)?.isBoss != true) throw new InvalidOperationException($"Missing boss model {id}");
+            }
+            copy.gameType = GameType.BossBloon;
+            copy.subGameType = SubGameType.BossBloon;
+            copy.bossBloonType = Family;
+            copy.bossEliteMode = Elite;
+            copy.bossRankedMode = false;
+            copy.bossForcePreSpawnBoss = false;
+            copy.bossSpawnRounds = Rounds;
+        }
+    }
+
+    internal static UnityToSimulation Create(GameModel model, string hero, bool doubleCash, int? seed = null, Probe? probe = null, Boss? boss = null)
     {
         var copy = Copy(model);
         if (seed.HasValue) copy.randomSeed = seed.Value;
+        if (boss.HasValue) copy.endRound = Boss.Last;
         if (probe is { } p)
         {
             copy.startRound = p.first;
@@ -119,6 +150,7 @@ internal static class ClonedGame
             copy.startingHealth = p.lives;
             copy.maxHealth = Math.Max(copy.maxHealth, p.lives);
         }
+        boss?.Configure(copy);
         var bridge = SimulationTestUtilities.CreateSimulation(copy, copy.map, hero, doubleCash);
         if (!bridge.Simulation.IsHeadless || bridge.Simulation.canEarnXP || !bridge.IsImmediateMode ||
             bridge.Model.Pointer != copy.Pointer)
@@ -127,6 +159,11 @@ internal static class ClonedGame
                 $"immediate={bridge.IsImmediateMode}, sameModel={bridge.Model.Pointer == copy.Pointer}";
             if (bridge.Simulation.IsHeadless) bridge.Destroy();
             throw new InvalidOperationException("Native test bridge failed isolation checks: " + detail);
+        }
+        if (boss.HasValue && bridge.Simulation.Map.spawner.bossBloonManager?.spawnRounds?.ToArray().SequenceEqual(Boss.Rounds) != true)
+        {
+            bridge.Destroy();
+            throw new InvalidOperationException("Private boss calendar failed to initialize");
         }
         // RunRounds normally autoplays. Expose explicit decision boundaries.
         bridge.Simulation.autoPlay = false;

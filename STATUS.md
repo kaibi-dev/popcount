@@ -50,10 +50,11 @@ python tools/gate.py --cross   # Parallel x86_64-linux-gnu, aarch64-linux-gnu, a
 | `model.Attack` flat fields | 191 fields | **69 fields** | **-63.9%** (129+ tagged `AttackBehavior` variants, 64 B union, O(1) presence bitmask) |
 | `World` fields & scheduling | 96 fields, 5-stream merge | **94 fields, unified `ProcessList`** | Locked creation-ordered `ProcessList` + dense process-effect arrays |
 | Cross-platform math & builds | Windows `ucrtbase` only | **Pure-Zig UCRT-exact f32 (0 ULP)** | Bit-exact on `x86_64-windows`, `x86_64-linux-gnu`, `aarch64-linux-gnu`, `aarch64-macos` |
-| Full replay gate (15 suites, 346 captures) | ~420.7s (266 cases) | **9.60s replay (10.89s total)** | **~44× faster** (PEVD v2 lossless cache + exact multiset matching + single-process LPT) |
-| Sim throughput (`logs-reference`, 12×12) | 1.49M ticks/s | **3.09M ticks/s** | **2.07× faster** (exact hash `7a4d9c8a15a464bb`; catalog load **2.04ms**, **7.4×**) |
-| `assemble` (`dev117.pcat`, 5.71 MB) | 5.15s | **1.05s** | **4.90× faster** (parallel projection + canonical digest + SIMD grid) |
-| ReleaseFast `zig build cli` & 3-target cross | >362.8s timeout / 358.4s cross | **90.2s cold (~60s inc) / 58.4s cross** | **4.0× / 6.1× faster** (3 parallel LLVM `.o` units, 0 cold→sim imports, hot IR -81% B) |
+| Full replay gate (15 suites, 346 captures) | ~420.7s (266 cases) | **8.23s replay (9.47s total)** | **51.1× faster** (PEVD v2 lossless 875 MB cache + integer-ID borrowed verification + LPT) |
+| Sim throughput (`logs-reference`, 12×12) | 1.49M ticks/s | **3.80M ticks/s** (907k 1T) | **2.55× faster** (63,369× 60Hz realtime; hash `7a4d9c8a15a464bb`; load **1.55–1.74ms**, **~9×**) |
+| Live BTD6 head-to-head (8 real workloads) | — | **12×–32× (1T) / 63×–172× (12T)** | **22.0× geomean 1T / 114× geomean 12T** vs native headless `UnityToSimulation.Simulate()` |
+| `assemble` (`dev117.pcat`, 5.72 MB) | 5.15s | **0.54s internal (0.59s wall)** | **9.5× faster** (parallel projection + parallel `profiles.zig` + canonical digest + SIMD grid) |
+| ReleaseFast `zig build cli` & 3-target cross | >362.8s timeout / 358.4s cross | **72.3s cold / 42.1s cross** | **>5.0× / 8.5× faster** (4 parallel LLVM `.o` units incl. shared `archive`, 0 cold→sim imports) |
 
 ## Remaining Niche Edge Cases (Optional Deep-Tail Follow-Ups)
 - **Geraldo ground-tower placement in observer:** `UnityToSimulation.PurchaseGeraldoItem_Impl` (`0x7e10d0`) activates item behaviors without invoking the UI tower-placement path for `ShootyTurret`/`CreepyIdol`/`GenieBottle` (consumables + `BottleHotSauce` are live-verified; ground turrets need a dedicated observer placement hook).

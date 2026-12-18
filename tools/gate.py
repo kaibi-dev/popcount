@@ -202,6 +202,7 @@ def run_suites(
     cache = os.getenv("POPCOUNT_EVIDENCE_CACHE") or ROOT / ".zig-cache" / "evidence"
     batch = {
         "manifests": manifests,
+        "timings": True,
         "cache_dir": None if no_cache else str(pathlib.Path(cache).resolve()),
     }
     with tempfile.TemporaryDirectory(prefix="popcount-suite-") as tmp:
@@ -229,17 +230,24 @@ def run_suites(
         print(f"[replay] FAIL {exc}: {(res.stderr or res.stdout).strip()[:400]}", flush=True)
         return False
 
+    # Each span covers its first worker start through its last completion.
+    # Suites overlap, so elapsed wall time is measured separately above.
+    spans = {
+        int(i): int(ns) / 1e9
+        for i, ns in re.findall(r"^suite_span_ns (\d+) (\d+)$", res.stderr, re.MULTILINE)
+    }
     # Results remain in manifest order, even though workers run larger cases first.
     offset = 0
     ok = True
-    for (name, cfg), size in zip(selected.items(), sizes):
+    for index, ((name, cfg), size) in enumerate(zip(selected.items(), sizes)):
+        span = f" span={spans[index]:.3f}s" if index in spans else ""
         group = rows[offset:offset + size]
         offset += size
         count = sum("report" in r for r in group)
         accepted = count >= cfg["min_pass"] and size == cfg["total"]
         print(
             f"[suite:{name}] {'PASS' if accepted else 'FAIL'} {count}/{size} "
-            f"(min {cfg['min_pass']}, expected {cfg['total']} cases)", flush=True,
+            f"(min {cfg['min_pass']}, expected {cfg['total']} cases){span}", flush=True,
         )
         if not accepted:
             ok = False
@@ -269,6 +277,7 @@ def main() -> int:
 
     failed = False
 
+    started = time.perf_counter()
     arch = measure_architecture()
     arch_violations = [
         f"{k}={arch[k]} > budget {v}" for k, v in BUDGETS.items() if arch[k] > v
@@ -283,8 +292,9 @@ def main() -> int:
         print("  FAIL:", "; ".join(arch_violations), flush=True)
         failed = True
 
+    build_start = time.perf_counter()
     ok, msg = check_build(args.release, recordings_root)
-    print(f"[build+unit] {'PASS' if ok else 'FAIL'}", flush=True)
+    print(f"[build+unit] {'PASS' if ok else 'FAIL'} in {time.perf_counter() - build_start:.3f}s", flush=True)
     if not ok:
         print(msg, flush=True)
         return 1
@@ -317,6 +327,7 @@ def main() -> int:
         if not run_suites(pc, selected, args.jobs, recordings_root, no_cache):
             failed = True
 
+    print(f"[total] {time.perf_counter() - started:.3f}s", flush=True)
     return 1 if failed else 0
 
 

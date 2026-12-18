@@ -76,15 +76,16 @@ const History = struct {
     // Hashing just locates candidates. Every match checks all fields and
     // consumes one occurrence. If probing is expensive or a row differs,
     // leave the maps untouched and use the sorted diagnostic path below.
-    fn match(h: *History, comptime T: type, actual: []const T, expected: []const T, comptime order: type, continued: *u64) !bool {
+    fn match(h: *History, comptime T: type, actual: []const T, expected: []const T, comptime order: type, continued: ?*u64, same_order: bool) !bool {
         if (actual.len == 0) return true;
         const a = std.heap.smp_allocator;
         const capacity = try std.math.ceilPowerOfTwo(usize, actual.len * 2);
         try h.buckets.resize(a, capacity);
-        try h.labels.resize(a, actual.len * 2);
+        if (continued != null) try h.labels.resize(a, actual.len * 2);
         @memset(h.buckets.items, .{});
         for ([_][]const T{ actual, expected }, 0..) |items, side| {
-            for (items, h.labels.items[side * items.len ..][0..items.len], 0..) |row, *label, i| {
+            if (same_order and side == 1) break;
+            for (items, 0..) |row, i| {
                 // Both signs of zero compare equal in the observer.
                 const x: u32 = if (row.x == 0) 0 else @bitCast(row.x);
                 const y: u32 = if (row.y == 0) 0 else @bitCast(row.y);
@@ -105,15 +106,16 @@ const History = struct {
                         if (bucket.remaining == 0) return false;
                         bucket.remaining -= 1;
                     }
-                    label.* = bucket.label;
+                    if (continued != null) h.labels.items[side * items.len + i] = bucket.label;
                     break;
                 } else return false;
             }
         }
+        const counter = continued orelse return true;
         for (actual, expected, 0..) |x, y, i| {
             try record(&h.simulated, x.id, h.labels.items[i]);
-            try record(&h.observed, y.id, h.labels.items[i + actual.len]);
-            if (x.history != 0) continued.* += 1;
+            try record(&h.observed, y.id, h.labels.items[if (same_order) i else i + actual.len]);
+            if (x.history != 0) counter.* += 1;
         }
         return true;
     }
@@ -125,7 +127,8 @@ const History = struct {
     }
 };
 
-fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, history: ?*History, continued: ?*u64) !void {
+fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, scratch: ?*History, continued: ?*u64) !void {
+    const history = if (continued != null) scratch else null;
     if (actual.len != expected.len) {
         std.log.err("{s} count: simulated {d}, observed {d}", .{ tag, actual.len, expected.len });
         return error.EntityCountMismatch;
@@ -161,14 +164,16 @@ fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, history:
             return false;
         }
     };
-    if (history) |h| {
-        if (comptime @hasField(T, "history")) {
-            if (try h.match(T, actual, expected, order, continued.?)) return;
-        }
-    } else {
-        for (actual, expected) |x, y| {
-            if (!order.equal(x, y)) break;
-        } else return;
+    // IDs are local. Compare the full rows in factory order first. On an
+    // ordered hit, continuity still needs one pass to label ties and reject
+    // duplicate IDs. Unordered rows consume exact multiset counts instead
+    // of sorting the two complete arrays on every tick.
+    const same_order = for (actual, expected) |x, y| {
+        if (!order.equal(x, y)) break false;
+    } else true;
+    if (same_order and history == null) return;
+    if (comptime @hasField(T, "history")) {
+        if (try scratch.?.match(T, actual, expected, order, continued, same_order)) return;
     }
     if (actual.len > 1) {
         std.mem.sortUnstable(T, actual, {}, order.less);
@@ -269,7 +274,7 @@ test "detached shots require continuous ID and the same retired child" {
     try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 77));
 }
 
-fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observe.Frame, event: Event, report: *Report) !void {
+fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event: Event, report: *Report) !void {
     const level = s.level;
     const models = level != .standard;
     const track = s.continuity;
@@ -278,7 +283,8 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
     const live = (event.bloons orelse return error.MissingBloons).items;
     const bloon_z = try hasHeight(live);
     if (level == .internal and live.len != 0 and !bloon_z) return error.MissingHeightEvidence;
-    const expected = try a.alloc(Bloon, live.len);
+    try s.bloon_rows.resize(std.heap.smp_allocator, live.len + view.bloon_count);
+    const expected = s.bloon_rows.items[0..live.len];
     var count: usize = 0;
     for (live) |q| {
         if (q.hp <= 0) continue;
@@ -303,7 +309,7 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         };
         count += 1;
     }
-    const actual = try a.alloc(Bloon, view.bloon_count);
+    const actual = s.bloon_rows.items[live.len..];
     for (actual, view.bloons[0..view.bloon_count], world.bloons.items) |*b, q, *actor| b.* = .{
         .id = q.id,
         .layer = q.layer,
@@ -315,12 +321,17 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         .distance = q.distance,
         .leak = q.leak,
     };
-    try compareRows(Bloon, "bloon", actual, expected[0..count], if (track) &s.bloons else null, &report.bloonContinuations);
+    try compareRows(Bloon, "bloon", actual, expected[0..count], &s.bloons, if (track) &report.bloonContinuations else null);
     if (bloon_z) report.bloonHeights += count;
     const shots = (event.shots orelse return error.MissingShots).items;
     const shot_z = try hasHeight(shots);
     if (level == .internal and shots.len != 0 and !shot_z) return error.MissingHeightEvidence;
-    const observed = try a.alloc(Shot, shots.len);
+    var shot_count = view.shot_count;
+    if (world.dragging) for (world.cycles[0..world.data.firing]) |*cycle| {
+        shot_count += @intFromBool(cycle.latch != null);
+    };
+    try s.shot_rows.resize(std.heap.smp_allocator, shots.len + shot_count);
+    const observed = s.shot_rows.items[0..shots.len];
     count = 0;
     s.sentry_shots.begin();
     for (shots) |q| {
@@ -335,12 +346,8 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         observed[count] = .{ .id = if (track) q.id orelse return error.MissingEntityId else 0, .name = if (models) q.name else "", .tower = owner, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
         count += 1;
     }
-    var shot_count = view.shot_count;
-    if (world.dragging) for (world.cycles[0..world.data.firing]) |*cycle| {
-        shot_count += @intFromBool(cycle.latch != null);
-    };
     report.shotStates += shot_count;
-    const simulated = try a.alloc(Shot, shot_count);
+    const simulated = s.shot_rows.items[shots.len..];
     const active = world.shots.items.len;
     for (simulated[0..active], view.shots[0..active], world.shots.items) |*p, q, actor| {
         var name: Text = "";
@@ -377,7 +384,7 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
         next += 1;
     };
     if (models) report.projectileNames += count;
-    try compareRows(Shot, "shot", simulated, observed[0..count], if (track) &s.shots else null, &report.shotContinuations);
+    try compareRows(Shot, "shot", simulated, observed[0..count], &s.shots, if (track) &report.shotContinuations else null);
     if (shot_z) report.shotHeights += count;
 }
 
@@ -438,6 +445,8 @@ pub const Stream = struct {
     eof: bool = false,
     bloons: History = .{},
     shots: History = .{},
+    bloon_rows: std.ArrayList(Bloon) = .empty,
+    shot_rows: std.ArrayList(Shot) = .empty,
     retired: Ids = .empty,
     sentry_shots: SentryShots = .{},
     child_evidence: ?bool = null,
@@ -460,6 +469,8 @@ pub const Stream = struct {
         if (s.evidence_cache) |*entry| entry.deinit();
         s.bloons.deinit();
         s.shots.deinit();
+        s.bloon_rows.deinit(std.heap.smp_allocator);
+        s.shot_rows.deinit(std.heap.smp_allocator);
         s.sentry_shots.deinit();
         s.retired.deinit(std.heap.smp_allocator);
         s.scratch.deinit();
@@ -788,7 +799,7 @@ pub const Stream = struct {
                 },
                 .frame => {
                     if (!m.active or e.frame != view.frame) return error.FrameMismatch;
-                    rows(s, s.scratch.allocator(), m, ids, view, e, &result) catch |err| {
+                    rows(s, m, ids, view, e, &result) catch |err| {
                         const audit = s.audit orelse return err;
                         switch (err) {
                             error.EntityMismatch, error.EntityCountMismatch => audit.mismatch(e.tick),
@@ -835,6 +846,24 @@ test "frame binding includes the actual final delimiter" {
         try std.testing.expect(try stream.next() == null);
         if (i == 0) try std.testing.expectError(error.FrameDigestMismatch, stream.verifyHash()) else try stream.verifyHash();
     }
+}
+
+test "unordered standard rows preserve multiplicity with reused scratch" {
+    const Row = struct { id: u32, history: u32 = 0, hp: u32, x: f32 = 0, y: f32 = 0 };
+    var h: History = .{};
+    defer h.deinit();
+    const a = Row{ .id = 0, .hp = 1 };
+    const b = Row{ .id = 0, .hp = 2 };
+    var left = [_]Row{ a, a, b };
+    var right = [_]Row{ b, a, a };
+    try compareRows(Row, "test", &left, &right, &h, null);
+    right[1] = b;
+    const order = struct {
+        fn equal(x: Row, y: Row) bool {
+            return x.hp == y.hp;
+        }
+    };
+    try std.testing.expect(!try h.match(Row, &left, &right, order, null, false));
 }
 
 test "identical actors can split in either order while keeping continuous histories" {

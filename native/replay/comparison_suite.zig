@@ -45,6 +45,8 @@ const Job = struct {
     case: Case,
     group: *Group,
     weight: u64,
+    start: i128 = undefined,
+    end: i128 = undefined,
     cache_dir: ?Text,
     output: Io.Writer.Allocating = .init(std.heap.smp_allocator),
     passed: Io.Writer.Error!bool = undefined,
@@ -85,7 +87,9 @@ const Queue = struct {
             const i = q.next.fetchAdd(1, .monotonic);
             if (i >= q.jobs.len) return;
             const job = q.jobs[i];
+            job.start = Io.Clock.awake.now(q.io).nanoseconds;
             job.passed = job.compare(q.io, scratch.allocator());
+            job.end = Io.Clock.awake.now(q.io).nanoseconds;
             _ = scratch.reset(.retain_capacity);
         }
     }
@@ -96,6 +100,7 @@ const Queue = struct {
 const Batch = struct {
     manifests: []const Text,
     cache_dir: ?Text = ".zig-cache/evidence",
+    timings: bool = false,
 };
 
 fn largerFirst(_: void, lhs: *Job, rhs: *Job) bool {
@@ -134,7 +139,12 @@ pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.
         group.remaining += 1;
         // A stat failure still belongs in this case's ordinary comparison report.
         const info = Io.Dir.cwd().statFile(io, case.frames orelse case.trace, .{}) catch null;
-        job.* = .{ .case = case, .group = group, .weight = if (info) |st| st.size else 0, .cache_dir = batch.cache_dir };
+        // Boundary-only traces also advance the entire simulation. Their
+        // decision snapshots are orders of magnitude smaller than frames.
+        // Normalize the scheduling estimate so long simulations start early.
+        const bytes_estimate = if (info) |st| st.size else 0;
+        const weight = if (case.frames == null) bytes_estimate *| 2048 else bytes_estimate;
+        job.* = .{ .case = case, .group = group, .weight = weight, .cache_dir = batch.cache_dir };
         slot.* = job;
     }
     defer for (jobs) |*job| job.output.deinit();
@@ -150,6 +160,21 @@ pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.
     queue.work();
     for (threads[0..spawned]) |thread| thread.join();
 
+    // Concurrent suites overlap. Emit each span separately on stderr so
+    // the deterministic comparison JSONL never contains timing data.
+    if (batch.timings) {
+        var offset: usize = 0;
+        for (sizes, 0..) |size, index| {
+            var start = jobs[offset].start;
+            var end = jobs[offset].end;
+            for (jobs[offset..][0..size]) |job| {
+                start = @min(start, job.start);
+                end = @max(end, job.end);
+            }
+            std.debug.print("suite_span_ns {d} {d}\n", .{ index, end - start });
+            offset += size;
+        }
+    }
     var failed: usize = 0;
     for (jobs) |*job| {
         if (!try job.passed) failed += 1;

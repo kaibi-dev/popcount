@@ -11,7 +11,10 @@ const Allocator = std.mem.Allocator;
 const Text = []const u8;
 const Sha = std.crypto.hash.sha2.Sha256;
 const Digest = [32]u8;
-const magic = "PEVD0001".*;
+// Wyhash detects corruption of the entire trusted local cache. Source
+// identity and the independent report binding still use SHA-256.
+const Checksum = std.hash.Wyhash;
+const magic = "PEVD0002".*;
 
 const Source = extern struct {
     path_key: Digest,
@@ -37,11 +40,11 @@ const Header = extern struct {
     source: Source,
     source_sha256: Digest,
     events_size: u64,
-    checksum: Digest = undefined,
+    checksum: u64 = undefined,
 
-    fn digest(h: *const Header, hash: *Sha) Digest {
+    fn digest(h: *const Header, hash: *Checksum) u64 {
         hash.update(std.mem.asBytes(h)[0..@offsetOf(Header, "checksum")]);
-        return hash.finalResult();
+        return hash.final();
     }
 
     fn matches(h: *const Header, source: Source, expected: ?Text) bool {
@@ -65,10 +68,95 @@ comptime {
     std.debug.assert(@typeInfo(json.Event).@"struct".field_names.len == fields.len + 3);
 }
 
+// Actor order is usually stable except for removals. A literal encodes
+// any row, including new actors, reordered actors and metadata changes.
+// Otherwise the low six bits skip rows in the previous array. The upper
+// two bits select 0, 1, 2 or 4 bytes per motion component. Predict the next
+// IEEE bit pattern with wrapping integer differences. No float arithmetic,
+// quantization or dependence on the simulator is involved.
+fn Actors(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        const axes = if (T == Bloon) .{ "x", "y", "distance" } else .{ "x", "y" };
+        const Motion = @Vector(axes.len, i32);
+        const State = struct { row: T, delta: Motion = @splat(0) };
+        const literal = 0xff;
+        previous: std.ArrayList(State) = .empty,
+        current: std.ArrayList(State) = .empty,
+        index: usize = 0,
+
+        fn begin(self: *Self, a: Allocator, count: usize) !void {
+            std.mem.swap(std.ArrayList(State), &self.previous, &self.current);
+            self.current.clearRetainingCapacity();
+            try self.current.ensureTotalCapacity(a, count);
+            self.index = 0;
+        }
+
+        fn position(row: T) Motion {
+            var v: Motion = undefined;
+            inline for (axes, 0..) |axis, i| v[i] = @bitCast(@field(row, axis));
+            return v;
+        }
+
+        fn encode(self: *Self, e: *Encoder, row: T) !void {
+            const remaining = self.previous.items[self.index..];
+            for (remaining[0..@min(remaining.len, 63)], 0..) |*old, skip| {
+                if (old.row.id != row.id) continue;
+                var fixed = row;
+                inline for (axes) |axis| @field(fixed, axis) = @field(old.row, axis);
+                if (!std.mem.eql(u8, std.mem.asBytes(&fixed), std.mem.asBytes(&old.row))) break;
+                const delta = position(row) -% position(old.row);
+                const diff = delta -% old.delta;
+                self.index += skip + 1;
+                self.current.appendAssumeCapacity(.{ .row = row, .delta = delta });
+                const n: u8 = @intCast(skip);
+                if (@reduce(.And, diff == @as(Motion, @splat(0)))) return e.put(n);
+                inline for (.{ i8, i16, i32 }, 1..) |I, code| {
+                    const small: @Vector(axes.len, I) = @truncate(diff);
+                    if (@reduce(.And, diff == @as(Motion, small))) {
+                        try e.put(n | @as(u8, code << 6));
+                        return e.put(@as([axes.len]I, small));
+                    }
+                }
+                unreachable;
+            }
+            self.current.appendAssumeCapacity(.{ .row = row });
+            try e.put(@as(u8, literal));
+            try e.put(row);
+        }
+
+        fn decode(self: *Self, c: *Cursor) !T {
+            const tag = try c.read(u8);
+            if (tag == literal) {
+                const row = try c.read(T);
+                self.current.appendAssumeCapacity(.{ .row = row });
+                return row;
+            }
+            self.index += tag & 63;
+            if (self.index >= self.previous.items.len) return error.InvalidEvidenceCache;
+            var state = self.previous.items[self.index];
+            self.index += 1;
+            const diff: Motion = switch (tag >> 6) {
+                0 => @splat(0),
+                1 => @as(@Vector(axes.len, i8), try c.read([axes.len]i8)),
+                2 => @as(@Vector(axes.len, i16), try c.read([axes.len]i16)),
+                else => try c.read([axes.len]i32),
+            };
+            state.delta +%= diff;
+            const pos = position(state.row) +% state.delta;
+            inline for (axes, 0..) |axis, i| @field(state.row, axis) = @bitCast(pos[i]);
+            self.current.appendAssumeCapacity(state);
+            return state.row;
+        }
+    };
+}
+
 const Encoder = struct {
     a: Allocator,
     buf: std.ArrayList(u8) = .empty,
     table: std.StringArrayHashMapUnmanaged(void) = .empty,
+    bloons: Actors(Bloon) = .{},
+    shots: Actors(Shot) = .{},
 
     fn put(e: *Encoder, v: anytype) !void {
         try e.buf.appendSlice(e.a, std.mem.asBytes(&v));
@@ -105,17 +193,17 @@ const Encoder = struct {
                     for (v) |q| try e.put(Child{ .id = q.id, .parent = q.parent, .model = try e.intern(q.model), .x = q.x, .y = q.y, .damage = @bitCast(q.damageDealt), .pops = @bitCast(q.pops) });
                 } else if (comptime std.mem.eql(u8, key, "bloons")) {
                     try e.put(@as(u32, @intCast(v.items.len)));
-                    try e.buf.ensureUnusedCapacity(e.a, v.items.len * @sizeOf(Bloon));
+                    try e.bloons.begin(e.a, v.items.len);
                     for (v.items) |q| {
                         const wire = Bloon{ .id = q.id orelse 0, .name = try e.actorName(q), .path = try e.intern(q.path), .hp = q.hp, .x = q.x, .y = q.y, .z = q.z orelse 0, .distance = q.distance, .leak = q.leak };
-                        e.buf.appendSliceAssumeCapacity(std.mem.asBytes(&wire));
+                        try e.bloons.encode(e, wire);
                     }
                 } else if (comptime std.mem.eql(u8, key, "shots")) {
                     try e.put(@as(u32, @intCast(v.items.len)));
-                    try e.buf.ensureUnusedCapacity(e.a, v.items.len * @sizeOf(Shot));
+                    try e.shots.begin(e.a, v.items.len);
                     for (v.items) |q| {
                         const wire = Shot{ .id = q.id orelse 0, .name = try e.actorName(q), .tower = q.tower, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
-                        e.buf.appendSliceAssumeCapacity(std.mem.asBytes(&wire));
+                        try e.shots.encode(e, wire);
                     }
                 } else try e.put(v);
             }
@@ -152,6 +240,9 @@ const Cursor = struct {
 };
 
 const Decoder = struct {
+    arena: Allocator,
+    bloons: Actors(Bloon) = .{},
+    shots: Actors(Shot) = .{},
     data: Cursor,
     strings: []const Text,
 
@@ -164,7 +255,7 @@ const Decoder = struct {
             const len = try table.read(u32);
             try strings.append(a, try table.take(len));
         }
-        return .{ .data = .{ .rest = body[0..n] }, .strings = strings.items };
+        return .{ .arena = a, .data = .{ .rest = body[0..n] }, .strings = strings.items };
     }
 
     fn string(d: *const Decoder, index: u32) !Text {
@@ -190,14 +281,24 @@ const Decoder = struct {
                     for (rows, out) |q, *child| child.* = .{ .id = q.id, .parent = q.parent, .model = try d.string(q.model), .x = q.x, .y = q.y, .damageDealt = @bitCast(q.damage), .pops = @bitCast(q.pops) };
                     event.children = out;
                 } else if (comptime std.mem.eql(u8, key, "bloons")) {
-                    const rows = try c.rows(Bloon);
-                    const out = try a.alloc(json.RecordedBloon, rows.len);
-                    for (rows, out) |q, *b| b.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .hp = q.hp, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null, .distance = q.distance, .path = try d.string(q.path), .leak = q.leak };
+                    const count = try c.read(u32);
+                    if (count > c.rest.len) return error.InvalidEvidenceCache;
+                    try d.bloons.begin(d.arena, count);
+                    const out = try a.alloc(json.RecordedBloon, count);
+                    for (out) |*b| {
+                        const q = try d.bloons.decode(c);
+                        b.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .hp = q.hp, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null, .distance = q.distance, .path = try d.string(q.path), .leak = q.leak };
+                    }
                     event.bloons = .{ .items = out };
                 } else if (comptime std.mem.eql(u8, key, "shots")) {
-                    const rows = try c.rows(Shot);
-                    const out = try a.alloc(json.RecordedShot, rows.len);
-                    for (rows, out) |q, *p| p.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .tower = q.tower, .pierce = q.pierce, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null };
+                    const count = try c.read(u32);
+                    if (count > c.rest.len) return error.InvalidEvidenceCache;
+                    try d.shots.begin(d.arena, count);
+                    const out = try a.alloc(json.RecordedShot, count);
+                    for (out) |*p| {
+                        const q = try d.shots.decode(c);
+                        p.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .tower = q.tower, .pierce = q.pierce, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null };
+                    }
                     event.shots = .{ .items = out };
                 } else @field(event, key) = try c.read(T);
             }
@@ -221,9 +322,9 @@ const Hit = struct {
         const header = std.mem.bytesToValue(Header, map.memory[0..@sizeOf(Header)]);
         if (!header.matches(source, expected)) return error.StaleEvidence;
         const body = map.memory[@sizeOf(Header)..];
-        var hash = Sha.init(.{});
+        var hash = Checksum.init(0);
         hash.update(body);
-        if (!std.mem.eql(u8, &header.checksum, &header.digest(&hash))) return error.InvalidEvidenceCache;
+        if (header.checksum != header.digest(&hash)) return error.InvalidEvidenceCache;
         return .{ .file = file, .map = map, .decoder = try Decoder.init(a, body, header.events_size) };
     }
 };
@@ -232,7 +333,7 @@ const Build = struct {
     file: Io.File.Atomic,
     encoder: Encoder,
     offset: u64 = 0,
-    hash: Sha = .init(.{}),
+    hash: Checksum = .init(0),
 
     fn flush(b: *Build, io: Io) !void {
         const data = b.encoder.buf.items;
@@ -420,4 +521,42 @@ test "source metadata, report binding, atomic publication and corrupt payloads" 
     var stale = try Cache.open(a, io, updated, dir, &hex);
     defer stale.deinit();
     try std.testing.expect(stale.hit == null);
+}
+
+test "motion residual widths, removal, metadata and float bits round trip" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var encoder = Encoder{ .a = a };
+    var row = Shot{ .id = 2, .name = has_id, .tower = 3, .pierce = 1, .x = 1, .y = -0.0, .z = 0 };
+    var removed = row;
+    removed.id = 1;
+    try encoder.shots.begin(a, 2);
+    try encoder.shots.encode(&encoder, removed);
+    try encoder.shots.encode(&encoder, row);
+    const bits = [_]u32{ 0x3f800000, 0x3f800001, 0x3f800002, 0x3f800402, 0x80000000, 0, 0x7f7fffff };
+    var rows: [bits.len]Shot = undefined;
+    for (bits, &rows, 0..) |x, *dest, i| {
+        row.x = @bitCast(x);
+        if (i == bits.len - 1) row.pierce = -0.0;
+        dest.* = row;
+        try encoder.shots.begin(a, 1);
+        try encoder.shots.encode(&encoder, row);
+    }
+    var cursor = Cursor{ .rest = encoder.buf.items };
+    var shots = Actors(Shot){};
+    try shots.begin(a, 2);
+    _ = try shots.decode(&cursor);
+    _ = try shots.decode(&cursor);
+    for (&rows) |*expected| {
+        try shots.begin(a, 1);
+        const decoded = try shots.decode(&cursor);
+        try std.testing.expectEqualSlices(u8, std.mem.asBytes(expected), std.mem.asBytes(&decoded));
+    }
+    try std.testing.expectEqual(0, cursor.rest.len);
+    try shots.begin(a, 1);
+    cursor.rest = &.{1};
+    try std.testing.expectError(error.InvalidEvidenceCache, shots.decode(&cursor));
+    cursor.rest = &.{0xff};
+    try std.testing.expectError(error.InvalidEvidenceCache, shots.decode(&cursor));
 }

@@ -1153,7 +1153,7 @@ pub const Match = struct {
             t.defence.level = 0;
             if (m.profile(t).support.opening) |q| {
                 t.opening_rate = q.factor;
-                t.opening_end = m.tick +| q.duration;
+                t.opening_end = m.tick +| q.duration +| @as(u32, @intFromBool(m.frame != 0));
             }
         };
         for (m.abilities.slots.items) |*s| s.timer.uses_round = 0;

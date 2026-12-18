@@ -391,7 +391,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     // CreditPopsToParentTower.OnBloonDamaged (1044910) forwards
     // non-regrow damage only. OnDestroy (1044a40) clears the parent
     // binding, so lingering shots can still hit but cannot credit it.
-    defer if (shot) |projectile| credit: {
+    defer if (shot) |projectile| {
         if (projectile.sentry != model.none) {
             for (world.sentries.items) |*unit| {
                 if (unit.id != projectile.sentry) continue;
@@ -399,8 +399,6 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
                 // Bloon.Degrade (12f0160) also credits numOfDegrades to
                 // the live tower's parent, independently of damage credit.
                 unit.pops += cycle.pops - before;
-                const child = world.attack(unit.spawner).value(.sentries)[unit.choice];
-                if (@import("std").mem.eql(u8, child.name, "SunAvatarMini")) break :credit;
                 break;
             } else {
                 cycle.damage = dealt;

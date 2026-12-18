@@ -131,6 +131,12 @@ pub fn rateZones(buffs: []const Buff) u64 {
     return result;
 }
 
+// SupportShinobiTactics.Attatched (10ce600) registers the compounding
+// zone (10bc6b0). Earlier weapons process before its first ZoneEnter.
+pub fn shinobi(allies: ?Allies) bool {
+    return allies != null and allies.?.kind == .shinobi;
+}
+
 pub fn processZones(m: *Match) void {
     if (!m.has_buffs and !m.has_stacks) return;
     var changed = false;
@@ -447,7 +453,7 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
             if (b.damage != 0) try out.add(.damage, b.damage);
         }
     }
-    var shinobi: u32 = 0;
+    var shinobi_count: u32 = 0;
     var poplust: u32 = 0;
     var first: ?Allies = null;
     var zombies: ?[2]f32 = null;
@@ -460,10 +466,10 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
         const dist = t.pos.sub(source.pos).len2();
         const limit = source.range * source.range;
         switch (ally.kind) {
-            .shinobi => if (dist <= limit and shinobi < ally.limit) {
+            .shinobi => if (!source.pending_shinobi and dist <= limit and shinobi_count < ally.limit) {
                 try out.add(.rate, ally.rate);
-                try out.add(.pierceFromBase, 1 - ally.rate);
-                shinobi += 1;
+                try out.append(.{ .kind = .pierceFromBase, .value = 1 - ally.rate, .shinobi = m.profile(t).weapons });
+                shinobi_count += 1;
             },
             .poplust => if (dist < limit and poplust < ally.limit) {
                 if (first == null) first = ally;

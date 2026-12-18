@@ -198,7 +198,8 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
             shot.motion.bounce_due = now +| bounce.delay;
         }
     }
-    if (a.has(.push) or a.value(.winds).len != 0) try @import("impact.zig").displace(world, b, a, points > 0);
+    if (a.has(.push)) @import("impact.zig").displace(world, b, a, points > 0);
+    if (base == 0) for (a.value(.winds)) |wind| try @import("impact.zig").blow(world, b, wind);
     try status.clear(world, b, a.remove);
     const collector = world.data.weapons[shot.weapon].scrapper;
     if (a.get(.capture)) |c| {
@@ -273,7 +274,13 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         if (world.data.weapons[shot.weapon].sky != null) @import("../towers/sky.zig").hit(world, shot.weapon, b, b.shield_hits == 0 and points >= b.health());
     }
     const hit_id = b.id;
+    const first_child = world.bloons.items.len;
     try degrade(world, shot, target, shot.attack, shot.weapon, points, world.after.items);
+    // Wind.Collide (101ddd0) checks the surviving layer. A lethal hit
+    // fails IsBloonValidForPushback before consuming the chance roll.
+    if (world.bloons.items[target].hp != 0) {
+        for (a.value(.winds)) |wind| try @import("impact.zig").blowGroup(world, &world.bloons.items[target], world.bloons.items[first_child..], wind);
+    }
     // Galvanized.Stun calls Bloon.Damage separately. The momentum cap
     // in OnBloonDamaged (1045600) applies independently to each call.
     const momentum = world.data.weapons[shot.weapon].momentum;
@@ -484,6 +491,9 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
         spread(world, target, first_child);
         for (world.bloons.items[first_child..]) |*child| try bloon.enterZones(child, world);
         const parent = &world.bloons.items[target];
+        if (parent.wind_step != 0) if (world.process_list.winds.get(parent.id)) |wind| {
+            for (world.bloons.items[first_child..]) |*child| try @import("impact.zig").attachWind(world, child, wind);
+        };
         if (parent.held_by != model.none) {
             for (world.bloons.items[first_child..]) |*child| {
                 if (child.hp > 0) try @import("../towers/scrapper.zig").inherit(&world.scrappers[parent.held_by], world, parent.id, child);

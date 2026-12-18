@@ -11,8 +11,23 @@ const impact = @import("../../combat/impact.zig");
 pub const Scream = specs.Psi.Scream;
 pub const Spec = specs.Psi.Spec;
 
+// GetCurrentTotalHealthPrecise (13075b0) uses totalHealth, which
+// follows only the first child at each split (13081a0). Effective
+// health counts all siblings and would keep Psi locked for too long.
+fn totalHealth(layers: []const model.Layer, b: *const Bloon) !u32 {
+    var health = b.hp;
+    var layer = &layers[b.layer];
+    for (0..layers.len) |_| {
+        if (layer.children.len == 0) return health;
+        layer = &layers[layer.children[0]];
+        health +|= layer.hp;
+    }
+    return error.InvalidLayer;
+}
+
 pub fn apply(q: Spec, w: *World, shot: *Shot, b: *Bloon) !void {
-    const layer = w.data.layers[b.layer];
+    var layer = w.data.layers[b.layer];
+    layer.below = try totalHealth(w.data.layers, b) - b.hp;
     const frames = q.duration(layer, b.hp);
     if (q.scream) |s| {
         // PsiPsionicScream.Collide (ff9a00) consumes the chance roll
@@ -30,7 +45,8 @@ pub fn apply(q: Spec, w: *World, shot: *Shot, b: *Bloon) !void {
         const weapon = w.data.weapons[shot.weapon];
         if (shot.weapon < w.data.firing and !weapon.sold) {
             const cycle = &w.cycles[shot.weapon];
-            cycle.psi_ready = w.tick +| w.attack(weapon.attack).period +| frames;
+            // PsiLimitProjectile.SetCanFireAt (fb5250) only extends the lock.
+            cycle.psi_ready = @max(cycle.psi_ready, w.tick +| w.attack(weapon.attack).period +| frames);
         }
         b.effects = &.{};
         status.refresh(b, w);
@@ -38,7 +54,9 @@ pub fn apply(q: Spec, w: *World, shot: *Shot, b: *Bloon) !void {
         b.shove_until = 0;
         w.check_psi = true;
     }
-    b.psi = .{ .end = w.clock +| @max(1, frames), .slot = shot.weapon, .attack = shot.attack };
+    // Mutable.ProcessMute (1276ef0) consumes the collision tick too.
+    // The weapon lock above still uses the full duration (ff96f0).
+    b.psi = .{ .end = w.clock +| (frames -| 1), .slot = shot.weapon, .attack = shot.attack };
     b.invulnerable = true;
     b.speed = 0;
     w.holds += 1;
@@ -58,7 +76,7 @@ pub fn finish(self: Hold, w: *World, index: usize) !void {
         const burst = @import("../../combat/projectile.zig").Emission{ .weapon = self.slot, .attack = q.resonance, .pos = b.pos, .height = @import("../../bloons/geometry.zig").height(b, w) };
         try burst.release(w);
     }
-    try @import("../../combat/damage.zig").degrade(w, null, index, q.kill, self.slot, @intCast(@min(0xffffffff, b.hp +| w.data.layers[b.layer].below)), &.{});
+    try @import("../../combat/damage.zig").degrade(w, null, index, q.kill, self.slot, try totalHealth(w.data.layers, b), &.{});
 }
 
 // CheckEndOfRoundCap (ff9340) and PsiBloonBehavior.OnBloonDegrade
@@ -68,6 +86,6 @@ pub fn cap(w: *World) void {
     if (w.holds == 0 or w.cursor < w.data.schedule.len) return;
     for (w.bloons.items) |b| if (b.hp != 0 and b.psi == null) return;
     for (w.bloons.items) |*b| {
-        if (b.psi) |*hold| hold.end = @min(hold.end, w.clock +| 180);
+        if (b.psi) |*hold| hold.end = @min(hold.end, w.clock +| (180 - 1));
     }
 }

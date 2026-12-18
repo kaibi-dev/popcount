@@ -238,6 +238,7 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     if (b.trance) |*state| if (@import("../towers/heroes/trance.zig").move(state, b, world, layer)) return true;
     if (b.held_by != model.none) return true;
     if (b.wind_step > 0) {
+        if (world.process_list.winds.contains(b.id)) return true;
         const to = path.point(world.caches[b.path], b.distance);
         if (b.gliding) {
             const dz = geometry.trackHeight(b, world) - geometry.height(b, world);
@@ -302,6 +303,13 @@ fn sharedSight(world: anytype, owner: i64, p: Vec, camo: bool, bases: ?u64) bool
     return false;
 }
 
+// Targetting.GetTargets (131ac50) falls back to CollisionGrid for
+// off-track bloons. MoveNext (2ac0880) includes their radius.
+fn targetLimit(reach: f32, cached: bool, b: *const Bloon, radius: f32) f32 {
+    if (!cached) return reach;
+    return reach + if (b.offTrack()) radius else @as(f32, 2);
+}
+
 fn targetOffset(b: *const Bloon, layer: Layer, w: model.Weapon, a: *const model.Attack, world: anytype, center: Vec, distance2: f32) ?Vec {
     const shared = a.shared and sharedSight(world, w.owner, center, layer.camo, a.get(.emitters));
     if (layer.camo and !b.revealed and !a.camo and !shared) return null;
@@ -311,7 +319,7 @@ fn targetOffset(b: *const Bloon, layer: Layer, w: model.Weapon, a: *const model.
     // Targetting.GetTargets (131ac50) takes the centre when the
     // containing path segment is both visible and in range. Only a blimp
     // outside that bracket needs the individual CanHitMoab circle tests.
-    const limit = a.reach + @as(f32, if (world.cached) 2 else 0);
+    const limit = targetLimit(a.reach, world.cached, b, layer.radius);
     // Attack.GetPathSegmentsInRange (10d6ab0) records lineOfSight
     // separately from isInRange. CanHitMoab (1319ff0) can use that
     // sight line for an in-range circle even outside the center limit.
@@ -396,7 +404,6 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
         .exclude_moab = a.filter.moab == false,
     });
     const count = world.targets.count orelse world.bloons.items.len;
-    const limit = a.reach + @as(f32, if (world.cached) 2 else 0);
     const ranked = w.mode == .Strong or w.mode == .Elite or w.prefer_marked or preference.len > 0;
     // Path.Process (12af4b0) fills each segment in factory order.
     // GetGlobalBest (131a3e0) tries one proxy ahead of those segments.
@@ -423,6 +430,7 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
         // individual circles. A large rear circle cannot extend it.
         if (world.cached and !a.global and !a.shared and layer.circles.len != 0 and
             !@import("../combat/seeking.zig").inBlimpQuery(distance2, a.reach)) continue;
+        const limit = targetLimit(a.reach, world.cached, b, layer.radius);
         if (layer.circles.len == 0 and !a.global and !a.shared and distance2 > limit * limit) continue;
         if (!@import("../combat/eval.zig").allows(a.filter, layer.*, b, world)) continue;
         if (a.filter.sector) |s| {

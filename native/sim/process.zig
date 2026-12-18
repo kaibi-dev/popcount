@@ -14,6 +14,7 @@ pub const Entry = union(enum) {
     child_weapon: u32,
     fighter_movement: u32,
     suction: u32,
+    wind: u32,
     timed_effect: struct { bloon: u32, order: u64 },
 };
 
@@ -23,6 +24,7 @@ pub const ProcessList = struct {
     pending: std.ArrayList(Entry) = .empty,
     locked: bool = false,
     effect_order: u64 = 0,
+    winds: std.AutoHashMapUnmanaged(u32, @import("../catalog/types/impact.zig").Wind) = .empty,
     // These are derived from each world's storage, including after a clone.
     bloons: Index = .{},
     shots: Index = .{},
@@ -112,6 +114,7 @@ pub const ProcessList = struct {
             .pending = try list.pending.clone(a),
             .locked = list.locked,
             .effect_order = list.effect_order,
+            .winds = try list.winds.clone(a),
         };
     }
 
@@ -193,6 +196,13 @@ pub const ProcessList = struct {
                 .suction => |id| {
                     const i = list.bloons.get(id) orelse continue;
                     if (world.bloons.items[i].held_by == none) continue;
+                },
+                .wind => |id| {
+                    if (id == none) continue;
+                    if (list.bloons.get(id) == null) {
+                        _ = list.winds.remove(id);
+                        continue;
+                    }
                 },
                 .sentry => |id| _ = sentryIndex(world.sentries.items, &sentry, id) orelse continue,
                 .child_weapon, .fighter_movement => |slot| if (slot == none) continue,

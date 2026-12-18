@@ -64,8 +64,13 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
     // BloonManager.GetClosestTarget (1309fb0) takes the first valid
     // proxy in the closest segment. Ties follow Path.Process order.
     var candidates = if (brackets) |saved| world.factory.order(saved.len) else world.factoryOrder();
+    var off_track = false;
     while (candidates.next()) |i| {
         const b = world.bloons.items[i];
+        if (b.offTrack()) {
+            off_track = true;
+            continue;
+        }
         if (!valid(self, world, shot, b)) {
             if (world.events != null) world.record(.consider, shot, null, i, null, if (shot.hasHit(b.id)) .history else .filter);
             continue;
@@ -85,7 +90,18 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
         if (world.events) |buf| buf.record(.{ .kind = .consider, .shot = shot.id, .bloon = b.id, .x = b.pos.x, .y = b.pos.y, .range = range, .distance2 = d, .rejected = if (!inside) .distance else null, .draws = world.rng.draws });
         if (inside) search.consider(i, d, b.distance);
     }
-    return search.target;
+    // Path.Process (12af4b0) omits off-track bloons. GetClosestTarget
+    // (1309fb0) only tries the grid in bucket order if no proxy qualified.
+    if (search.target != null or !off_track) return search.target;
+    var grid = world.collisions.query(shot.pos, range, false, false);
+    while (grid.candidate()) |i| {
+        const b = world.bloons.items[i];
+        if (!b.offTrack() or !valid(self, world, shot, b)) continue;
+        if (minimum > 0 and b.pos.sub(shot.pos).len2() < minimum * minimum) continue;
+        const layer = world.data.layers[b.layer];
+        if (grid.matches(b.pos, layer.radius, layer.circles, world.collisionAxis(b.layer).*)) return i;
+    }
+    return null;
 }
 
 fn random(self: Seek, world: *World, shot: *Shot) ?usize {

@@ -171,10 +171,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             bloon.advanceTombstone(&self.bloons.items[index], self);
             continue;
         }
-        if (self.bloons.items[index].psi) |held| {
-            if (held.end <= self.clock) try @import("../towers/heroes/psi.zig").finish(held, self, index);
-            continue;
-        }
+        if (self.bloons.items[index].psi != null) continue;
         if (self.bloons.items[index].barrage) |*barrage| try @import("../towers/abilities/barrage.zig").update(barrage, self, index);
         if (self.bloons.items[index].effects.len != 0) try status.update(self, index, self.bloons.items[index].elapsed, .combat);
     }
@@ -356,6 +353,12 @@ pub fn flushBloons(world: *World, round_end: bool) !void {
 fn moveBloon(self: *World, i: usize) !void {
     const b = &self.bloons.items[i];
     if (b.hp == 0) return;
+    // Mutable.ProcessMute (1276ef0) expires Psi on the bloon's turn.
+    // Resonance therefore queues behind splash shots from this tick.
+    if (b.psi) |held| {
+        if (held.end <= self.clock) try @import("../towers/heroes/psi.zig").finish(held, self, i);
+        return;
+    }
     if (b.knock) |q| {
         // KnockOutOfBounds.Process (12fc290) tests the current
         // position before moving, so damage follows the exit tick.
@@ -428,6 +431,14 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                     b.held_by = model.none;
                     entry.suction = model.none;
                 } else @import("../towers/scrapper.zig").move(&self.scrappers[b.held_by], self, b);
+            },
+            .wind => |id| {
+                if (id == model.none) continue;
+                if (list.bloons.get(id)) |i| {
+                    if (@import("../combat/impact.zig").advanceWind(self, &self.bloons.items[i], list.winds.get(id).?)) continue;
+                }
+                _ = list.winds.remove(id);
+                entry.wind = model.none;
             },
             .timed_effect => |timer| {
                 const i = list.bloons.get(timer.bloon) orelse continue;

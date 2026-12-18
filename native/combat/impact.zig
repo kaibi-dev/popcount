@@ -1,4 +1,4 @@
-//! Contact behaviors that run before Damage.Collide.
+//! Contact behaviors and displacement on projectile impact.
 const specs = @import("../catalog/types/impact.zig");
 const bloon = @import("../bloons/bloon.zig");
 const model = @import("../catalog/model.zig");
@@ -58,7 +58,7 @@ pub fn move(world: *const World, b: *Bloon, radius: f32, distance: f32) void {
     bloon.pushBack(b, world, distance, path.spawn - 1.25 * radius);
 }
 
-pub fn displace(world: *World, b: *Bloon, a: *const model.Attack, damaging: bool) !void {
+pub fn displace(world: *World, b: *Bloon, a: *const model.Attack, damaging: bool) void {
     const layer = world.data.layers[b.layer];
     if (a.get(.push)) |push| {
         if ((!push.damage or damaging) and (push.tag == 0 or push.tag & layer.tags != 0) and !layer.bad) {
@@ -71,14 +71,26 @@ pub fn displace(world: *World, b: *Bloon, a: *const model.Attack, damaging: bool
             move(world, b, layer.radius, push.distance * scale);
         }
     }
-    for (a.value(.winds)) |wind| try blow(world, b, wind);
 }
 
 pub fn blow(world: *World, b: *Bloon, wind: Wind) !void {
+    try blowGroup(world, b, &.{}, wind);
+}
+
+pub fn blowGroup(world: *World, b: *Bloon, children: []Bloon, wind: Wind) !void {
     const layer = world.data.layers[b.layer];
     if (!bloon.canPush(b, world, layer) or layer.moab and !wind.moab) return;
+    if (!status.pastEntrance(&world.data.paths[b.path], world.caches[b.path], b.distance)) return;
     if (wind.match != 0 and (wind.match & layer.tags == 0) == wind.inclusive) return;
     if (world.rng.double() > wind.chance) return;
+    try attachWind(world, b, wind);
+    // SpawnChildren.CreatedChildren (1362320) copies the mutator after
+    // spacing siblings. Each attachment rolls its own travel distance.
+    for (children) |*child| try attachWind(world, child, wind);
+}
+
+pub fn attachWind(world: *World, b: *Bloon, wind: Wind) !void {
+    const layer = world.data.layers[b.layer];
     if (status.has(b, world, "Knockback")) try status.clear(world, b, &.{"Knockback"});
     // BuffBlowbackZoneModel.Mutator (156b2e0) multiplies both bounds.
     const low = wind.low * world.blowback;
@@ -86,5 +98,20 @@ pub fn blow(world: *World, b: *Bloon, wind: Wind) !void {
     if (wind.tags & layer.tags != 0) distance *= wind.scale;
     b.altitude = @import("../bloons/geometry.zig").height(b, world);
     move(world, b, layer.radius, distance);
+    // MoveWithWind.Attatched (135a3e0) changes distance now. Its
+    // process delegate joins the next pass, after the bloon's Grow.
     b.wind_step = if (wind.constant != 0) wind.constant else layer.step * wind.speed;
+    try world.process_list.winds.put(world.alloc, b.id, wind);
+    try world.process_list.register(.{ .wind = b.id });
+}
+
+// MoveWithWind.Process (135a620) reads speedFrames from the current
+// layer, including a regrowth or split since the wind was attached.
+pub fn advanceWind(world: *World, b: *Bloon, wind: Wind) bool {
+    if (b.hp == 0 or b.wind_step == 0) return false;
+    b.wind_step = if (wind.constant != 0) wind.constant else world.data.layers[b.layer].step * wind.speed;
+    const target = world.data.paths[b.path].point(world.caches[b.path], b.distance);
+    if (!bloon.approach(b, world, target, @import("../bloons/geometry.zig").trackHeight(b, world), b.wind_step, true)) return true;
+    b.wind_step = 0;
+    return false;
 }

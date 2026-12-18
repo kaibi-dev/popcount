@@ -1,6 +1,7 @@
 //! Active bloon mutations. Effect slices are immutable across a child split.
 //! Clocks belong to the affected bloon, including its inherited layer history.
 const std = @import("std");
+const track = @import("../core/track.zig");
 const status_specs = @import("../catalog/types/status.zig");
 const eval = @import("../combat/eval.zig");
 const geometry = @import("geometry.zig");
@@ -277,10 +278,26 @@ fn earlierDot(effects: []const Active, specs: []const Spec, index: usize) ?usize
     return null;
 }
 
+// Bloon.IsBloonValidForPushback (12f28a0) also checks the first
+// on-map PathSegment centre (12ac690), before the bloon display offset.
+pub fn pastEntrance(path: *const track.Path, cache: track.Cache, distance: f32) bool {
+    if (path.spawn == -1) return true;
+    var start: f32 = 0;
+    while (start < path.length) : (start += 7) {
+        const center = path.midpoint(start);
+        const point = path.pathPoint(cache, center);
+        if (@abs(point.x) <= 150 and @abs(point.y) <= 116) return distance >= center + 10;
+    }
+    return true;
+}
+
 pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !void {
     const spec = &world.data.effects[id];
     const layer = world.data.layers[b.layer];
-    if (spec.knockback != null and !@import("bloon.zig").canPush(b, world, layer)) return;
+    if (spec.knockback != null) {
+        if (!@import("bloon.zig").canPush(b, world, layer)) return;
+        if (!pastEntrance(&world.data.paths[b.path], world.caches[b.path], b.distance)) return;
+    }
     // BloonSlap.Collide (fae230) clears the ordinary stun before reversing motion.
     if (spec.kind == .BloonSlapModel) try clear(world, b, &.{"Stun:Normal"});
     if (spec.no_refresh and has(b, world, spec.name)) return;
@@ -598,6 +615,93 @@ pub fn clear(world: *World, b: *Bloon, keys: []const []const u8) !void {
     }
     b.effects = kept[0..count];
     refresh(b, world);
+}
+
+fn mutationWorld(alloc: std.mem.Allocator) !World {
+    const child = model.Layer{ .hp = 1, .step = 2, .speed = 120, .radius = 5, .danger = 1, .cash = 1, .leak = 1, .properties = 0, .camo = false, .moab = false, .distribute = true, .grow_frames = 180 };
+    var parent = child;
+    parent.step = 1;
+    parent.below = 2;
+    parent.children = &.{ 1, 1 };
+    return World.initPrepared(alloc, .{
+        .tick = 100,
+        .clock = 100,
+        .lives = 1,
+        .shield = 0,
+        .cash = 0,
+        .next_bloon = 2,
+        .next_shot = 1,
+        .paths = &.{.{ .length = 100, .spawn = 0, .leak = 100, .segments = &.{.{ 0, 0, 1, 0, 100 }} }},
+        .layers = try alloc.dupe(model.Layer, &.{ parent, child }),
+        .effects = &.{},
+        .attacks = &.{.{ .step = 1, .lifetime = 30, .damage = 1, .pierce = 1, .radius = 1, .period = 30, .reach = 10, .camo = false, .sees_camo = false }},
+        .weapons = &.{.{ .owner = 1, .attack = 0, .pos = .{}, .mode = .First, .income = 1, .ready = 999 }},
+        .firing = 1,
+        .schedule = &.{},
+        .shots = &.{},
+        .bloons = &.{.{ .id = 1, .path = 0, .layer = 0, .hp = 1, .pos = .{ .x = 40 }, .distance = 40 }},
+    }, &.{.{ .count = 0, .height_count = 0, .heights = null, .points = &.{} }});
+}
+
+const mutation_shot = @import("../combat/projectile.zig").Shot{ .id = 1, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{ .x = 1 }, .ttl = 1, .pierce = 1, .height = 0, .step = 1, .radius = 1, .origin = .{} };
+
+test "Psi counts the collision tick and just one branch of a split" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var shot = mutation_shot;
+    const psi = @import("../towers/heroes/psi.zig");
+    const spec = psi.Spec{ .tick = 1, .damage = 1, .penalty = 0, .maximum = 360, .super = 0, .kill = 0, .resonance = model.none };
+    const b = &w.bloons.items[0];
+    try psi.apply(spec, &w, &shot, b);
+    try std.testing.expectEqual(219, b.psi.?.end);
+    try std.testing.expectEqual(250, w.cycles[0].psi_ready);
+}
+
+test "wind changes distance before movement and tracks the current layer across a clone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    const b = &w.bloons.items[0];
+    w.process_list.lock();
+    try @import("../combat/impact.zig").blow(&w, b, .{ .low = 20, .high = 20, .chance = 1, .speed = 2, .constant = 0, .scale = 1, .tags = 0, .moab = false, .match = 0, .inclusive = false });
+    try std.testing.expectEqual(20, b.distance);
+    try std.testing.expectEqual(40, b.pos.x);
+    try std.testing.expectEqual(1, w.process_list.pending.items.len);
+    try w.process_list.unlock();
+    b.layer = 1;
+    w.process_list = try w.process_list.clone(w.alloc);
+    try w.process_list.indexBloons(w.bloons.items);
+    try @import("../sim/round.zig").advance(&w);
+    try std.testing.expectEqual(36, w.bloons.items[0].pos.x);
+}
+
+test "seekers prefer path proxies and fall back to a wind target in the grid" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    const flight = @import("../combat/flight.zig");
+    try w.addBloon(.{ .id = 2, .path = 0, .layer = 1, .hp = 1, .pos = .{ .x = 10 }, .distance = 5, .wind_step = 1 });
+    try w.collisions.beginFill(w.alloc, 1);
+    w.collisions.add(1, w.bloons.items[1].pos, w.data.layers[1].radius);
+    const brackets = [_]flight.Bracket{ .{ .path = 0, .distance = 40 }, .{ .path = 0, .distance = 5 } };
+    var shot = mutation_shot;
+    shot.motion.search_at = 0;
+    flight.process(.{ .distance = 50 }, &w, &shot, &brackets);
+    try std.testing.expectEqual(1, shot.target);
+    shot.motion.search_at = 0;
+    flight.process(.{ .distance = 20, .always = true }, &w, &shot, &brackets);
+    try std.testing.expectEqual(2, shot.target);
+}
+
+test "knockback starts ten units past the first on-map segment centre" {
+    const cache = track.Cache{ .points = undefined, .heights = null, .count = 0, .height_count = 0 };
+    var path = track.Path{ .length = 40, .spawn = 10, .leak = 40, .segments = &.{.{ -160, 0, 1, 0, 40 }} };
+    // The first two centres are at x = -156.5 and -149.5.
+    try std.testing.expect(!pastEntrance(&path, cache, 20.49));
+    try std.testing.expect(pastEntrance(&path, cache, 20.5));
+    path.spawn = -1;
+    try std.testing.expect(pastEntrance(&path, cache, 0));
 }
 
 test "mutator priority and unique slots survive a freeze cohort expiring" {

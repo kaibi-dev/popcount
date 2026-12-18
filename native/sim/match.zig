@@ -99,6 +99,7 @@ pub const Tower = struct {
     pending_zones: u64 = 0,
     pending_stack: bool = false,
     pending_rates: u64 = 0,
+    pending_shinobi: bool = false,
     pending_flagship: bool = false,
     awaiting_zones: bool = false,
     free_tier: u32 = 0,
@@ -346,6 +347,7 @@ pub const Match = struct {
             t.pending_zones = zones & (t.pending_zones | ~support.newZones(old.support.buffs));
             const rates = support.rateZones(p.support.buffs);
             t.pending_rates = rates & (t.pending_rates | ~support.rateZones(old.support.buffs));
+            t.pending_shinobi = support.shinobi(p.support.allies) and (t.pending_shinobi or !support.shinobi(old.support.allies));
             if (p.switch_to != old.switch_to) {
                 if (p.switch_to) |mode| t.mode = mode;
             }
@@ -626,6 +628,7 @@ pub const Match = struct {
         try m.configure(&t, item.base, true);
         t.pending_zones = support.newZones(m.profile(&t).support.buffs);
         t.pending_rates = support.rateZones(m.profile(&t).support.buffs);
+        t.pending_shinobi = support.shinobi(m.profile(&t).support.allies);
         t.pending_stack = m.profile(&t).support.stack != null;
         t.awaiting_zones = m.has_buffs or m.has_stacks;
         if (d.profiles[item.base].hero) |h| t.tiers[0] = h.level;
@@ -1331,7 +1334,7 @@ pub const Match = struct {
         if (ticks > 0 and (m.active or (!until_idle and m.phase == .playing))) support.processZones(m);
         var rates_pending = false;
         if (ticks > 0) for (m.towers.items) |t| {
-            if (t.pending_rates != 0 or t.pending_flagship) {
+            if (t.pending_rates != 0 or t.pending_shinobi or t.pending_flagship) {
                 rates_pending = true;
                 break;
             }
@@ -1396,6 +1399,7 @@ pub const Match = struct {
     fn activateRateZones(m: *Match) void {
         for (m.towers.items) |*t| {
             t.pending_rates = 0;
+            t.pending_shinobi = false;
             t.pending_flagship = false;
         }
         m.refresh();

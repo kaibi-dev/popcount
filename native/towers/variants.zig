@@ -23,6 +23,7 @@ pub const Effect = struct {
     club: ?*const @import("../powers/powers.zig").Club = null,
     handler: ?*const @import("handler.zig").Config = null,
     ammo: ?*const @import("../economy/resupply.zig").Ammo = null,
+    shinobi: []const @import("../catalog/catalog.zig").Weapon = &.{},
 };
 
 pub const Effects = struct {
@@ -48,6 +49,7 @@ pub const Change = struct {
     local: ?f32 = null,
     inherit: ?[3]f32 = null,
     weapon: bool = true,
+    critical: bool = false,
     reach: ?f32 = null,
     radius: ?f32 = null,
     paired_radius: ?f32 = null,
@@ -210,7 +212,16 @@ pub const Bank = struct {
                 .necroPierce => if (slots.rail_bound) {
                     v.pierce += original.pierce * (n - 1);
                 },
-                .pierceFromBase => v.pierce += original.pierce * n,
+                .pierceFromBase => {
+                    // SupportShinobiTactics.Mutate (10bad90) stops on the
+                    // first base projectile with the same name. Caltrops
+                    // and shuriken share a name but have different pierce.
+                    const pierce = for (effect.shinobi) |weapon| {
+                        const p = &base[weapon.attack];
+                        if (std.mem.eql(u8, original.projectile_name, p.projectile_name)) break p.pierce;
+                    } else original.pierce;
+                    v.pierce += pierce * n;
+                },
                 .damage => if (v.damage != 0) {
                     v.damage = addDamage(v.damage, n);
                 },
@@ -421,6 +432,15 @@ pub const Bank = struct {
             for (levels) |*level| level.* = try bank.derive(alloc, base, level.*, child, effects);
             slots.levels = levels;
         }
+        // CritMultiplier.GetProjectile (f96120) clones the modified
+        // projectile, then overwrites its damage with the critical value.
+        if (change.critical) {
+            v.damage = original.damage;
+        } else if (slots.rules) |*rules| if (rules.critical) |*crit| {
+            var critical = change;
+            critical.critical = true;
+            crit.payload = try bank.derive(alloc, base, crit.payload, critical, effects);
+        };
         const key: Entry = .{ .base = id, .change = change, .effects = try alloc.dupe(Effect, effects) };
         const index: u32 = @intCast(base.len + bank.values.items.len);
         try bank.keys.ensureUnusedCapacity(alloc, 1);
@@ -430,6 +450,43 @@ pub const Bank = struct {
         return index;
     }
 };
+
+test "Shinobi stacks use the first same-name projectile for base pierce" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var bank = Bank{};
+    const main = Attack{ .projectile_name = "Projectile", .step = 1, .lifetime = 30, .damage = 1, .pierce = 4, .radius = 1, .period = 30, .reach = 10, .camo = false, .sees_camo = false };
+    var secondary = main;
+    secondary.pierce = 6;
+    const base = [_]Attack{ main, secondary };
+    const stack = Effect{ .kind = .pierceFromBase, .value = 1 - 0.92, .shinobi = &.{ .{ .attack = 0 }, .{ .attack = 1 } } };
+    const id = try bank.derive(arena.allocator(), &base, 1, .{}, &.{ stack, stack, stack });
+    try std.testing.expectApproxEqAbs(@as(f32, 6.96), bank.get(&base, id).pierce, 0.00001);
+    try std.testing.expectEqual(6, base[1].pierce);
+}
+
+test "critical payload inherits range and pierce but replaces damage" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var bank = Bank{};
+    var main = Attack{ .step = 1, .lifetime = 30, .lifespan = 0.5, .damage = 8, .pierce = 7, .radius = 1, .period = 16, .reach = 10, .camo = false, .sees_camo = false };
+    var critical = main;
+    critical.damage = 80;
+    main.behaviors = &.{.{ .rules = &.{ .critical = .{ .lower = 5, .upper = 10, .payload = 1 } } }};
+    const base = [_]Attack{ main, critical };
+    const id = try bank.derive(arena.allocator(), &base, 0, .{}, &.{
+        .{ .kind = .range, .value = 0.1 },
+        .{ .kind = .pierce, .value = 2 },
+        .{ .kind = .damage, .value = 1 },
+    });
+    const normal = bank.get(&base, id);
+    const crit = bank.get(&base, normal.get(.rules).?.critical.?.payload);
+    try std.testing.expectEqual(33, crit.lifetime);
+    try std.testing.expectEqual(9, crit.pierce);
+    try std.testing.expectEqual(80, crit.damage);
+    try std.testing.expectEqual(9, normal.damage);
+    try std.testing.expectEqual(30, base[1].lifetime);
+}
 
 test "each derived projectile keeps its own pierce limit" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

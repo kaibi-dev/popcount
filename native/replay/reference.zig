@@ -8,6 +8,7 @@ const Text = []const u8;
 pub const Level = enum { standard, ordered, internal };
 pub const Options = struct {
     reference: ?Text = null,
+    cache_dir: ?Text = null,
     level: Level = .standard,
     continuity: bool = false,
 };

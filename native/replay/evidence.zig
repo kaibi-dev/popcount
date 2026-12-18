@@ -33,126 +33,10 @@ pub const Report = struct {
     bloonContinuations: u64 = 0,
     shotContinuations: u64 = 0,
 };
-const Kind = enum { start, frame, fire, end, victory, defeat };
-const Child = struct {
-    id: u32,
-    parent: u32,
-    model: Text,
-    x: f32,
-    y: f32,
-    damageDealt: u64,
-    pops: u64,
-};
-// Match the observer's compact actor arrays without tokenizing every field
-// name. Only accept this exact JSON subset. The normal parser handles older
-// layouts, escapes, unknown fields and all syntax/type errors.
-const Compact = struct {
-    rest: Text,
-
-    fn take(c: *Compact, comptime literal: Text) bool {
-        if (!std.mem.startsWith(u8, c.rest, literal)) return false;
-        c.rest = c.rest[literal.len..];
-        return true;
-    }
-
-    fn digits(c: *Compact) bool {
-        const start = c.rest.len;
-        while (c.rest.len != 0 and std.ascii.isDigit(c.rest[0])) c.rest = c.rest[1..];
-        return c.rest.len != start;
-    }
-
-    fn value(c: *Compact, comptime T: type) ?T {
-        if (T == Text) {
-            if (!c.take("\"")) return null;
-            for (c.rest, 0..) |ch, i| {
-                if (ch == '"') {
-                    const text = c.rest[0..i];
-                    c.rest = c.rest[i + 1 ..];
-                    return text;
-                }
-                if (ch == '\\' or ch < 0x20 or ch >= 0x80) return null;
-            }
-            return null;
-        }
-        const start = c.rest;
-        _ = c.take("-");
-        if (!c.take("0") and !c.digits()) return null;
-        if (@typeInfo(T) == .int) return std.fmt.parseInt(T, start[0 .. start.len - c.rest.len], 10) catch null;
-        if (c.take(".") and !c.digits()) return null;
-        if (c.take("e") or c.take("E")) {
-            if (!c.take("-")) _ = c.take("+");
-            if (!c.digits()) return null;
-        }
-        return std.fmt.parseFloat(T, start[0 .. start.len - c.rest.len]) catch null;
-    }
-
-    fn array(c: *Compact, comptime T: type, a: Allocator) !?[]const T {
-        if (!c.take("[")) return null;
-        var items: std.ArrayList(T) = .empty;
-        if (c.take("]")) return &.{};
-        while (true) {
-            var row: T = undefined;
-            inline for (@typeInfo(T).@"struct".field_names, 0..) |key, i| {
-                const prefix = if (i == 0) "{\"" else ",\"";
-                const Field = @TypeOf(@field(row, key));
-                const Scalar = if (@typeInfo(Field) == .optional) @typeInfo(Field).optional.child else Field;
-                if (c.take(prefix ++ key ++ "\":")) {
-                    @field(row, key) = c.value(Scalar) orelse return null;
-                } else if (comptime std.mem.eql(u8, key, "z")) {
-                    row.z = null;
-                } else return null;
-            }
-            if (!c.take("}")) return null;
-            try items.append(a, row);
-            if (c.take("]")) return items.items;
-            if (!c.take(",")) return null;
-        }
-    }
-};
-
-fn ActorList(comptime T: type) type {
-    return struct {
-        items: []const T,
-
-        pub fn jsonParse(a: Allocator, scanner: *std.json.Scanner, options: std.json.ParseOptions) !@This() {
-            // Optional fields have already peeked the next token. Advance
-            // only on a complete match, letting Scanner handle both brackets
-            // so its nesting stack and surrounding object state stay intact.
-            var compact = Compact{ .rest = scanner.input[scanner.cursor..] };
-            if (try compact.array(T, a)) |items| {
-                _ = try scanner.next();
-                scanner.cursor = scanner.input.len - compact.rest.len - 1;
-                _ = try scanner.next();
-                return .{ .items = items };
-            }
-            return .{ .items = try std.json.innerParse([]const T, a, scanner, options) };
-        }
-    };
-}
-
-const RecordedBloon = struct { id: ?u32 = null, name: Text, hp: i64, x: f32, y: f32, z: ?f32 = null, distance: f32, path: Text, leak: f32 };
-const RecordedShot = struct { id: ?u32 = null, tower: u32, name: Text, pierce: f32, x: f32, y: f32, z: ?f32 = null };
-
-const Event = struct {
-    children: ?[]const Child = null,
-    parent: ?u32 = null,
-    kind: Kind,
-    round: u32,
-    tick: u32,
-    frame: ?u32 = null,
-    cash: ?f64 = null,
-    lives: ?f64 = null,
-    shield: ?f64 = null,
-    syncedNext: ?i32 = null,
-    name: ?Text = null,
-    tower: ?u32 = null,
-    RateFrames: ?u32 = null,
-    animationOffsetFrames: ?i32 = null,
-    lastEmission: ?i32 = null,
-    animationStartedAt: ?i32 = null,
-    bloons: ?ActorList(RecordedBloon) = null,
-    shots: ?ActorList(RecordedShot) = null,
-};
+const json = @import("evidence_json.zig");
+const Event = json.Event;
+const Child = json.Child;
+const cache = @import("evidence_cache.zig");
 test "native weapon clock can precede tick zero" {
     const event = try std.json.parseFromSlice(Event, std.testing.allocator,
         \\{"kind":"fire","round":500,"tick":45,"lastEmission":-39}
@@ -170,6 +54,9 @@ const Fire = @import("../towers/weapon.zig").Fire;
 // Only the last frame is retained. Zero means absent on the preceding tick.
 const History = struct {
     const Map = std.AutoHashMapUnmanaged(u32, u32);
+    const Bucket = struct { label: u32 = 0, remaining: u32 = 0 };
+    buckets: std.ArrayList(Bucket) = .empty,
+    labels: std.ArrayList(u32) = .empty,
     simulated: Map = .empty,
     observed: Map = .empty,
 
@@ -179,8 +66,56 @@ const History = struct {
     }
 
     fn deinit(h: *History) void {
+        h.buckets.deinit(std.heap.smp_allocator);
+        h.labels.deinit(std.heap.smp_allocator);
         h.simulated.deinit(std.heap.smp_allocator);
         h.observed.deinit(std.heap.smp_allocator);
+    }
+
+    // Assign one label to each distinct row (including previous history).
+    // Hashing just locates candidates. Every match checks all fields and
+    // consumes one occurrence. If probing is expensive or a row differs,
+    // leave the maps untouched and use the sorted diagnostic path below.
+    fn match(h: *History, comptime T: type, actual: []const T, expected: []const T, comptime order: type, continued: *u64) !bool {
+        if (actual.len == 0) return true;
+        const a = std.heap.smp_allocator;
+        const capacity = try std.math.ceilPowerOfTwo(usize, actual.len * 2);
+        try h.buckets.resize(a, capacity);
+        try h.labels.resize(a, actual.len * 2);
+        @memset(h.buckets.items, .{});
+        for ([_][]const T{ actual, expected }, 0..) |items, side| {
+            for (items, h.labels.items[side * items.len ..][0..items.len], 0..) |row, *label, i| {
+                // Both signs of zero compare equal in the observer.
+                const x: u32 = if (row.x == 0) 0 else @bitCast(row.x);
+                const y: u32 = if (row.y == 0) 0 else @bitCast(row.y);
+                const hash = (x *% 0x9e3779b9) ^ (y *% 0x85ebca6b) ^ (row.history *% 0xc2b2ae35);
+                var slot = (hash ^ (hash >> 16)) & (capacity - 1);
+                for (0..32) |_| {
+                    const bucket = &h.buckets.items[slot];
+                    if (bucket.label == 0) {
+                        if (side == 1) return false;
+                        bucket.label = @intCast(i + 1);
+                    } else if (!order.equal(row, actual[bucket.label - 1])) {
+                        slot = (slot + 1) & (capacity - 1);
+                        continue;
+                    }
+                    if (side == 0) {
+                        bucket.remaining += 1;
+                    } else {
+                        if (bucket.remaining == 0) return false;
+                        bucket.remaining -= 1;
+                    }
+                    label.* = bucket.label;
+                    break;
+                } else return false;
+            }
+        }
+        for (actual, expected, 0..) |x, y, i| {
+            try record(&h.simulated, x.id, h.labels.items[i]);
+            try record(&h.observed, y.id, h.labels.items[i + actual.len]);
+            if (x.history != 0) continued.* += 1;
+        }
+        return true;
     }
 
     fn record(map: *Map, id: u32, label: u32) !void {
@@ -226,9 +161,11 @@ fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, history:
             return false;
         }
     };
-    // Matching factory order proves multiset equality. Histories still
-    // require sorted equivalence classes even when rows already match.
-    if (history == null) {
+    if (history) |h| {
+        if (comptime @hasField(T, "history")) {
+            if (try h.match(T, actual, expected, order, continued.?)) return;
+        }
+    } else {
         for (actual, expected) |x, y| {
             if (!order.equal(x, y)) break;
         } else return;
@@ -497,6 +434,8 @@ pub const Hook = struct {
 pub const Stream = struct {
     audit: ?*Audit = null,
     reader: *Io.Reader,
+    evidence_cache: ?cache.Cache = null,
+    eof: bool = false,
     bloons: History = .{},
     shots: History = .{},
     retired: Ids = .empty,
@@ -518,6 +457,7 @@ pub const Stream = struct {
     line: usize = 0,
 
     pub fn deinit(s: *Stream) void {
+        if (s.evidence_cache) |*entry| entry.deinit();
         s.bloons.deinit();
         s.shots.deinit();
         s.sentry_shots.deinit();
@@ -531,6 +471,19 @@ pub const Stream = struct {
     fn next(s: *Stream) !?Event {
         _ = s.scratch.reset(.retain_capacity);
         const a = s.scratch.allocator();
+        const hit = if (s.evidence_cache) |*entry| entry.hit != null else false;
+        const event = (if (hit) try s.evidence_cache.?.next(a) else try s.nextRaw(a)) orelse {
+            s.eof = true;
+            return null;
+        };
+        s.line += @intFromBool(hit);
+        if (event.round < s.last_round or event.tick < s.last_tick) return error.OutOfOrderEvidence;
+        s.last_round = event.round;
+        s.last_tick = event.tick;
+        return event;
+    }
+
+    fn nextRaw(s: *Stream, a: Allocator) !?Event {
         const r = s.reader;
         // Include the delimiter only if it exists. A lost final newline
         // must invalidate the observer digest even when the JSON still parses.
@@ -552,20 +505,24 @@ pub const Stream = struct {
                 break :blk buf.written();
             },
         };
-        if (s.expected_hash != null) s.hasher.update(data);
+        s.hasher.update(data);
         s.line += 1;
-        const event = try std.json.parseFromSliceLeaky(Event, a, data, .{ .ignore_unknown_fields = true });
-        if (event.round < s.last_round or event.tick < s.last_tick) return error.OutOfOrderEvidence;
-        s.last_round = event.round;
-        s.last_tick = event.tick;
+        const event = try json.parse(a, data);
+        if (s.evidence_cache) |*entry| entry.append(event);
         return event;
     }
 
     pub fn verifyHash(s: *Stream) !void {
+        const digest = s.hasher.finalResult();
         if (s.expected_hash) |hash| {
-            const actual = std.fmt.bytesToHex(s.hasher.finalResult(), .lower);
-            if (!std.mem.eql(u8, hash, &actual)) return error.FrameDigestMismatch;
+            if (s.evidence_cache == null or s.evidence_cache.?.hit == null) {
+                const actual = std.fmt.bytesToHex(digest, .lower);
+                if (!std.mem.eql(u8, hash, &actual)) return error.FrameDigestMismatch;
+            }
         }
+        // The standard observer can intentionally cover extra rounds. Never
+        // publish a prefix as a complete file, even without a reference.
+        if (s.evidence_cache) |*entry| if (s.eof) try entry.finish(digest);
     }
 
     fn tick(s: *Stream, m: *Match, e: Event, result: *Report) !observe.Frame {
@@ -800,7 +757,8 @@ pub const Stream = struct {
                 if (s.level != .standard) {
                     if (!timed) return error.MissingFireClocks;
                     const name = e.name orelse return error.MissingWeaponName;
-                    try s.names.append(std.heap.smp_allocator, try s.strings.allocator().dupe(u8, name));
+                    const cached = if (s.evidence_cache) |*entry| entry.hit != null else false;
+                    try s.names.append(std.heap.smp_allocator, if (cached) name else try s.strings.allocator().dupe(u8, name));
                 }
                 try s.pending.append(std.heap.smp_allocator, .{
                     .owner = if (s.level == .internal) try fireOwner(m, ids, e) else 0,
@@ -880,7 +838,7 @@ test "frame binding includes the actual final delimiter" {
 }
 
 test "identical actors can split in either order while keeping continuous histories" {
-    const Row = struct { id: u32, history: u32 = 0, hp: u32 };
+    const Row = struct { id: u32, history: u32 = 0, hp: u32, x: f32 = 0, y: f32 = 0 };
     var h: History = .{};
     defer h.deinit();
     var continued: u64 = 0;
@@ -924,4 +882,54 @@ test "pet binding distinguishes handlers and preserves child identity" {
     try std.testing.expectError(error.PetIdentityMismatch, bindPet(a, &ids, &retired, &.{other}, child));
     try retired.put(a, other.id, child.key);
     try std.testing.expectError(error.ReusedPetId, bindPet(a, &ids, &retired, &.{other}, child));
+}
+
+test "raw and cached streams reject the same out-of-order event and wrong report hash" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(io, &buf)];
+    const first = "{\"kind\":\"start\",\"round\":3,\"tick\":10}\n";
+    const second = "{\"kind\":\"frame\",\"round\":3,\"tick\":9}\n";
+    const bytes = first ++ second;
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &hash, .{});
+    const hex = std.fmt.bytesToHex(hash, .lower);
+    try tmp.dir.writeFile(io, .{ .sub_path = "frames", .data = bytes });
+    const file = try tmp.dir.openFile(io, "frames", .{});
+    defer file.close(io);
+    // Build a deliberately invalid timeline at the codec boundary.
+    {
+        var entry = try cache.Cache.open(a, io, file, dir, &hex);
+        defer entry.deinit();
+        entry.append(try json.parse(a, first));
+        entry.append(try json.parse(a, second));
+        try entry.finish(hash);
+    }
+    for ([_]bool{ false, true }) |cached| {
+        var reader = Io.Reader.fixed(bytes);
+        var s = Stream{ .reader = &reader, .expected_hash = &hex };
+        defer s.deinit();
+        if (cached) {
+            s.evidence_cache = try cache.Cache.open(a, io, file, dir, &hex);
+            try std.testing.expect(s.evidence_cache.?.hit != null);
+        }
+        try std.testing.expectEqual(json.Kind.start, (try s.next()).?.kind);
+        try std.testing.expectError(error.OutOfOrderEvidence, s.next());
+        try std.testing.expectEqual(2, s.line);
+        var bad_reader = Io.Reader.fixed(first);
+        var bad = Stream{ .reader = &bad_reader, .expected_hash = "wrong" };
+        defer bad.deinit();
+        if (cached) {
+            bad.evidence_cache = try cache.Cache.open(a, io, file, dir, "wrong");
+            try std.testing.expect(bad.evidence_cache.?.hit == null);
+        }
+        _ = try bad.next();
+        try std.testing.expect(try bad.next() == null);
+        try std.testing.expectError(error.FrameDigestMismatch, bad.verifyHash());
+    }
 }

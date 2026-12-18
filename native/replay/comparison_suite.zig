@@ -44,6 +44,8 @@ const Group = struct {
 const Job = struct {
     case: Case,
     group: *Group,
+    weight: u64,
+    cache_dir: ?Text,
     output: Io.Writer.Allocating = .init(std.heap.smp_allocator),
     passed: Io.Writer.Error!bool = undefined,
 
@@ -59,6 +61,7 @@ const Job = struct {
         // The default std.log handler locks stderr for each complete diagnostic.
         const report = calibration.compare(a, io, catalog, job.group.meta, case.trace, case.frames, null, &progress, null, .{
             .level = case.level,
+            .cache_dir = job.cache_dir,
             .reference = case.reference,
             .continuity = case.continuity orelse false,
         }) catch |err| {
@@ -72,7 +75,7 @@ const Job = struct {
 
 const Queue = struct {
     io: Io,
-    jobs: []Job,
+    jobs: []*Job,
     next: std.atomic.Value(usize) = .init(0),
 
     fn work(q: *Queue) void {
@@ -81,20 +84,47 @@ const Queue = struct {
         while (true) {
             const i = q.next.fetchAdd(1, .monotonic);
             if (i >= q.jobs.len) return;
-            const job = &q.jobs[i];
+            const job = q.jobs[i];
             job.passed = job.compare(q.io, scratch.allocator());
             _ = scratch.reset(.retain_capacity);
         }
     }
 };
 
+// A batch names the original manifests so the same strict parser handles
+// both invocation styles. Only the batch summary adds per-manifest sizes.
+const Batch = struct {
+    manifests: []const Text,
+    cache_dir: ?Text = ".zig-cache/evidence",
+};
+
+fn largerFirst(_: void, lhs: *Job, rhs: *Job) bool {
+    return lhs.weight > rhs.weight;
+}
+
 pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.Writer) !void {
     const bytes = try Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 * 1024 * 1024));
-    const cases = try std.json.parseFromSliceLeaky([]const Case, a, bytes, .{});
-    if (cases.len == 0) return error.EmptySuite;
+    const trimmed = std.mem.trimStart(u8, bytes, " \t\r\n");
+    const is_batch = std.mem.startsWith(u8, trimmed, "{");
+    const batch = if (is_batch)
+        try std.json.parseFromSliceLeaky(Batch, a, bytes, .{})
+    else
+        Batch{ .manifests = &.{path} };
+    if (batch.manifests.len == 0) return error.EmptySuite;
+    const sizes = try a.alloc(usize, batch.manifests.len);
+    var all: std.ArrayList(Case) = .empty;
+    for (batch.manifests, sizes) |manifest, *size| {
+        const input = if (!is_batch) bytes else try Io.Dir.cwd().readFileAlloc(io, manifest, a, .limited(4 * 1024 * 1024));
+        const list = try std.json.parseFromSliceLeaky([]const Case, a, input, .{});
+        if (list.len == 0) return error.EmptySuite;
+        size.* = list.len;
+        try all.appendSlice(a, list);
+    }
+    const cases = all.items;
     var groups: std.StringHashMapUnmanaged(*Group) = .empty;
     const jobs = try a.alloc(Job, cases.len);
-    for (cases, jobs) |case, *job| {
+    const order = try a.alloc(*Job, cases.len);
+    for (cases, jobs, order) |case, *job, *slot| {
         const entry = try groups.getOrPut(a, case.catalog);
         if (!entry.found_existing) {
             entry.value_ptr.* = try a.create(Group);
@@ -102,11 +132,15 @@ pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.
         }
         const group = entry.value_ptr.*;
         group.remaining += 1;
-        job.* = .{ .case = case, .group = group };
+        // A stat failure still belongs in this case's ordinary comparison report.
+        const info = Io.Dir.cwd().statFile(io, case.frames orelse case.trace, .{}) catch null;
+        job.* = .{ .case = case, .group = group, .weight = if (info) |st| st.size else 0, .cache_dir = batch.cache_dir };
+        slot.* = job;
     }
     defer for (jobs) |*job| job.output.deinit();
 
-    var queue = Queue{ .io = io, .jobs = jobs };
+    std.mem.sort(*Job, order, {}, largerFirst);
+    var queue = Queue{ .io = io, .jobs = order };
     const threads = try a.alloc(std.Thread, @min(concurrency, cases.len) - 1);
     var spawned: usize = 0;
     for (threads) |*thread| {
@@ -121,7 +155,10 @@ pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.
         if (!try job.passed) failed += 1;
         try w.writeAll(job.output.written());
     }
-    try line(w, .{ .passed = cases.len - failed, .failed = failed });
+    if (is_batch)
+        try line(w, .{ .passed = cases.len - failed, .failed = failed, .sizes = sizes })
+    else
+        try line(w, .{ .passed = cases.len - failed, .failed = failed });
     try w.flush();
     if (failed != 0) return error.ComparisonFailed;
 }

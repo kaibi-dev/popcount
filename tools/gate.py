@@ -193,52 +193,73 @@ def check_cross() -> tuple[bool, list[str]]:
     return not errors, errors
 
 
-def run_suite_parallel(
-    pc: pathlib.Path, name: str, cfg: dict, jobs: int, recordings_root: pathlib.Path = ROOT,
-) -> dict:
-    manifest = recordings_root / cfg["manifest"]
-    if not manifest.is_file():
-        return {"name": name, "ok": False, "error": f"Missing manifest {manifest}"}
-    t0 = time.perf_counter()
-    res = run_cmd([str(pc), "compare-suite", str(manifest), "--jobs", str(jobs)], cwd=recordings_root)
-    dt = time.perf_counter() - t0
+def run_suites(
+    pc: pathlib.Path, selected: dict, jobs: int, recordings_root: pathlib.Path, no_cache: bool,
+) -> bool:
+    # Leave manifest parsing (including duplicate/unknown field rejection) to Zig.
+    # Paths inside each manifest remain relative to recordings_root.
+    manifests = [str(recordings_root / cfg["manifest"]) for cfg in selected.values()]
+    cache = os.getenv("POPCOUNT_EVIDENCE_CACHE") or ROOT / ".zig-cache" / "evidence"
+    batch = {
+        "manifests": manifests,
+        "cache_dir": None if no_cache else str(pathlib.Path(cache).resolve()),
+    }
+    with tempfile.TemporaryDirectory(prefix="popcount-suite-") as tmp:
+        path = pathlib.Path(tmp) / "batch.json"
+        path.write_text(json.dumps(batch), encoding="utf-8")
+        start = time.perf_counter()
+        res = run_cmd([str(pc), "compare-suite", str(path), "--jobs", str(jobs)], cwd=recordings_root)
+        elapsed = time.perf_counter() - start
     try:
         rows = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
         summary = rows.pop()
+        sizes = summary["sizes"]
         passed, failed = summary["passed"], summary["failed"]
-        # Legacy suites have known failures. Require a complete report even
-        # when the CLI exits with ComparisonFailed for those cases.
         if (
-            passed != sum("report" in row for row in rows)
-            or failed != sum("failure" in row for row in rows)
+            len(sizes) != len(selected)
+            or any(type(n) is not int or n <= 0 for n in sizes)
+            or sum(sizes) != len(rows)
+            or any(("report" in r) == ("failure" in r) for r in rows)
+            or passed != sum("report" in r for r in rows)
             or passed + failed != len(rows)
             or bool(res.returncode) != bool(failed)
         ):
             raise ValueError("Inconsistent comparison summary")
     except (IndexError, KeyError, TypeError, ValueError) as exc:
-        error = (res.stderr or res.stdout).strip()[:400]
-        return {"name": name, "ok": False, "error": f"{exc}: {error}"}
-    ok = passed >= cfg["min_pass"] and (passed + failed) == cfg["total"]
-    return {
-        "name": name,
-        "ok": ok,
-        "passed": passed,
-        "failed": failed,
-        "min_pass": cfg["min_pass"],
-        "total": cfg["total"],
-        "seconds": round(dt, 2),
-    }
+        print(f"[replay] FAIL {exc}: {(res.stderr or res.stdout).strip()[:400]}", flush=True)
+        return False
+
+    # Results remain in manifest order, even though workers run larger cases first.
+    offset = 0
+    ok = True
+    for (name, cfg), size in zip(selected.items(), sizes):
+        group = rows[offset:offset + size]
+        offset += size
+        count = sum("report" in r for r in group)
+        accepted = count >= cfg["min_pass"] and size == cfg["total"]
+        print(
+            f"[suite:{name}] {'PASS' if accepted else 'FAIL'} {count}/{size} "
+            f"(min {cfg['min_pass']}, expected {cfg['total']} cases)", flush=True,
+        )
+        if not accepted:
+            ok = False
+            for row in group:
+                if "failure" in row:
+                    print(f"  {row['case']['trace']}: {row['failure']} {row.get('at', '')}", flush=True)
+    print(f"[replay] {passed}/{len(rows)} in {elapsed:.3f}s", flush=True)
+    return ok
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fast", action="store_true", help="Build + unit tests + architecture budgets only (no replay)")
+    p.add_argument("--no-cache", action="store_true", help="Read and SHA-256 the raw JSONL without reading or writing evidence caches")
     p.add_argument("--full", action="store_true", help="Also run long age104/round-61/round-100/late-frame suites")
     p.add_argument("--cross", action="store_true", help="Verify Linux & macOS cross-compilation")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--release", action="store_true", help="Use LLVM ReleaseFast for checks and replays")
     mode.add_argument("--dev", action="store_true", help="Use the development backend for checks and replays")
-    p.add_argument("--jobs", type=int, default=min(12, os.cpu_count() or 4), help="Native workers per suite")
+    p.add_argument("--jobs", type=int, default=min(12, os.cpu_count() or 4), help="Native workers across all suites")
     p.add_argument("--recordings-root", type=pathlib.Path, default=ROOT, help="Directory containing runs/")
     p.add_argument("--suite", choices=list(SUITES) + list(LONG_SUITES), help="Run a single named replay suite")
     args = p.parse_args()
@@ -292,19 +313,9 @@ def main() -> int:
             selected.update(SUITES)
             if args.full:
                 selected.update(LONG_SUITES)
-        for name, cfg in selected.items():
-            r = run_suite_parallel(pc, name, cfg, args.jobs, recordings_root)
-            status = "PASS" if r["ok"] else "FAIL"
-            if "passed" in r:
-                print(
-                    f"[suite:{name}] {status} {r['passed']}/{r['total']} "
-                    f"(min {r['min_pass']}) in {r['seconds']}s",
-                    flush=True,
-                )
-            else:
-                print(f"[suite:{name}] FAIL {r.get('error', '')}", flush=True)
-            if not r["ok"]:
-                failed = True
+        no_cache = args.no_cache or os.getenv("POPCOUNT_NO_CACHE") == "1"
+        if not run_suites(pc, selected, args.jobs, recordings_root, no_cache):
+            failed = True
 
     return 1 if failed else 0
 

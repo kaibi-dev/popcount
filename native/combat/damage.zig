@@ -192,10 +192,11 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     }
     if (a.value(.morph) != model.none) return morph(world, shot, b, a.value(.morph));
     var points = eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
-    // The fireball runs Damage.Collide (fdca20) before
+    // Both Wizard and Inferno Ring fireballs run Damage.Collide (fdca20) before
     // CreateProjectileOnContact (fc89d0) tests whether its victim survived.
     const after_damage = points != 0 and a.triggers.len != 0 and
-        (a.has(.lightning) or std.mem.eql(u8, a.attack_name, "AttackModel_Attack Fireball_"));
+        (a.has(.lightning) or std.mem.eql(u8, a.attack_name, "AttackModel_Attack Fireball_") or
+            std.mem.eql(u8, a.projectile_name, "ProjectileModel_FireballProjectile"));
     const after_retarget = a.has(.bounce) and std.mem.eql(u8, a.projectile_name, "ProjectileModel_GrenadeProjectile");
     if (a.triggers.len > 0 and !after_damage and !after_retarget) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
     if (a.get(.psi)) |psi| return @import("../towers/heroes/psi.zig").apply(psi, world, shot, b);

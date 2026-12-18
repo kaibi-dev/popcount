@@ -1461,7 +1461,8 @@ test "Instant wrappers preserve circle offsets and sample fixed targets once" {
     w.bloons.items[0].hp = 0;
     a.behaviors = &.{.{ .instant_position = .{ .fixed = false, .expire = false, .ignore_z = false } }};
     try projectile.travel(&missile, &w);
-    try equal(14, missile.pos.x);
+    // Instant.Process (fe79d0) restores the last live center without the circle offset.
+    try equal(11, missile.pos.x);
     a.behaviors = &.{.{ .instant_position = .{ .fixed = false, .expire = true, .ignore_z = false } }};
     try projectile.travel(&missile, &w);
     try equal(0, missile.ttl);
@@ -2631,4 +2632,135 @@ test "repeated glue buffs retain sorted timers without multiplying damage" {
     try equal(3, b.effects.len);
     try equal(2, b.bonus);
     try equal(2, b.strip);
+}
+
+test "preemptive launch consumes each track entry once and alternates only on launch" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var sub = w.data.weapons[0];
+    sub.preemptive = 0;
+    sub.preemptive_all = true;
+    sub.not_before = w.tick + 1;
+    w.data.weapons = &.{sub};
+    w.preemptive = true;
+    for (2..4) |id| {
+        var b = host;
+        b.id = @intCast(id);
+        b.pos.x = -151;
+        try w.addBloon(b);
+    }
+    for (0..3) |i| try rounds.onSpawn(&w, i);
+    try equal(0, w.shots.items.len);
+    w.tick += 1;
+    try weapons.trackEntries(&w);
+    try equal(0, w.shots.items.len);
+    for (w.bloons.items[1..]) |*b| b.pos.x = -150;
+    try weapons.trackEntries(&w);
+    try weapons.trackEntries(&w);
+    try equal(2, w.shots.items.len);
+    try equal(2, w.shots.items[0].target);
+    try equal(3, w.shots.items[1].target);
+    try equal(-8.5, w.shots.items[0].pos.x);
+    try equal(8.5, w.shots.items[1].pos.x);
+    try equal(37, w.shots.items[1].height);
+}
+
+test "forming spin emits before its first turn and advances through the pause" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var spin = attack;
+    spin.continuous = true;
+    spin.behaviors = &.{.{ .spin = -6.0000005 }};
+    w.data.attacks = &.{spin};
+    const cycle = &w.cycles[0];
+    cycle.ready = w.tick + 120;
+    try weapons.formingSpin(cycle, &w, 0, true);
+    try equal(1, w.shots.items.len);
+    try equal(0, w.shots.items[0].dir.x);
+    for (0..120) |_| {
+        w.tick += 1;
+        try weapons.formingSpin(cycle, &w, 0, false);
+    }
+    try equal(1, w.shots.items.len);
+    try equal(@as(f32, -726.00006), cycle.spin);
+}
+
+const explosion = model.Trigger{
+    .kind = .contact,
+    .child = 1,
+    .at_bloon = true,
+    .pass_hits = false,
+    .every = 1,
+    .count = 1,
+    .cooldown = 0,
+    .rotation = false,
+    .pierce_fraction = 1,
+    .duration_fraction = -1,
+    .target_position = false,
+};
+
+test "Inferno Ring explodes at a surviving victim or at the meteor on a lethal hit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var meteor = attack;
+    meteor.projectile_name = "ProjectileModel_FireballProjectile";
+    meteor.triggers = &.{explosion};
+    w.data.attacks = &.{ meteor, attack };
+    w.bloons.items[0].hp = 2;
+    w.bloons.items[0].pos.x = 10;
+    for (0..2) |i| {
+        var shot = boss_shot;
+        shot.id = @intCast(i + 1);
+        shot.pos.x = 9;
+        try damage.strike(&w, &shot, 0);
+    }
+    try equal(2, w.created.items.len);
+    try equal(10, w.created.items[0].pos.x);
+    try equal(9, w.created.items[1].pos.x);
+}
+
+test "a spent payload that ignores pierce exhaustion still emits on expiry" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var expiry = explosion;
+    expiry.kind = .expire;
+    var payload = attack;
+    payload.behaviors = &.{.{ .keep_empty = true }};
+    payload.triggers = &.{expiry};
+    w.data.attacks = &.{ payload, attack };
+    var shot = boss_shot;
+    shot.ttl = 2;
+    shot.pierce = 0;
+    try projectile.travel(&shot, &w);
+    try equal(0, w.created.items.len);
+    try projectile.travel(&shot, &w);
+    try equal(1, w.created.items.len);
+}
+
+test "preemptive expiry binds a reserved replacement without moving to it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var expiry = explosion;
+    expiry.kind = .expire;
+    var missile = attack;
+    missile.follow_target = true;
+    missile.triggers = &.{expiry};
+    var payload = attack;
+    payload.only_target = true;
+    w.data.attacks = &.{ missile, payload };
+    w.bloons.items[0].hp = 0;
+    var shot = boss_shot;
+    shot.target = 42;
+    shot.motion.emission_target = .{ .id = shot.target, .slot = 0 };
+    shot.ttl = 1;
+    shot.pos.x = 12;
+    try projectile.travel(&shot, &w);
+    try equal(1, w.created.items.len);
+    try equal(host.id, w.created.items[0].target);
+    try equal(12, w.created.items[0].pos.x);
 }

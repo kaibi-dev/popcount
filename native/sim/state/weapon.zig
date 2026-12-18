@@ -45,6 +45,7 @@ pub const Cycle = struct {
     limited_until: u32 = 0,
     next_site: u32 = 0,
     heading: f32 = 0,
+    preemptive_right: bool = false,
     chassis: ?struct { height: f32 = 0, angle: f32 = 0, offset: f32 = 0, target: ?f32 = null, paused: ?u32 = null } = null,
     tracked: ?struct { id: u32, offset: Vec } = null,
     spin: f32 = 0,

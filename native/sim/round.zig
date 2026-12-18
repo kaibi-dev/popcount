@@ -215,7 +215,15 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             try ability.fireSlot(self, i);
             continue;
         }
-        if (w.muted_until > self.clock or self.tick < w.not_before) continue;
+        if (w.muted_until > self.clock) continue;
+        if (self.tick < w.not_before) {
+            if (bound) |m| if (self.attack(w.attack).has(.spin)) {
+                const tower = m.tower(w.owner) orelse continue;
+                if (tower.paragon != null)
+                    try weapon.formingSpin(cycle, self, i, self.tick == tower.changed +| 1);
+            };
+            continue;
+        }
         if (self.boss.actors.items.len != 0 and self.boss.stunned(w.owner, self.clock)) continue;
         if (self.strike) |c| if (c.owner == w.owner) continue;
         if (self.single_out) |c| if (c.owner == w.owner) continue;
@@ -527,6 +535,7 @@ fn move(self: *World, pending: Scheduled) !void {
         if (late_attacks) self.targets.segments = self.brackets.items;
     }
 
+    if (self.process_list.outside_track.items.len != 0) try weapon.trackEntries(self);
     try process(self, false);
     if (self.dragging) @import("../towers/shark.zig").follow(self);
     self.targets.segments = &.{};
@@ -556,36 +565,11 @@ fn move(self: *World, pending: Scheduled) !void {
 }
 
 pub fn onSpawn(self: *World, index: usize) !void {
-    // PreEmptiveStrikeLauncher.OnBloonEnterTrack (10ab230). Children
-    // created during damage do not receive a second entry event.
     const b = &self.bloons.items[index];
     self.record(.spawn, null, index, index, null, null);
     if (self.data.encounters.len != 0) try boss_runtime.enter(self, b);
     for (self.benjamin) |entry| @import("../towers/heroes/benjamin.zig").spawn(entry, self, b);
-    if (self.preemptive and !b.invulnerable) {
-        for (self.data.weapons[0..self.data.firing], 0..) |slot, i| {
-            if (slot.preemptive == model.none or slot.muted_until > self.clock or self.tick < slot.not_before) continue;
-            if (self.boss.actors.items.len != 0 and self.boss.stunned(slot.owner, self.clock)) continue;
-            if (self.strike) |c| if (c.owner == slot.owner) continue;
-            if (!slot.preemptive_all and !self.data.layers[b.layer].moab) continue;
-            const a = self.attack(slot.preemptive);
-            try self.addShot(.{
-                .id = self.next_shot,
-                .weapon = @intCast(i),
-                .attack = slot.preemptive,
-                .pos = b.pos,
-                .origin = b.pos,
-                .height = @import("../bloons/geometry.zig").height(b, self),
-                .dir = .{ .y = 1 },
-                .ttl = a.duration(&self.rng),
-                .pierce = a.pierce,
-                .step = a.step,
-                .radius = a.radius,
-                .target = b.id,
-            });
-            self.next_shot += 1;
-        }
-    }
+    if (self.preemptive) try weapon.onSpawn(self, b);
     for (self.shots.items) |*shot| {
         const a = self.attack(shot.attack);
         const health = a.get(.health) orelse continue;

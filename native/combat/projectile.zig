@@ -209,7 +209,19 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         // CreateProjectileOnExpire.Expired (fca970) forwards the parent
         // bloon even when the child spawns at the projectile's position.
         const inherit = child.has(.bound) or (child.only_target and (a.follow_target or event == .expire));
-        if (inherit and world.indexOf(self.target) != null) target[0] = self.target;
+        if (inherit) {
+            // Expired (fca970) calls Target.set_bloon on the original
+            // object. A recycled target gets its new ID at this point.
+            // A reserved spawn already owns its slot before its HP is
+            // published. Collision checks the new ID on the next pass.
+            const live = if (!a.follow_target)
+                world.indexOf(self.target)
+            else if (ref.slot) |slot|
+                world.factory.actor(slot, world.bloons.items.len)
+            else
+                world.indexOf(ref.id);
+            if (live) |i| target[0] = world.bloons.items[i].id;
+        }
         if (t.kind == .grow and event == .blocker) p = p.sub(self.dir.scaled(a.blocker * 3));
         var radius = child.radius;
         var pierce = child.pierce;
@@ -522,7 +534,7 @@ fn checkSpecial(self: *Shot, world: *World) !void {
         self.travel_due = true;
         return;
     }
-    if (a.value(.multi_instant) > 0 or a.follow_target) {
+    if (a.value(.multi_instant) > 0) {
         if (world.indexOf(self.target)) |i| {
             const host = world.bloons.items[i];
             self.pos = host.pos;
@@ -639,20 +651,28 @@ fn travelSpecial(self: *Shot, world: *World) !void {
     };
     // Instant.Process (fe79d0) uses Target.Position, which includes
     // the selected collision circle. A fixed target is sampled once.
-    if (a.instantWrapper()) |instant| {
+    if (a.follow_target) {
+        if (self.ttl > 1) if (world.indexOf(self.target)) |i| {
+            const b = &world.bloons.items[i];
+            self.pos = b.pos;
+            self.height = geometry.height(b, world);
+        };
+    } else if (a.instantWrapper()) |instant| {
         // Age.Process (fac0c0) expires before Instant updates the
         // transform, so the explosion sees the last completed position.
         if (self.ttl > 1 and (!instant.fixed or self.elapsed == 0)) {
             const live = world.indexOf(self.target);
             if (live) |i| {
                 const target = world.bloons.items[i];
-                self.motion.end = target.pos.add(self.motion.offset);
+                // Instant.Process (fe79d0) caches the center as lastBloonPosition.
+                // Only the live Target.Position includes the selected circle.
+                self.motion.end = target.pos;
                 self.motion.end_z = geometry.height(&target, world);
             } else if (instant.expire and self.target != 0) {
                 self.ttl = 0;
                 return finishStep(self, world, a);
             }
-            self.pos = self.motion.end;
+            self.pos = if (live != null) self.motion.end.add(self.motion.offset) else self.motion.end;
             if (!instant.ignore_z) self.height = self.motion.end_z;
             // SpawnEffect (fc6540) writes GetPositionOfTarget (fb2130)
             // for one frame, leaving Instant's last live position intact.
@@ -738,7 +758,9 @@ fn finishStep(self: *Shot, world: *World, a: *const model.Attack) !void {
     if (a.value(.sky).len != 0 and (self.ttl == 0 or self.pierce == 0)) try @import("../towers/sky.zig").exhausted(world, self, a);
     if (a.triggers.len != 0) {
         if (self.ttl == 0 or (self.pierce == 0 and !a.value(.keep_empty))) {
-            if (self.ttl == 0 and self.pierce != 0) try trigger(self, world, .expire, null, false);
+            // Age.Process (fac0c0) calls Projectile.Expire (fb1d20) even
+            // when ignorePierceExhaustion kept an empty payload alive.
+            if (self.ttl == 0 and (self.pierce != 0 or a.value(.keep_empty))) try trigger(self, world, .expire, null, false);
             try trigger(self, world, .exhaust, null, false);
         } else try trigger(self, world, .progress, null, false);
     }

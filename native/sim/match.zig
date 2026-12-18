@@ -358,7 +358,9 @@ pub const Match = struct {
             const rates = support.rateZones(p.support.buffs);
             t.pending_rates = rates & (t.pending_rates | ~support.rateZones(old.support.buffs));
             t.pending_shinobi = support.shinobi(p.support.allies) and (t.pending_shinobi or !support.shinobi(old.support.allies));
-            if (p.switch_to != old.switch_to) {
+            // SwitchTargetSupplierOnUpgrade.Attatched (10d04d0) selects a
+            // supplier. UpdatedModel (10d08f0) only replaces the model.
+            if (p.switch_to != old.switch_to and (t.paragon == null or old.switch_to == null)) {
                 if (p.switch_to) |mode| t.mode = mode;
             }
             // CenterElipsePattern.Attatched (10ed500) and PursuitSetting.Attatched
@@ -368,6 +370,8 @@ pub const Match = struct {
                 if (std.mem.findScalar(model.Target, p.targets, mode) != null and
                     std.mem.findScalar(model.Target, old.targets, mode) == null) t.mode = mode;
             }
+            // Submerge.OnUpgraded (10cc400) surfaces a newly formed Paragon.
+            if (t.paragon != null and t.mode == .Submerge and std.mem.findScalar(model.Target, p.targets, .First) != null) t.mode = .First;
         }
         if (t.mode == null or std.mem.findScalar(model.Target, p.targets, t.mode.?) == null)
             t.mode = if (p.targets.len > 0) p.targets[0] else null;

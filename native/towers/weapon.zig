@@ -311,6 +311,25 @@ pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !voi
     try fireAs(self, world, index, forced, w.*);
 }
 
+// The first Weapon.Process (f41f80) runs before ParagonTower.Process
+// (10833a0) pauses the tower for the sacrifice. Spin.Process (fb8010)
+// keeps accumulating single-precision turns while firing is paused.
+pub fn formingSpin(self: *Cycle, world: *World, index: u32, first: bool) !void {
+    var w = world.data.weapons[index];
+    const a = world.attack(w.attack);
+    const spin = a.value(.spin);
+    if (!a.continuous or spin == 0) return;
+    if (!first) return advanceSpin(self, spin);
+    w.not_before = 0;
+    self.ready = world.tick;
+    try fireAs(self, world, index, null, w);
+}
+
+fn advanceSpin(self: *Cycle, spin: f32) void {
+    self.spin += spin;
+    if (self.spin >= 360) self.spin -= 360;
+}
+
 pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapon: model.Weapon) !void {
     var w = weapon;
     if (world.rabbit) |*rabbit| if (rabbit.slot == index) {
@@ -337,10 +356,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             w.mode = .Strong;
         }
     }
-    if (a.value(.spin) != 0) {
-        self.spin += a.value(.spin);
-        if (self.spin >= 360) self.spin -= 360;
-    }
+    // Spin.Process (fb8010) advances the angle after this weapon's turn.
+    const spin = a.value(.spin);
+    defer if (spin != 0) advanceSpin(self, spin);
     if (a.has(.trance)) w.mode = .First;
     if (a.get(.submerged)) |submerge| if (submerge != (w.mode == .Submerge)) return;
     var awaiting_points = false;
@@ -438,7 +456,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     var count: u32 = 0;
     if ((a.get(.submerged) orelse false) or (a.continuous and !a.airborne)) {
-        target = .{ .point = .{ .pos = w.pos, .height = w.height, .rotation = self.spin } };
+        target = .{ .point = .{ .pos = w.pos, .height = w.height, .rotation = 0 } };
     } else if (w.follow_cursor) {
         const p = world.data.pointer;
         // Target Focus replaces the aim point. RandomTargetSpread.Emit
@@ -726,6 +744,8 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             shot.sentry = self.sentry;
             if (w.sky != null) @import("sky.zig").modify(world, index, &shot);
             if (payload.value(.random_rotation)) rotations += 1;
+            // Spin.ProjectilesCreated (fb8050) rotates the emitted direction.
+            if (spin != 0) shot.dir = shot.dir.rotated(self.spin);
             if (random_angle != 0) shot.dir = shot.dir.rotated(world.rng.single() * random_angle - random_angle * 0.5);
             shot.pierce = self.timing.emittedPierce(shot.pierce);
             if (payload.get(.rules)) |rules| if (rules.life_pierce) |life| {
@@ -855,6 +875,69 @@ const Launch = struct { pos: Vec, dir: Vec, height: f32 };
 
 pub fn ejectOffset(dir: Vec, eject: [3]f32) Vec {
     return .{ .x = dir.x * eject[1] + dir.y * eject[0], .y = dir.y * eject[1] - dir.x * eject[0] - eject[2] / track.camera };
+}
+
+fn onMap(pos: Vec) bool {
+    return @abs(pos.x) <= 150 and @abs(pos.y) <= 116;
+}
+
+// Spawner.Emit (12b2220) only registers wave spawns, never split siblings.
+pub fn onSpawn(world: *World, b: *const bloon.Bloon) !void {
+    if (onMap(b.pos)) return preemptive(world, b);
+    try world.process_list.outside_track.append(world.alloc, b.id);
+}
+
+// Spawner.Process (12b3e60) checks centers in spawn order before Bloon.Process.
+// Entry is consumed even if the launcher is still forming or muted.
+pub fn trackEntries(world: *World) !void {
+    const pending = &world.process_list.outside_track;
+    var kept: usize = 0;
+    for (pending.items) |id| {
+        const b = &world.bloons.items[world.indexOf(id) orelse continue];
+        if (onMap(b.pos)) {
+            try preemptive(world, b);
+        } else {
+            pending.items[kept] = id;
+            kept += 1;
+        }
+    }
+    pending.items.len = kept;
+}
+
+// PreEmptiveStrikeLauncher.OnBloonEnterTrack (10ab230) and Launch (10aad50).
+fn preemptive(world: *World, b: *const bloon.Bloon) !void {
+    if (b.invulnerable) return;
+    for (world.data.weapons[0..world.data.firing], 0..) |slot, i| {
+        if (slot.preemptive == model.none or slot.muted_until > world.clock or world.tick < slot.not_before) continue;
+        if (world.boss.actors.items.len != 0 and world.boss.stunned(slot.owner, world.clock)) continue;
+        if (world.strike) |c| if (c.owner == slot.owner) continue;
+        if (!slot.preemptive_all and !world.data.layers[b.layer].moab) continue;
+        const a = world.attack(slot.preemptive);
+        const cycle = &world.cycles[i];
+        // PCAT 117 stores the payload but omits the launcher throw offsets.
+        const eject: [3]f32 = if (slot.preemptive_all)
+            .{ if (cycle.preemptive_right) 8.5 else -8.5, 12, 37 }
+        else
+            .{ 0, -6, 11.2 };
+        const pos = slot.pos.add(ejectOffset(Vec.forward(cycle.heading), eject));
+        cycle.preemptive_right = !cycle.preemptive_right;
+        try world.addShot(.{
+            .id = world.next_shot,
+            .weapon = @intCast(i),
+            .attack = slot.preemptive,
+            .pos = pos,
+            .origin = pos,
+            .height = slot.height + eject[2],
+            .dir = .{ .y = 1 },
+            .ttl = a.duration(&world.rng),
+            .pierce = a.pierce,
+            .step = a.step,
+            .radius = a.radius,
+            .target = b.id,
+            .motion = .{ .emission_target = flight.capture(b, world) },
+        });
+        world.next_shot += 1;
+    }
 }
 
 fn aimsFromEject(a: *const model.Attack) bool {

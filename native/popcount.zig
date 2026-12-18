@@ -4,6 +4,8 @@ const track = @import("core/track.zig");
 const Catalog = @import("catalog/catalog.zig").Catalog;
 const heap = std.heap.page_allocator;
 
+pub const external_archive = @import("builtin").output_mode == .Obj;
+
 export fn pc_measure_path(json: [*]const u8, size: usize, out: *[3]f32) ?[*:0]const u8 {
     var arena = std.heap.ArenaAllocator.init(heap);
     defer arena.deinit();

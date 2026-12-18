@@ -8,6 +8,8 @@ const rollout = @import("offline/rollout.zig");
 const decisions = @import("actions/decisions.zig");
 const line = @import("core/jsonl.zig").line;
 
+pub const external_archive = @import("builtin").output_mode == .Obj;
+
 const usage =
     \\popcount schema DUMP GAME OUT       recover and verify the model layout
     \\popcount models LAYOUT GAME [--tree] [PATH...]  inspect linked model records

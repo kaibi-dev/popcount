@@ -11,7 +11,10 @@ pub fn build(b: *std.Build) void {
         if (backend orelse false) .debug else .fast;
     const strip = b.option(bool, "strip", "Omit debug symbols") orelse
         (optimize == .fast or optimize == .small or (backend orelse false));
-    const split = !dev and optimize == .fast;
+    // AArch64 dev uses LLVM too. Parallelize its two largest compilation
+    // units without enabling the optimizer or changing runtime safety.
+    const split = (!dev and optimize == .fast) or (dev and target.result.cpu.arch == .aarch64 and optimize == .debug);
+    const cold: std.builtin.Optimize = if (dev) .debug else .small;
     const lib = b.addLibrary(.{
         .name = name,
         .linkage = .dynamic,
@@ -28,16 +31,17 @@ pub fn build(b: *std.Build) void {
         // the two optimizers. Leave only DLL startup for the link step.
         const api = b.addObject(.{
             .name = "popcount-api",
+            .use_llvm = backend,
             .root_module = b.createModule(.{
                 .root_source_file = b.path("native/popcount.zig"),
                 .target = target,
-                .optimize = .fast,
+                .optimize = optimize,
                 .strip = strip,
                 .pic = true,
             }),
         });
         if (target.result.os.tag == .windows) api.dll_export_fns = true;
-        const compiler = coldObject(b, target, strip, "ingest", "native/ingest.zig", "compileBytes", "popcount_compile_bytes");
+        const compiler = driverObject(b, target, strip, cold, "ingest", "native/ingest.zig", "compileBytes", "popcount_compile_bytes");
         compiler.root_module.pic = true;
         lib.root_module.addObject(api);
         lib.root_module.addObject(compiler);
@@ -55,18 +59,25 @@ pub fn build(b: *std.Build) void {
     if (split) {
         const runtime = b.addObject(.{
             .name = "popcount-runtime",
+            .use_llvm = backend,
             .root_module = b.createModule(.{
                 .root_source_file = b.path("native/main.zig"),
                 .target = target,
-                .optimize = .fast,
+                .optimize = optimize,
                 .strip = strip,
             }),
         });
         // Keep all commands that actually step a Match in one optimizer.
         // Otherwise each object would rebuild the entire simulation on edits.
         exe.root_module.addObject(runtime);
-        exe.root_module.addObject(coldObject(b, target, strip, "assets", "native/assets.zig", "assetMain", "popcount_assets_cli"));
-        exe.root_module.addObject(coldObject(b, target, strip, "catalog", "native/assets.zig", "catalogMain", "popcount_catalog_cli"));
+        exe.root_module.addObject(driverObject(b, target, strip, cold, "assets", "native/assets.zig", "assetMain", "popcount_assets_cli"));
+        exe.root_module.addObject(driverObject(b, target, strip, cold, "catalog", "native/assets.zig", "catalogMain", "popcount_catalog_cli"));
+        // Decode and validate PCAT once for both products and the preview CLI.
+        // This object has no simulation code and survives edits to the engine.
+        const archive = driverObject(b, target, strip, optimize, "archive", "native/ingest.zig", "archive.openBytes", "popcount_open_bytes");
+        archive.root_module.pic = true;
+        exe.root_module.addObject(archive);
+        lib.root_module.addObject(archive);
         exe.bundle_compiler_rt = true;
         // Object-only Windows imports from std.Io are invisible to the
         // final link steps. Supply their system libraries explicitly.
@@ -106,17 +117,18 @@ const Step = Build.Step;
 
 // @export only the raw C entry point. The driver module must itself be
 // independent of main.zig, since Zig hashes even unused file imports.
-fn coldObject(b: *Build, target: Build.ResolvedTarget, strip: bool, comptime name: []const u8, source: []const u8, comptime entry: []const u8, comptime symbol: []const u8) *Step.Compile {
+fn driverObject(b: *Build, target: Build.ResolvedTarget, strip: bool, optimize: std.builtin.Optimize, comptime name: []const u8, source: []const u8, comptime entry: []const u8, comptime symbol: []const u8) *Step.Compile {
     const wrapper = b.addWriteFiles().add(
         name ++ "_root.zig",
-        "comptime { @export(&@import(\"driver\")." ++ entry ++ ", .{ .name = \"" ++ symbol ++ "\" }); }",
+        "pub const external_archive = true; comptime { @export(&@import(\"driver\")." ++ entry ++ ", .{ .name = \"" ++ symbol ++ "\" }); }",
     );
     const obj = b.addObject(.{
         .name = "popcount-" ++ name,
+        .use_llvm = if (optimize == .debug) true else null,
         .root_module = b.createModule(.{
             .root_source_file = wrapper,
             .target = target,
-            .optimize = .small,
+            .optimize = optimize,
             .strip = strip,
         }),
     });

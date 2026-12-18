@@ -267,9 +267,9 @@ fn Wire(comptime direction: enum { read, write }) type {
                 slice: struct {
                     element: *const Codec,
                     behaviors: bool,
-                    access: if (reading) *const fn (*Reader, [*]u8, usize) anyerror![*]u8 else *const fn ([*]const u8) Span,
+                    access: if (reading) *const fn (*Reader, [*]u8, usize) ReadError![*]u8 else *const fn ([*]const u8) Span,
                 },
-                typed: if (reading) *const fn (*Reader, [*]u8) anyerror!void else *const fn (*Writer, [*]const u8) anyerror!void,
+                typed: if (reading) *const fn (*Reader, [*]u8) ReadError!void else *const fn (*Writer, [*]const u8) anyerror!void,
             },
 
             const Span = struct { ptr: [*]const u8, len: usize };
@@ -283,7 +283,7 @@ fn Wire(comptime direction: enum { read, write }) type {
                         const Optional = struct {
                             const payload = of(o.child);
 
-                            fn decode(r: *Reader, dest: [*]u8) anyerror!void {
+                            fn decode(r: *Reader, dest: [*]u8) ReadError!void {
                                 const out: *T = @ptrCast(@alignCast(dest));
                                 if (!try r.read(bool)) {
                                     out.* = null;
@@ -311,7 +311,7 @@ fn Wire(comptime direction: enum { read, write }) type {
                                 const value: *const T = @ptrCast(@alignCast(src));
                                 return .{ .ptr = @ptrCast(value.ptr), .len = value.len };
                             }
-                            fn allocate(r: *Reader, dest: [*]u8, n: usize) anyerror![*]u8 {
+                            fn allocate(r: *Reader, dest: [*]u8, n: usize) ReadError![*]u8 {
                                 const out: *T = @ptrCast(@alignCast(dest));
                                 const ptr = try r.allocate(@sizeOf(p.child), n, .of(p.child));
                                 out.* = @as([*]p.child, @ptrCast(@alignCast(ptr)))[0..n];
@@ -327,7 +327,7 @@ fn Wire(comptime direction: enum { read, write }) type {
                     else => {},
                 }
                 const Typed = struct {
-                    fn decode(r: *Reader, dest: [*]u8) anyerror!void {
+                    fn decode(r: *Reader, dest: [*]u8) ReadError!void {
                         const out: *T = @ptrCast(@alignCast(dest));
                         out.* = try r.read(T);
                     }
@@ -458,6 +458,16 @@ const Writer = struct {
     }
 };
 
+const ReadError = error{
+    OutOfMemory,
+    TruncatedCatalog,
+    ArchiveLimit,
+    DuplicateAttackBehavior,
+    InvalidFlag,
+    InvalidNumber,
+    InvalidCode,
+};
+
 const Reader = struct {
     allocator: Allocator,
     version: u32,
@@ -482,7 +492,7 @@ const Reader = struct {
         try r.reserve(size, n);
         return r.allocator.allocBytesAligned(alignment, n * size, @returnAddress());
     }
-    noinline fn record(r: *Reader, dest: [*]u8, fields: []const Decode.WireField, version: u32) anyerror!void {
+    noinline fn record(r: *Reader, dest: [*]u8, fields: []const Decode.WireField, version: u32) ReadError!void {
         for (fields) |f| {
             const ptr = dest + f.offset;
             if (version < f.since) {
@@ -490,7 +500,7 @@ const Reader = struct {
             } else try r.readItem(ptr, f.codec);
         }
     }
-    fn readItem(r: *Reader, dest: [*]u8, codec: *const Decode.Codec) anyerror!void {
+    fn readItem(r: *Reader, dest: [*]u8, codec: *const Decode.Codec) ReadError!void {
         switch (codec.kind) {
             .record => |fields| try r.record(dest, fields, r.version),
             .array => |a| try r.sequence(dest, a.len, a.element),
@@ -508,10 +518,10 @@ const Reader = struct {
             return error.DuplicateAttackBehavior;
         return n;
     }
-    noinline fn sequence(r: *Reader, dest: [*]u8, n: usize, codec: *const Decode.Codec) anyerror!void {
+    noinline fn sequence(r: *Reader, dest: [*]u8, n: usize, codec: *const Decode.Codec) ReadError!void {
         for (0..n) |i| try r.readItem(dest + i * codec.size, codec);
     }
-    noinline fn read(r: *Reader, comptime T: type) anyerror!T {
+    noinline fn read(r: *Reader, comptime T: type) ReadError!T {
         @setEvalBranchQuota(10000);
         if (T == model.Attack and r.version <= 116) {
             const old = try r.read(LegacyAttack);
@@ -618,6 +628,46 @@ pub fn open(bytes: []const u8) !*graph.Catalog {
 /// A recording verifier can retain the small adapter section. Other callers
 /// can release the entire input buffer once the archive is decoded.
 pub fn openWithMetadata(bytes: []const u8, metadata: ?*[]const u8) !*graph.Catalog {
+    const root = @import("root");
+    if (comptime !@hasDecl(root, "external_archive") or !root.external_archive)
+        return decode(bytes, metadata);
+
+    var catalog: *graph.Catalog = undefined;
+    var ptr: [*]const u8 = undefined;
+    var len: usize = undefined;
+    if (popcount_open_bytes(bytes.ptr, bytes.len, &catalog, if (metadata != null) &ptr else null, &len)) |message| {
+        // Error numbers are local to each Zig compilation. Reconstruct
+        // the caller's error by name, including all validation failures.
+        const table = comptime blk: {
+            const names = std.meta.fieldNames(OpenError);
+            var errors: [names.len]OpenError = undefined;
+            for (names, &errors) |name, *err| err.* = @field(OpenError, name);
+            break :blk errors;
+        };
+        const failure = std.mem.span(message);
+        for (&table) |err| if (std.mem.eql(u8, @errorName(err), failure)) return err;
+        unreachable;
+    }
+    if (metadata) |out| out.* = ptr[0..len];
+    return catalog;
+}
+
+extern fn popcount_open_bytes(bytes: [*]const u8, size: usize, result: **graph.Catalog, meta: ?*[*]const u8, len: *usize) ?[*:0]const u8;
+
+pub fn openBytes(bytes: [*]const u8, size: usize, result: **graph.Catalog, meta: ?*[*]const u8, len: *usize) callconv(.c) ?[*:0]const u8 {
+    var metadata: []const u8 = undefined;
+    result.* = decode(bytes[0..size], if (meta != null) &metadata else null) catch |err| return @errorName(err);
+    if (meta) |out| {
+        out.* = metadata.ptr;
+        len.* = metadata.len;
+    }
+    return null;
+}
+
+const PrepareError = @typeInfo(@typeInfo(@TypeOf(graph.Catalog.prepare)).@"fn".return_type.?).error_union.error_set;
+const OpenError = ReadError || PrepareError || error{ ArchiveVersion, CatalogChecksum, TrailingCatalogBytes, InvalidRoute };
+
+fn decode(bytes: []const u8, metadata: ?*[]const u8) OpenError!*graph.Catalog {
     comptime checkPlatform();
     if (bytes.len < header or bytes.len > limit or !std.mem.startsWith(u8, bytes, "PCAT")) return error.ArchiveVersion;
     const version = std.mem.readInt(u32, bytes[4..8], .little);

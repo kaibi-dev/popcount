@@ -54,7 +54,10 @@ pub const State = struct {
 
     pub fn weaponStart(p: *const State, a: *const @import("../catalog/model.zig").Attack, pending_flagship: bool) u32 {
         if (a.has(.carrier) and pending_flagship) return 0;
-        if (a.has(.orbit_display) or a.has(.attack_origin)) return p.ready +| 1;
+        // AddBehaviorsOrUpdateModels (12735f0) registers new airborne
+        // seekers after the sacrifice callback. The main gun keeps its slot.
+        if (a.has(.orbit_display) or a.has(.attack_origin) or
+            (a.airborne and a.has(.seek))) return p.ready +| 1;
         // ParagonTower.Process (10833a0) starts the sacrifice on the first
         // pass after purchase. Weapons run before Finish on the expiry pass.
         return p.ready +| 2;

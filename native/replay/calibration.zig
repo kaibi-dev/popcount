@@ -646,6 +646,10 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
             const obs = try pending.observe(a, m, &ids);
             try masks.check(a, obs.m, obs.ids, state, try View.read(obs.m), action);
             try pending.capture(a, m, &ids, action);
+            if (command.op == .paragon) {
+                var it = pending.retired.iterator();
+                while (it.next()) |entry| try stream.retired.put(std.heap.smp_allocator, entry.key_ptr.*, entry.value_ptr.*);
+            }
         }
         const before = m.tick;
         if (selections) |list| list[i - 1] = .{ .index = try Labels.lookup(try View.read(m), action) };

@@ -168,6 +168,7 @@ fn inZone(b: *const Bloon, world: anytype, zone: model.Zone, prior: Layer) bool 
 // The factory registers each new entity at its own path position.
 // A shot can hit it before the next movement pass.
 pub fn enterZones(b: *Bloon, world: anytype) !void {
+    if (world.forests.len != 0) try @import("../towers/forest.zig").enter(world, b);
     if (world.data.graves.len != 0) try @import("../towers/necro.zig").updateZone(world, b.id, b.pos);
     for (b.effects) |e| {
         if (world.data.effects[e.spec].event == .CarryProjectileModel)
@@ -568,13 +569,17 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
         }
         if (a.minimum > 0 and b.pos.sub(w.pos).len2() < a.minimum * a.minimum) continue;
         const left = path.remaining(if (world.cached) path.midpoint(segment.distance) else b.distance);
+        // TargetStrongAirUnit.GetTarget (112eeb0) tries the global best
+        // first, then scans the unsorted path segments (130b070).
+        const air_strong = w.air != model.none and a.filter.relative;
         const score = if (index == preferred) -std.math.inf(f32) else if (world.cached and b.offTrack()) std.math.floatMax(f32) else switch (w.mode) {
             .Last => -left,
+            .Strong => if (air_strong) -left else left,
             .Close => distance2,
             else => left,
         };
         var rank: f32 = switch (w.mode) {
-            .Strong => layer.danger,
+            .Strong => if (!air_strong) layer.danger else if (index == preferred) std.math.inf(f32) else -@as(f32, @floatFromInt(segment.path)),
             .Elite => if (a.get(.elite)) |threshold| elitePriority(b, path.*, layer.*, threshold) else 0,
             else => 0,
         };

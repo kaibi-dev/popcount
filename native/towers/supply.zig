@@ -55,11 +55,12 @@ pub const Segments = struct {
     caches: []const track.Cache,
     origin: Vec,
     reach: f32,
+    margin: f32 = 2,
     path: u32 = 0,
     start: f32 = 0,
 
     pub fn next(self: *Segments) ?Spot {
-        const radius = @as(f64, self.reach) + 2;
+        const radius = @as(f64, self.reach) + self.margin;
         while (self.path < self.paths.len) {
             const path = self.paths[self.path];
             const cache = self.caches[self.path];
@@ -158,6 +159,21 @@ pub const AbilityTrack = struct {
         return .{ .spec = null, .index = 0, .order = try pointOrder(alloc, world, pos, reach, null) };
     }
 
+    pub fn roundSet(self: *AbilityTrack, world: *World, pos: Vec, height: f32) !void {
+        const spec = self.spec orelse return;
+        const attack = world.attack(spec.group[self.index].attack);
+        const rule = attack.get(.supply) orelse return;
+        if (!rule.active) return;
+        // OnRoundSet (10db570) rebuilds the stable distance order.
+        // An initial Process still has its own pending shuffle.
+        const order = try pointOrder(world.alloc, world, pos, attack.reach, if (attack.through) null else height + attack.eject[2]);
+        shuffleOrder(world, order);
+        if (self.shuffled) {
+            if (order.len != self.order.len) return error.InvalidTrackState;
+            @memcpy(self.order, order);
+        }
+    }
+
     pub fn process(self: *AbilityTrack, world: *World) void {
         if (self.shuffled) return;
         shuffleOrder(world, self.order);
@@ -165,10 +181,10 @@ pub const AbilityTrack = struct {
     }
 };
 
-fn shuffleOrder(world: *World, order: []u32) void {
+fn shuffleOrder(world: *World, order: anytype) void {
     for (order, 0..) |*item, i| {
         const j = world.rng.between(@intCast(i), @intCast(order.len));
-        std.mem.swap(u32, item, &order[j]);
+        std.mem.swap(@TypeOf(item.*), item, &order[j]);
     }
 }
 
@@ -257,6 +273,7 @@ pub fn roundSet(world: *World) !void {
     for (world.weapon_order.slots) |i| {
         const w = world.data.weapons[i];
         const a = world.attack(w.attack);
+        if (w.activation != null and world.cycles[i].dispenser.order != null) continue;
         if (!a.has(.ward) and !(a.has(.supply) and a.get(.supply).?.active)) continue;
         const state = &world.cycles[i].dispenser;
         const pending = state.order == null;
@@ -344,8 +361,19 @@ pub fn defaultPoint(world: *const World, origin: Vec, reach: f32) !Vec {
     return nearest.pos;
 }
 
-// Track bursts and the reverse spike carrier use the same seven-unit
-// segment list and consume the same synchronized shuffle draws.
+// CreateProjectilesOnTrackOnExhaustFraction.Initialise (fd0300)
+// generates points before the projectile receives its target. The
+// path query (fcfb70) uses the origin and no attack range padding.
+pub fn scatterTargets(w: *World, radius: f32) ![]const Spot {
+    var list = Segments{ .paths = w.data.paths, .caches = w.caches, .origin = .{}, .reach = radius, .margin = 0 };
+    const spots = &w.scatter;
+    spots.clearRetainingCapacity();
+    while (list.next()) |point| try spots.append(w.alloc, point);
+    shuffleOrder(w, spots.items);
+    return w.alloc.dupe(Spot, spots.items);
+}
+
+// The reverse spike carrier shuffles from the end.
 pub fn shuffled(w: *World, pos: Vec, radius: f32) ![]const Spot {
     try segments(w, &w.scatter, pos, radius, null);
     const spots = w.scatter.items;

@@ -313,7 +313,7 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
 // GeneratePoints (fcfb70) shuffles once. GetTarget (fd0200)
 // wraps to the first segment when there are more shots than sites.
 fn trackBurst(self: *Shot, w: *World, t: model.Trigger) !void {
-    const spots = try @import("../towers/supply.zig").shuffled(w, self.pos, t.track_range);
+    const spots = self.scatter orelse try @import("../towers/supply.zig").scatterTargets(w, t.track_range);
     if (spots.len == 0) return;
     if (t.count > model.max_entities) return error.TooManyProjectiles;
     const launch = Emission{ .weapon = self.weapon, .attack = t.child, .pos = self.pos, .height = self.height };

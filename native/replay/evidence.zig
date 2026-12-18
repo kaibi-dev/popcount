@@ -228,14 +228,14 @@ test "an observed zero height is evidence and partial heights fail" {
     try std.testing.expectError(error.PartialHeightEvidence, hasHeight(&[_]Actor{ .{}, .{ .z = 0 } }));
 }
 
-// A projectile can outlive its sentry. Once the source is destroyed,
-// the observer reports the world sentinel instead of its tower ID.
-// Only a continuous projectile ID from that exact retired child can
-// carry the old binding forward. Never infer it from simulated owners.
+// A projectile can outlive its source. Once destroyed, the observer
+// reports the world sentinel instead of the tower ID. Resolve that
+// owner using observed shot history or a unique final emission.
 const SentryShots = struct {
     previous: History.Map = .empty,
     current: History.Map = .empty,
     missiles: History.Map = .empty,
+    supplier_fire: ?u32 = null,
 
     fn deinit(self: *SentryShots) void {
         self.missiles.deinit(std.heap.smp_allocator);
@@ -269,12 +269,30 @@ const SentryShots = struct {
 
     fn resolve(self: *SentryShots, retired: *const Ids, id: ?u32) !i64 {
         const shot = id orelse return error.UnknownWorldProjectile;
-        const child = self.previous.get(shot) orelse return error.UnknownWorldProjectile;
+        // Projectile.OnTowerDestroyed (fb3260) can clear the source
+        // between an observed final emission and its first frame.
+        const child = self.previous.get(shot) orelse blk: {
+            const raw = self.supplier_fire orelse return error.UnknownWorldProjectile;
+            self.supplier_fire = null;
+            break :blk raw;
+        };
         const owner = retired.get(child) orelse return error.UnknownWorldProjectile;
         try History.record(&self.current, shot, child);
         return owner;
     }
 };
+
+test "a sacrificed supplier's last fire binds exactly one new shot" {
+    var shots = SentryShots{ .supplier_fire = 16 };
+    defer shots.deinit();
+    var retired: Ids = .empty;
+    defer retired.deinit(std.testing.allocator);
+    try retired.put(std.testing.allocator, 16, 2);
+    try std.testing.expectEqual(2, try shots.resolve(&retired, 88));
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 89));
+    shots.begin();
+    try std.testing.expectEqual(2, try shots.resolve(&retired, 88));
+}
 
 test "a detached UCAV explosion consumes one retired missile" {
     var shots = SentryShots{};
@@ -392,7 +410,7 @@ fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event
             };
             break :blk try s.sentry_shots.resolve(&s.retired, q.id);
         } else ids.get(q.tower) orelse s.retired.get(q.tower) orelse return error.UnknownProjectileOwner;
-        if (q.tower != 0xffffffff and owner >= Phoenix.summon_base) {
+        if (q.tower != 0xffffffff) {
             if (q.id) |id| try History.record(&s.sentry_shots.current, id, q.tower);
         }
         observed[count] = .{ .id = if (track) q.id orelse return error.MissingEntityId else 0, .name = if (models) q.name else "", .tower = owner, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
@@ -847,8 +865,13 @@ pub const Stream = struct {
         s.had_children = units.len > 0 or observed.len > 0;
     }
 
-    fn fireOwner(m: *const Match, ids: *const Ids, e: Event) !i64 {
-        const owner = ids.get(e.tower orelse return error.MissingFireOwner) orelse return error.UnknownFireOwner;
+    fn fireOwner(m: *const Match, ids: *const Ids, retired: *const Ids, e: Event) !i64 {
+        const raw = e.tower orelse return error.MissingFireOwner;
+        const owner = ids.get(raw) orelse blk: {
+            const id = retired.get(raw) orelse return error.UnknownFireOwner;
+            for (m.pending_suppliers.items) |t| if (t.id == id) break :blk id;
+            return error.UnknownFireOwner;
+        };
         if (owner >= Companion.base) {
             const c = Companion.find(m, owner) orelse return error.UnknownFireOwner;
             if (ids.get(e.parent orelse return error.MissingFireOwner) != c.parent) return error.CompanionParentMismatch;
@@ -879,7 +902,9 @@ pub const Stream = struct {
     pub fn check(s: *Stream, a: Allocator, m: *Match, ids: *Ids, hook: ?Hook) !Report {
         s.bloons.clear();
         s.shots.clear();
-        s.sentry_shots.current.clearRetainingCapacity();
+        // Spikes and traps can survive a round boundary. Their source
+        // may have been sacrificed since the last sampled frame.
+        if (!s.continuity) s.sentry_shots.current.clearRetainingCapacity();
         var result = Report{ .round = m.number };
         errdefer std.log.err("round {d}, frame {d}, evidence line {d}, tick {d}", .{ result.round, result.ticks, s.line, m.tick });
         var start = try s.next() orelse return error.MissingRound;
@@ -902,8 +927,13 @@ pub const Stream = struct {
                     const cached = if (s.evidence_cache) |*entry| entry.hit != null else false;
                     try s.names.append(std.heap.smp_allocator, if (cached) name else try s.strings.allocator().dupe(u8, name));
                 }
+                const owner = if (s.level == .internal) try fireOwner(m, ids, &s.retired, e) else 0;
+                if (s.level == .internal and !ids.contains(e.tower.?)) {
+                    if (s.sentry_shots.supplier_fire != null) return error.AmbiguousProjectileOwner;
+                    s.sentry_shots.supplier_fire = @intCast(e.tower.?);
+                }
                 try s.pending.append(std.heap.smp_allocator, .{
-                    .owner = if (s.level == .internal) try fireOwner(m, ids, e) else 0,
+                    .owner = owner,
                     .rate = e.RateFrames orelse return error.MissingRate,
                     .offset = e.animationOffsetFrames orelse return error.MissingOffset,
                     .last = e.lastEmission orelse 0,
@@ -913,6 +943,7 @@ pub const Stream = struct {
                 result.weaponFires += 1;
                 continue;
             }
+            defer s.sentry_shots.supplier_fire = null;
             result.ticks += 1;
             const view = try s.tick(m, e, &result);
             const spawns = result.sentrySpawns;

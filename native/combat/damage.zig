@@ -394,12 +394,14 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             for (world.sentries.items) |*unit| {
                 if (unit.id != projectile.sentry) continue;
                 unit.damage += cycle.damage - dealt;
+                // Bloon.Degrade (12f0160) also credits numOfDegrades to
+                // the live tower's parent, independently of damage credit.
                 unit.pops += cycle.pops - before;
                 break;
             } else {
                 cycle.damage = dealt;
+                cycle.pops = before;
             }
-            cycle.pops = before;
         }
     };
     const spirit = if (world.corvus) |*c| c.slot == slot and @import("../towers/heroes/corvus.zig").childAttack(c, world, payload) else false;

@@ -44,6 +44,7 @@ pub const Shot = struct {
     step: f32,
     radius: f32,
     origin: Vec,
+    scatter: ?[]const @import("../../catalog/types/supply.zig").Spot = null,
     events: []model.EventState = &.{},
     motion: @import("../../catalog/types/flight.zig").Motion = .{},
     bolt: ?lightning.Bolt = null,

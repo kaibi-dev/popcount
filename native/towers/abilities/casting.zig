@@ -301,16 +301,26 @@ pub const Slot = struct {
     }
 
     pub fn launch(slot: *Slot, m: *Match, q: *const powers.Attack) void {
+        slot.launchAt(m, q, m.tick, m.clock);
+    }
+
+    fn trackInterval(slot: *const Slot) ?*const powers.Attack {
+        if (slot.spec.interval == 0 or slot.spec.effects.len != 1) return null;
+        const attack = &(slot.effect(.attack) orelse return null).attack;
+        return if (attack.group.len != 0 and attack.group[0].mode == .Track) attack else null;
+    }
+
+    fn launchAt(slot: *Slot, m: *Match, q: *const powers.Attack, tick: u32, clock: u32) void {
         const resume_at = m.abilities.paused(slot.owner, true);
         const key = m.abilities.serial;
         m.abilities.serial = (key +% 512) | 0x80000000;
-        const end = if (q.phases.len != 0) none else if (q.once) @max(m.clock +| q.duration, resume_at) +| 1 else @max(m.clock +| q.duration, resume_at);
-        slot.run = .{ .attack = q, .start = m.clock, .created = m.tick, .key = key, .end = end };
+        const end = if (q.phases.len != 0) none else @max(clock +| q.duration, resume_at) +| @as(u32, @intFromBool(q.once));
+        slot.run = .{ .attack = q, .start = clock, .created = tick, .key = key, .end = end };
         if (m.world) |*w| if (primary(w.data.weapons[0..w.data.firing], slot.owner)) |index| {
             const machine = w.data.weapons[index].scrapper;
             if (machine < w.scrappers.len) slot.run.?.scrap = w.scrappers[machine].scrap;
         };
-        if (q.duration > 0) slot.timer.until = m.clock +| q.duration;
+        if (q.duration > 0) slot.timer.until = clock +| q.duration;
     }
 };
 
@@ -617,9 +627,25 @@ pub const State = struct {
     // ActivateAbilityAfterInterval.Initialise/Process (1007640, 10076f0).
     // CanUse gates the interval. IsReady gates the cast itself. The first
     // automatic attempt is due immediately and never spends a manual charge.
+    // ActivateAttack.AddProcess (1129860) resumes the attached weapons
+    // in their original order, before the next tower processes.
+    pub fn periodicTracks(self: *State, m: *Match) void {
+        const clock = m.clock +| 1;
+        for (self.slots.items) |*s| {
+            const attack = s.trackInterval() orelse continue;
+            if (s.next_interval > clock or !s.canUse(m)) continue;
+            s.next_interval = clock +| s.spec.interval +| 1;
+            if (!s.isReady(m, true)) continue;
+            s.consume(m, true);
+            s.timer.last_used = @intCast(m.tick + 1);
+            s.launchAt(m, attack, m.tick + 1, clock);
+            m.dirty = true;
+        }
+    }
+
     pub fn periodic(self: *State, m: *Match) !void {
         for (self.slots.items) |*s| {
-            if (s.spec.interval == 0 or s.next_interval > m.clock or !s.canUse(m)) continue;
+            if (s.spec.interval == 0 or s.next_interval > m.clock or s.trackInterval() != null or !s.canUse(m)) continue;
             s.next_interval = m.clock +| s.spec.interval +| 1;
             if (!s.isReady(m, true) or s.needsTower() or s.effect(.shift) != null) continue;
             const t = m.tower(s.owner) orelse continue;
@@ -659,7 +685,10 @@ pub const State = struct {
         };
         for (self.slots.items) |s| {
             if (s.swarm) |q| stop = @min(stop, m.tick +| @max(1, q.expires -| m.clock -| 1));
-            if (s.spec.interval != 0) stop = @min(stop, m.tick +| @max(1, s.next_interval -| m.clock));
+            if (s.spec.interval != 0) {
+                const before_tick = @intFromBool(s.trackInterval() != null);
+                stop = @min(stop, m.tick +| @max(1, s.next_interval -| m.clock -| before_tick));
+            }
         }
         return stop;
     }

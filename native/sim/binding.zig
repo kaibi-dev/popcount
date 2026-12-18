@@ -1055,6 +1055,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         w.shot_factory = try source.shot_factory.clone(a);
         for (w.shots.items, source.shots.items) |*current, previous| {
             current.factory_slot = previous.factory_slot;
+            if (previous.scatter) |points| current.scatter = try a.dupe(@import("../towers/supply.zig").Spot, points);
             // Orbit projectiles share the damaging slot for ownership.
             // Keep the display index across live rebinds and forks so
             // these actors never enter normal projectile collision.

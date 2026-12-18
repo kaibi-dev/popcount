@@ -742,6 +742,10 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             const marker = if (payload.value(.spread_markers) and self.volley != first_volley) payload.count - 1 else i;
             var shot = emit(world, selected_weapon, index, payload, b, selected.offset, marker_volley, @intCast(marker), roll);
             shot.sentry = self.sentry;
+            for (payload.triggers) |rule| if (rule.kind == .scatter_exhaust) {
+                shot.scatter = try @import("supply.zig").scatterTargets(world, rule.track_range);
+                break;
+            };
             if (w.sky != null) @import("sky.zig").modify(world, index, &shot);
             if (payload.value(.random_rotation)) rotations += 1;
             // Spin.ProjectilesCreated (fb8050) rotates the emitted direction.
@@ -1009,9 +1013,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     const markers = a.value(.markers);
     const closest_marker = a.value(.closest_marker);
     const fighter = a.airborne and world.cycles[slot].plane != null;
-    // EmissionWithOffsets.Emit (f2d230) resolves FireFromAirUnit before
-    // rotating both the marker offsets and the projectile direction.
-    if (a.airborne and (a.has(.rotate_air_unit) or a.flags.aim_at_bloon or fighter or (w.controller and world.aircraft[w.air].pilot != null) or
+    // FireFromAirUnit.EmitRotation (f9caf0) sets the aircraft heading
+    // before EmissionWithOffsets (f2d230) or ParallelEmission (f3a170)
+    // rotates the eject position and the projectile direction.
+    if (a.airborne and (a.has(.rotate_air_unit) or a.has(.parallel) or a.flags.aim_at_bloon or fighter or (w.controller and world.aircraft[w.air].pilot != null) or
         (markers.len != 0 and !closest_marker))) rotation = world.aircraft[w.air].angle;
     // RotateToTarget.ApplyRotation (110ce60) adds additionalRotation
     // in degrees. GetEjectPosition (f40cb0) rotates by that stored angle

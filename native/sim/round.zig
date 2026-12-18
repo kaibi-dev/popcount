@@ -162,8 +162,9 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
     if (self.rods.items.len != 0 or self.gust_until > self.clock or self.charged_until > self.clock) try @import("../towers/sky.zig").advance(self);
     if (self.dragging) try @import("../towers/shark.zig").advance(self);
     for (self.data.forests, self.forests) |*s, *forest| {
+        if (s.areas.len == 1) continue;
         const plant = if (bound) |match| match.tower(self.data.weapons[s.slot].owner).?.forest else null;
-        try @import("../towers/forest.zig").process(forest, self, s, if (plant) |p| p.zones_after_growth else false);
+        try @import("../towers/forest.zig").process(forest, self, s, if (plant) |p| p.zones_after_growth else false, null);
     }
     var index: usize = 0;
     while (index < self.bloons.items.len) : (index += 1) {
@@ -199,7 +200,10 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
     var pending = try reserveWave(self);
     if (self.hooks) |*hooks| try @import("../towers/grapple.zig").advanceManager(hooks, self);
     if (self.map_actor) |actor| try @import("../maps/map_actor.zig").advance(actor, self);
-    if (self.frame == 1) try @import("../towers/supply.zig").roundSet(self);
+    if (self.frame == 1) {
+        try @import("../towers/supply.zig").roundSet(self);
+        if (bound) |m| try m.roundTracks(self);
+    }
     var farm: usize = 0;
     weapons: for (self.weapon_order.slots) |i| {
         const cycle = &self.cycles[i];
@@ -217,7 +221,13 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         }
         if (w.muted_until > self.clock) continue;
         if (self.tick < w.not_before) {
-            if (bound) |m| if (self.attack(w.attack).has(.spin)) {
+            // PathMovement.Process (10a57a0) keeps its own process slot
+            // while ParagonTower.Process (10833a0) blocks the weapons.
+            if (w.controller and w.air != model.none and self.data.aircraft[w.air].plane != null)
+                air.advance(&self.aircraft[w.air], self, w.*);
+            const a = self.attack(w.attack);
+            if (a.has(.supply)) try @import("../towers/supply.zig").prepare(&cycle.dispenser, self, w.*, a, i);
+            if (bound) |m| if (a.has(.spin)) {
                 const tower = m.tower(w.owner) orelse continue;
                 if (tower.paragon != null)
                     try weapon.formingSpin(cycle, self, i, self.tick == tower.changed +| 1);
@@ -307,6 +317,13 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
                 }
             }
         }
+    }
+    // SpikeParagonDamageZone.Process (10c3f40) follows the tower's
+    // track suppliers, including their first shuffle after an upgrade.
+    for (self.data.forests, self.forests) |*s, *forest| {
+        if (s.areas.len != 1) continue;
+        const members = if (bound) |m| &m.tower(self.data.weapons[s.slot].owner).?.forest.?.members else null;
+        try @import("../towers/forest.zig").process(forest, self, s, true, members);
     }
     // SpiritTowerMovement.Process (10c8ba0) is registered after
     // existing towers and uses the new collision survivors.
@@ -581,6 +598,7 @@ pub fn onSpawn(self: *World, index: usize) !void {
         try @import("../combat/damage.zig").strikeAt(self, shot, index, true);
         if (self.bloons.items[index].hp == 0) break;
     }
+    if (self.forests.len != 0 and self.bloons.items[index].hp != 0) try @import("../towers/forest.zig").spawn(self, index);
 }
 
 pub fn advance(self: *World) !void {

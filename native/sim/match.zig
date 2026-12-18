@@ -198,6 +198,7 @@ pub const Match = struct {
     cursor: ?Vec = null,
     rng: Stream,
     towers: std.ArrayList(Tower) = .empty,
+    pending_suppliers: std.ArrayList(Tower) = .empty,
     stock: []Stock,
     discounts: []graph.Discount,
     team: @import("knowledge.zig").Team = .{},
@@ -298,7 +299,8 @@ pub const Match = struct {
         other.loans = try a.dupe(@import("../economy/economy.zig").Loan, m.loans);
         other.geraldo.units = try m.geraldo.units.clone(a);
         other.towers = try m.towers.clone(a);
-        for (other.towers.items) |*t| {
+        other.pending_suppliers = try m.pending_suppliers.clone(a);
+        for ([_][]Tower{ other.towers.items, other.pending_suppliers.items }) |group| for (group) |*t| {
             t.first_bursts = try a.dupe(u32, t.first_bursts);
             t.crits = try a.dupe(u32, t.crits);
             if (t.ability_tracks) |tracks| {
@@ -311,7 +313,7 @@ pub const Match = struct {
             t.patterns = try deployment.clone(a, t.patterns);
             if (t.handler) |h| t.handler = try h.clone(a);
             if (t.temple.count > 0) t.resolved = try t.temple.resolve(a, &m.data().profiles[t.profile]);
-        }
+        };
         if (m.world) |*source| try other.rebuild(source);
         return other;
     }
@@ -331,6 +333,33 @@ pub const Match = struct {
         return t.resolved orelse &m.data().profiles[t.profile];
     }
 
+    fn beginSacrifice(m: *Match, t: *Tower, p: *const graph.Profile) !void {
+        // StartSacrifice (1085370) runs after existing track suppliers.
+        // Keep their last process turn separate from the playable roster.
+        const attacks = m.data().setup.attacks;
+        for (m.towers.items) |*other| {
+            if (other.shop != t.shop or other.id == t.id) continue;
+            const profile_before = m.profile(other);
+            const weapons = profile_before.weapons;
+            if (profile_before.trap or (weapons.len != 0 and attacks[weapons[0].attack].has(.supply)))
+                try m.pending_suppliers.append(m.storage.allocator(), other.*);
+        }
+        const w = if (m.world) |*world| world else return;
+        // Weapon.UpdatedModel (f43470) retains the main throw's lastEmission.
+        if (p.weapons.len != 0 and attacks[p.weapons[0].attack].has(.supply)) {
+            for (w.data.weapons[0..w.data.firing], w.cycles[0..w.data.firing]) |prior, *cycle| {
+                if (prior.owner != t.id or !prior.controller or !w.attack(prior.attack).has(.supply)) continue;
+                t.ready = cycle.readyAtRate(attacks[p.weapons[0].attack].period);
+                break;
+            }
+        }
+        // DestroyChildTowersOnUpgrade (1047ec0) retires the old sentries
+        // through their normal expiry path, including the death projectile.
+        for (w.sentries.items) |*s| {
+            if (w.data.weapons[s.slot].owner == t.id) s.expires = m.tick +| 1;
+        }
+    }
+
     pub fn configure(m: *Match, t: *Tower, next: u32, initial: bool) !void {
         if (initial) t.placed_round = m.number;
         const d = m.data();
@@ -341,6 +370,7 @@ pub const Match = struct {
             if (initial or m.corvus == null) m.corvus = .init(book, t.id, t.pos, m.tick) else m.corvus.?.book = book;
         }
         const old = &d.profiles[t.profile];
+        if (!initial and t.paragon != null) try m.beginSacrifice(t, p);
         if (initial or old.commerce.flagship != p.commerce.flagship) {
             t.pending_flagship = false;
             if (p.commerce.flagship < 1) for (p.weapons) |part| {
@@ -1037,7 +1067,7 @@ pub const Match = struct {
             const run = slot.run orelse continue;
             const t = m.tower(slot.owner) orelse continue;
             for (t.ability_tracks orelse continue) |cache| {
-                if (!cache.shuffled or cache.spec != run.attack) continue;
+                if (cache.spec != run.attack or (!cache.shuffled and slot.spec.interval == 0)) continue;
                 for (world.data.weapons[0..world.data.early], 0..) |w, i| {
                     if (w.owner != t.id or w.slot != run.key + cache.index) continue;
                     const state = &world.cycles[i].dispenser;
@@ -1045,6 +1075,12 @@ pub const Match = struct {
                 }
             }
         }
+    }
+
+    pub fn roundTracks(m: *const Match, w: *World) !void {
+        for ([_][]const Tower{ m.pending_suppliers.items, m.towers.items }) |group| for (group) |t| {
+            for (t.ability_tracks orelse continue) |*cache| try cache.roundSet(w, t.pos, t.terrain.height);
+        };
     }
 
     pub fn prepareTracks(m: *const Match, w: *World, owner: i64) void {
@@ -1055,15 +1091,26 @@ pub const Match = struct {
     fn rebuild(m: *Match, source: ?*const World) !void {
         const next = m.current ^ 1;
         _ = m.arenas[next].reset(.retain_capacity);
+        // Bind pending weapons and trap owners for combat only.
+        const count = m.towers.items.len;
+        try m.towers.appendSlice(m.storage.allocator(), m.pending_suppliers.items);
+        defer m.towers.items.len = count;
         var result = try bind.build(m, m.arenas[next].allocator(), source);
         try m.bindTracks(&result);
         // CritMultiplier.UpdatedModel (f96820) replaces only the model.
         // Rebinding an upgraded weapon must keep both live counters.
         if (source) |old| {
             for (result.data.weapons[0..result.data.firing], result.cycles[0..result.data.firing]) |slot, *cycle| {
-                if (cycle.timing.next_critical == 0) continue;
+                const supplier = slot.controller and result.attack(slot.attack).has(.supply) and slot.not_before > m.tick;
+                if (cycle.timing.next_critical == 0 and !supplier) continue;
                 for (old.data.weapons[0..old.data.firing], old.cycles[0..old.data.firing]) |prior, previous| {
                     if (prior.owner != slot.owner or prior.slot != slot.slot or prior.generation == slot.generation) continue;
+                    // TrackTargetSupplier.ThrowCacheUpdated (1134800)
+                    // discards the permutation but keeps currentPoint.
+                    if (supplier and old.attack(prior.attack).has(.supply)) {
+                        cycle.dispenser.next = previous.dispenser.next;
+                        break;
+                    }
                     if (previous.timing.next_critical == 0 or !std.mem.eql(u8, old.attack(prior.attack).weapon_name, result.attack(slot.attack).weapon_name)) continue;
                     cycle.timing.attempts = previous.timing.attempts;
                     cycle.timing.next_critical = previous.timing.next_critical;
@@ -1100,13 +1147,13 @@ pub const Match = struct {
     fn beginWave(m: *Match) !void {
         const d = m.data();
         m.powers.start();
-        for (m.towers.items) |*t| {
+        for ([_][]Tower{ m.towers.items, m.pending_suppliers.items }) |group| for (group) |*t| {
             t.defence.level = 0;
             if (m.profile(t).support.opening) |q| {
                 t.opening_rate = q.factor;
                 t.opening_end = m.tick +| q.duration;
             }
-        }
+        };
         for (m.abilities.slots.items) |*s| s.timer.uses_round = 0;
         if (m.maps.events.len != 0) @import("../maps/map_events.zig").notify(m, .{ .kind = .start, .number = m.spawning() });
         m.ready_for_round = true;
@@ -1375,6 +1422,12 @@ pub const Match = struct {
         while (m.active and m.tick < end) {
             var expired = false;
             for (m.towers.items) |*t| {
+                // StartOfRoundRateBuff (10ca830) expires on the mutator
+                // pass before Weapon.Process checks its next emission.
+                if (t.opening_end == m.tick + 1) {
+                    t.opening_end = 0;
+                    m.dirty = true;
+                }
                 if (t.heat) |heat| if (heat.until <= m.clock + 1) {
                     t.heat = null;
                     m.dirty = true;
@@ -1389,16 +1442,17 @@ pub const Match = struct {
             if (m.maps.power.due <= m.tick + 1) try @import("../maps/map_towers.zig").dispatch(&m.maps.power, m);
             if (m.maps.gizmos.due <= m.clock + 1) m.maps.gizmos.before(m);
             try m.abilities.before(m, m.tick + 1, m.clock + 1);
+            m.abilities.periodicTracks(m);
             const power_limit = if (m.data().powers.len != 0) try m.powers.tick(m, end) else end;
             try m.ensureBound();
             const w = &m.world.?;
             if (m.maps.fire.next <= m.tick + 1) try m.maps.fire.dispatch(m);
             var limit = @min(power_limit, m.abilities.limit(m, end), m.maps.power.due - 1, m.maps.fire.next - 1, m.maps.moab_due - 1, m.maps.boss_due - 1, m.tick +| (@min(m.maps.gizmos.due, m.maps.next_time) -| m.clock -| 1));
-            if (m.maps.motion.moving or rates_pending) limit = @min(limit, m.tick + 1);
+            if (m.maps.motion.moving or rates_pending or m.pending_suppliers.items.len != 0) limit = @min(limit, m.tick + 1);
             for (m.towers.items) |*t| {
                 if (t.heat) |heat| limit = @min(limit, m.tick +| (heat.until - m.clock - 1));
                 if (t.temple.pending) limit = @min(limit, m.tick +| (t.temple.until - m.clock - 1));
-                if (t.opening_end > m.tick) limit = @min(limit, t.opening_end);
+                if (t.opening_end > m.tick) limit = @min(limit, t.opening_end - 1);
                 if (t.vigilante.expires != 0) limit = @min(limit, m.tick +| (t.vigilante.expires - m.clock - 1));
             }
             if (limit <= w.tick and !w.rebind) return error.StalledSimulation;
@@ -1414,11 +1468,16 @@ pub const Match = struct {
             }
             if (m.maps.power.pending) @import("../maps/map_towers.zig").deliver(&m.maps.power, m);
             if (w.map_counters.len != 0 and w.rebind) @import("../maps/map_fire.zig").deliver(m);
+            if (m.pending_suppliers.items.len != 0) {
+                for (w.weapon_order.slots) |i| {
+                    const slot = w.data.weapons[i];
+                    if (slot.not_before > w.tick and w.attack(slot.attack).has(.supply)) w.cycles[i].dispenser.order = null;
+                }
+                m.pending_suppliers.clearRetainingCapacity();
+                m.dirty = true;
+            }
             if (!w.active) try m.finish(w) else {
                 if (w.rebind) m.dirty = true;
-                for (m.towers.items) |*t| if (t.opening_end == m.tick) {
-                    m.dirty = true;
-                };
                 try m.abilities.periodic(m);
                 if (m.overlap.changed) try m.continueWaves();
             }
@@ -1493,4 +1552,117 @@ test "disabled resale also disables Favored Trades" {
     t.trade.resale = 0.125;
     try std.testing.expectEqual(@as(f32, 0), t.sale(0));
     try std.testing.expectEqual(@as(f32, 625), t.sale(0.5));
+}
+
+fn paragonTestWorld(a: std.mem.Allocator) !World {
+    return World.initPrepared(a, .{
+        .tick = 0,
+        .lives = 1,
+        .shield = 0,
+        .cash = 0,
+        .next_bloon = 3,
+        .next_shot = 2,
+        .paths = &.{.{ .length = 100, .spawn = 0, .leak = 100, .segments = &.{.{ 0, 0, 1, 0, 100 }} }},
+        .layers = &.{.{ .hp = 1, .step = 1, .speed = 1, .radius = 1, .danger = 1, .cash = 1, .leak = 1, .properties = 0, .camo = false, .moab = false, .distribute = true, .grow_frames = 180 }},
+        .attacks = &.{.{ .step = 1, .lifetime = 30, .damage = 1, .pierce = 1, .radius = 1, .period = 30, .reach = 100, .camo = false, .sees_camo = false }},
+        .weapons = &.{.{ .owner = 1, .attack = 0, .pos = .{}, .mode = .Strong, .income = 1, .ready = 0 }},
+        .firing = 1,
+        .schedule = &.{},
+        .shots = &.{},
+        .bloons = &.{
+            .{ .id = 1, .path = 0, .layer = 0, .hp = 1, .pos = .{ .x = 40 }, .distance = 40 },
+            .{ .id = 2, .path = 0, .layer = 0, .hp = 1, .pos = .{ .x = 20 }, .distance = 20 },
+        },
+    }, &.{.{ .count = 0, .height_count = 0, .heights = null, .points = &.{} }});
+}
+
+test "live sentry credits both pop counters and a detached shot credits neither" {
+    var arena = Arena.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try paragonTestWorld(arena.allocator());
+    try w.sentries.append(w.alloc, .{ .id = 7, .slot = 0, .spawner = 0, .choice = 0, .pos = .{}, .height = 0, .mode = .First, .expires = 10 });
+    var shot = @import("../combat/projectile.zig").Shot{ .id = 1, .sentry = 7, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{}, .ttl = 1, .pierce = 2, .height = 0, .step = 0, .radius = 1, .origin = .{} };
+    const damage = @import("../combat/damage.zig");
+    try damage.degrade(&w, &shot, 0, 0, 0, 1, &.{});
+    try std.testing.expectEqual(1, w.sentries.items[0].pops);
+    try std.testing.expectEqual(1, w.cycles[0].pops);
+    w.sentries.clearRetainingCapacity();
+    try damage.degrade(&w, &shot, 1, 0, 0, 1, &.{});
+    try std.testing.expectEqual(1, w.cycles[0].pops);
+    try std.testing.expectEqual(1, w.cycles[0].damage);
+}
+
+test "airborne Strong fallback uses path order inside its firing sector" {
+    var arena = Arena.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try paragonTestWorld(arena.allocator());
+    const air = @import("../catalog/types/air.zig");
+    const config = air.Config{ .circle = 20, .speed = 60, .turn = 1 };
+    const wing = try config.setup(.First, .{}, 0, &.{}, 0);
+    var live = [_]air.State{wing.initial};
+    live[0].angle = (Vec{ .x = 1 }).rotation();
+    w.aircraft = &live;
+    w.data.aircraft = &.{wing};
+    var weapon = w.data.weapons[0];
+    weapon.air = 0;
+    var attack = w.data.attacks[0];
+    attack.airborne = true;
+    attack.filter.relative = true;
+    attack.filter.sector = .{ 0, 60 };
+    const select = @import("../bloons/bloon.zig").select;
+    try std.testing.expectEqual(2, select(&w, weapon, &attack, null, null).?.id);
+    weapon.air = none;
+    attack.airborne = false;
+    attack.filter = .{};
+    try std.testing.expectEqual(1, select(&w, weapon, &attack, null, null).?.id);
+}
+
+test "scatter sites use the unpadded radius and retain their launch permutation" {
+    var arena = Arena.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try paragonTestWorld(arena.allocator());
+    const supply = @import("../towers/supply.zig");
+    const launch = try supply.scatterTargets(&w, 16);
+    try std.testing.expectEqual(2, launch.len);
+    try std.testing.expectEqual(2, w.rng.draws);
+    const first = launch[0];
+    try supply.segments(&w, &w.scatter, .{}, 16, null);
+    try std.testing.expectEqual(3, w.scatter.items.len);
+    w.scatter.items[0].center = 0;
+    try std.testing.expectEqualDeep(first, launch[0]);
+}
+
+test "an inherited spike zone timer survives outside until a real exit" {
+    var arena = Arena.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try paragonTestWorld(arena.allocator());
+    const forest = @import("../towers/forest.zig");
+    var spec = @import("../catalog/types/status.zig").grow_block;
+    spec.name = "spikes";
+    spec.frames = 120;
+    spec.dot = 0;
+    spec.interval = 30;
+    spec.immediate = true;
+    w.data.effects = &.{spec};
+    const zone = forest.Setup{
+        .slot = 0,
+        .limit = 30,
+        .growth = 0,
+        .step = 5,
+        .rings = &.{},
+        .areas = &.{.{ .radius = 30, .on_screen = false, .effect = 0 }},
+        .initial = .{ .radius = 30, .generated = 30, .ring = 0 },
+    };
+    var state = zone.initial;
+    var members = std.AutoHashMap(u32, void).init(w.alloc);
+    const child = &w.bloons.items[0];
+    try @import("../bloons/status.zig").attach(&w, child, 0, 0, 0);
+    try forest.process(&state, &w, &zone, true, &members);
+    try std.testing.expectEqual(1, child.effects.len);
+    child.pos.x = 25;
+    try forest.process(&state, &w, &zone, true, &members);
+    try std.testing.expectEqual(1, child.effects.len);
+    child.pos.x = 40;
+    try forest.process(&state, &w, &zone, true, &members);
+    try std.testing.expectEqual(0, child.effects.len);
 }

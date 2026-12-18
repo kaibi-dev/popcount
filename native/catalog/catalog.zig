@@ -242,7 +242,6 @@ pub const Definition = struct {
             if (p.tech) |q| if (q.capacity == 0 or q.capacity > 3 or q.sentries > 6 or q.ambush < 0 or q.cooldown_speed <= 0) return error.InvalidTechBot;
             for (p.abilities) |*spec| try spec.validate(d);
             if (p.shop >= d.shop.len or p.range < 0 or p.weapons.len > 512 or p.targets.len > 32) return error.InvalidProfile;
-            if (p.weapons.len != 0 and p.targets.len == 0) return error.InvalidProfile;
             if (p.farm) |id| if (id >= base.economy.farms.len) return error.InvalidAccount;
             if (p.momentum) |m| if (m.threshold <= 0) return error.InvalidMomentum;
             if (p.drones) |*q| try q.validate(d, false);
@@ -288,6 +287,7 @@ pub const Definition = struct {
             }
             for (p.weapons) |w| {
                 if (w.attack >= base.attacks.len or w.gate != none and w.gate >= base.attacks.len) return error.InvalidWeapon;
+                if (p.targets.len == 0 and (p.weapons.len != 1 or base.attacks[w.attack].value(.trojan) == 0)) return error.InvalidProfile;
             }
         }
         for (d.initial, 0..) |t, i| {

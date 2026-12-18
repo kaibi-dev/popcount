@@ -41,7 +41,7 @@ fn checkTarget(t: Node, attack: Node, w: Node, from_air: bool) !void {
         !w.has("weaponRules") and (truth(w.get("startInCooldown")) or truth(w.get("customStartCooldownFrames"))) or
         (w.has("salvo") and !w.get("salvo").exists()) or truth(attack.get("specificSource")) and !w.has("emitters") or
         (attack.has("targetFilter") and !attack.get("targetFilter").exists()) or (truth(attack.get("framesBeforeRetarget")) and !truth(w.get("ward")) and !attack.get("trackOffset").exists()) or
-        truth(attack.get("disabled")) or !truth(t.get("targets"))) return error.UnsupportedAttack;
+        truth(attack.get("disabled")) or (!truth(t.get("targets")) and !try randomTarget(attack, w))) return error.UnsupportedAttack;
     for (try t.items("targets")) |name| {
         const key = try name.string();
         if (member(&.{ "First", "Last", "Close", "Strong", "Elite", "Submerge", "TargetIndependant" }, key)) continue;
@@ -94,13 +94,17 @@ test "sole attack provider overrides the tower selection" {
 pub fn weapon(a: Allocator, tower: Node, attack: Node, input: Node) anyerror!Node {
     return single(a, tower, attack, input, 0);
 }
-fn single(a: Allocator, source: Node, attack: Node, input: Node, depth: u8) anyerror!Node {
+
+// RandomTarget.GetTarget (1108fb0) selects a bloon without exposing a
+// player-selectable target mode on the tower.
+fn randomTarget(attack: Node, w: Node) !bool {
+    return w.get("trojan").exists() and try attack.get("behaviors").hasString("RandomTargetModel");
+}
+
+fn single(a: Allocator, t: Node, attack: Node, input: Node, depth: u8) anyerror!Node {
     if (depth > 8) return error.RecursiveWeapon;
-    var t = source;
     var w = input;
-    if (truth(w.get("trojan")) and try attack.get("behaviors").hasString("RandomTargetModel")) {
-        t = try out.copy(a, t);
-        try out.put(a, &t, "targets", [_]Text{"First"});
+    if (try randomTarget(attack, w)) {
         w = try out.copy(a, w);
         try out.extend(a, &w, .{ .behaviors = try out.without(a, w.get("behaviors"), "AddBehaviorToBloonModel"), .weaponBehaviors = try out.without(a, w.get("weaponBehaviors"), "RandomRateModel") });
     }
@@ -242,7 +246,9 @@ pub fn profile(a: Allocator, t: Node) !Node {
     }
     if (rows.items.len == 0) {
         const power = std.meta.stringToEnum(@import("../catalog/types/power_inventory.zig").Kind, try t.value([]const u8, "BaseId", ""));
-        if (!(power != null and power.?.tower()) and !traits.has("drones") and !farm and !truth(traits.get("roundCash")) and (!truth(traits.get("buffs")) or !t.get("BaseId").is("MonkeyVillage"))) return error.NoWeapon;
+        // ChimpsModModel.Mutate (147d025) keeps the per-round behavior
+        // with a zero payout. It still identifies an unarmed income tower.
+        if (!(power != null and power.?.tower()) and !traits.has("drones") and !farm and !traits.get("roundCash").exists() and (!truth(traits.get("buffs")) or !t.get("BaseId").is("MonkeyVillage"))) return error.NoWeapon;
         try rows.append(a, try out.node(a, .{ .unarmed = true, .targets = if (traits.has("drones")) t.get("targets") else out.array(a), .range = t.get("range"), .camo = try traits.get("drones").get("unit").get("attack").flag("camo"), .rate = 1, .damage = 0, .pierce = 1, .stationary = true, .lifespanFrames = 1, .projectileRadius = 0, .upgrades = out.array(a) }));
     }
     // A secondary can fire only when its partner sends the ready signal.
@@ -263,6 +269,19 @@ pub fn profile(a: Allocator, t: Node) !Node {
     if (focus.exists()) try out.put(a, &traits, "focusWeapon", focus);
     if (t.has("traits") or traits.nonempty()) try out.put(a, &first, "traits", traits);
     return first;
+}
+
+test "CHIMPS preserves zero-valued income behaviors without accepting missing ones" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try out.node(a, .{ .BaseId = "Benjamin", .range = 20, .traits = .{ .roundCash = 0 } });
+    try std.testing.expect(try (try profile(a, t)).flag("unarmed"));
+    try std.testing.expectError(error.NoWeapon, profile(a, try out.node(a, .{ .BaseId = "Benjamin" })));
+
+    const attack = try out.node(a, .{ .behaviors = [_]Text{"RandomTargetModel"} });
+    try std.testing.expect(try randomTarget(attack, try out.node(a, .{ .trojan = 0 })));
+    try std.testing.expect(!try randomTarget(attack, out.object()));
 }
 
 /// Only known, explicit coverage gaps can make a model unavailable.

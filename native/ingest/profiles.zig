@@ -38,7 +38,8 @@ pub const Profiles = struct {
                 (try extra.get("filters").hasString("FilterInvisibleModel") and try extra.flag("seesCamo"))) break true;
         } else false;
         const targets = if (r.get("targets").exists()) try r.get("targets").decode(b.a, []const model.Target) else &.{};
-        if ((targets.len == 0 or t.get("drones").exists()) != try r.flag("unarmed")) return error.InvalidTargets;
+        const random_target = weapons.len == 1 and r.get("trojan").exists();
+        if (((targets.len == 0 and !random_target) or t.get("drones").exists()) != try r.flag("unarmed")) return error.InvalidTargets;
         for (targets, 0..) |mode, i| if (std.mem.findScalar(model.Target, targets[0..i], mode) != null) return error.InvalidTargets;
         const range = try r.read(f32, "range");
         const grid = try r.value(f32, "gridRange", 0);

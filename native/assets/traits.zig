@@ -31,6 +31,7 @@ pub fn describe(c: *const Compiler, t: Record, extra: ?graph.Children) !Features
     }
     if (t.value("baseId").is("MonkeyAce") or water and !land) try out.put(a, &commerce, "naval", "always") else if (water) try out.put(a, &commerce, "naval", "water");
     if (t.truth("sellbackModifierAdd")) try out.put(a, &commerce, "sell", t.value("sellbackModifierAdd"));
+    if (extra == null) try c.selection.applySale(a, t, &commerce);
     if (@import("pro_powers.zig").bot(t)) try out.put(a, &traits, "tech", try @import("pro_powers.zig").tech(a, t));
     if (t.value("baseId").is("BananaFarmerPro")) try out.put(a, &traits, "farmer", try @import("pro_powers.zig").farmer(a, t));
     var unknown: std.ArrayList(Text) = .empty;

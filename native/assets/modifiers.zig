@@ -163,6 +163,24 @@ fn mutation(m: Record, q: Record) !bool {
     return std.mem.startsWith(u8, try q.text("mutationId"), try m.text("mutationId"));
 }
 
+// CeramicShock (15f1160), ColdFront (15f1500) and GorgonStorm (15f5fa0)
+// call ProjectileModel.UpdateCollisionPassList (1519a40) after insertion.
+// Preserve the existing sorted, distinct passes and insert the new one.
+fn addEffect(e: *Editor, shot: Record, effect: Record) !void {
+    try e.append(shot, "behaviors", effect);
+    const pass = try effect.int("collisionPass");
+    const old = try shot.values("collisionPasses");
+    var i: usize = 0;
+    while (i < old.len and try old[i].integer() < pass) : (i += 1) {}
+    if (i < old.len and try old[i].integer() == pass) return;
+    const passes = try e.a.alloc(graph.Value, old.len + 1);
+    defer e.a.free(passes);
+    @memcpy(passes[0..i], old[0..i]);
+    passes[i] = .{ .int = pass };
+    @memcpy(passes[i + 1 ..], old[i..]);
+    try e.set(shot, "collisionPasses", try e.array(passes, false));
+}
+
 fn change(e: *Editor, t: Record, records: []const patch.Link, binding: Binding, targets: []const Text) !void {
     const m = binding.mod;
     switch (binding.kind) {
@@ -188,12 +206,12 @@ fn change(e: *Editor, t: Record, records: []const patch.Link, binding: Binding, 
         const q = link.record;
         errdefer std.log.err("Changing {s} at {d}", .{ q.kind(), q.id });
         switch (binding.kind) {
-            .CeramicShockModModel => if (q.is("ProjectileModel")) try e.append(q, "behaviors", try m.require("slowModelToUse")),
+            .CeramicShockModModel => if (q.is("ProjectileModel")) try addEffect(e, q, try m.require("slowModelToUse")),
             .TargetedPineapplesModModel => if (q.is("WeaponModel") and matches(targets, q))
                 try e.append(q, "behaviors", try m.require("checkAirUnitOverTrackScript")),
             .GorgonStormModModel => if (q.is("ProjectileModel") and link.ability != null and src.contains(link.ability.?.name(), "RocketStorm") and src.contains(q.name(), "Blast")) {
-                try e.append(q, "behaviors", try m.require("slowModel"));
-                try e.append(q, "behaviors", try m.require("moabModifierModel"));
+                try addEffect(e, q, try m.require("slowModel"));
+                try addEffect(e, q, try m.require("moabModifierModel"));
             },
             .PaintStripperModModel => if (q.is("RemoveBloonModifiersModel") and link.projectile != null) {
                 const id = link.projectile.?.value("id");
@@ -207,7 +225,7 @@ fn change(e: *Editor, t: Record, records: []const patch.Link, binding: Binding, 
                     try e.set(q, "bloonTagExcludeList", try e.array(keep.items, false));
                 }
             },
-            .ColdFrontModModel => if (q.is("ProjectileModel") and matches(targets, q)) try e.append(q, "behaviors", try m.require("freeze")),
+            .ColdFrontModModel => if (q.is("ProjectileModel") and matches(targets, q)) try addEffect(e, q, try m.require("freeze")),
             .HealthyBananasModModel => if (q.id == t.id and t.value("baseId").is("BananaFarm")) {
                 const tiers = try t.values("tiers");
                 const tier = try tiers[2].integer();

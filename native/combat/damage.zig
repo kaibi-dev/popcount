@@ -171,7 +171,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         if (extra > 0) shot.consume(extra);
     }
     if (a.value(.mine_delay) != 0) @import("../towers/mines.zig").lock(world, shot.weapon, a.value(.mine_delay));
-    if (a.value(.trojan) > 0) b.trojan = a.value(.trojan);
+    if (a.value(.trojan) != 0) b.trojan = a.value(.trojan);
     // KnockBloonOutOfBounds.Collide (fec6e0) removes Trance and
     // snapshots the direction away from the emitting tower (12fc330).
     if (a.value(.knock_speed) > 0 and b.knock == null and !layer.unliftable and !layer.is_boss and (layer.tags & a.value(.knock_exclude)) == 0) {
@@ -421,7 +421,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             }
             continue;
         }
-        if (layer.children.len == 0 or enemy.trojan > 0) {
+        if (layer.children.len == 0 or enemy.trojan != 0) {
             if (world.data.weapons[slot].marks) {
                 for (world.data.weapons[0..world.data.firing], 0..) |origin, i| {
                     if (origin.owner == world.data.weapons[slot].owner and origin.controller) {

@@ -132,7 +132,7 @@ fn matches(value: []const u8, key: []const u8) bool {
 
 fn intrinsic(b: *const Bloon, world: *const World, name: []const u8) bool {
     if (b.sky.len != 0 and b.sky[0].has(world.clock, name)) return true;
-    if (std.mem.eql(u8, name, "StripChildren")) return b.trojan > 0;
+    if (std.mem.eql(u8, name, "StripChildren")) return b.trojan != 0;
     if (std.mem.eql(u8, name, "Trance")) return b.trance != null;
     if (std.mem.eql(u8, name, "Wind")) return b.wind_step != 0;
     if (std.mem.eql(u8, name, "chipping_mutator")) return b.held_by != model.none;

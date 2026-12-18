@@ -137,7 +137,6 @@ pub fn describe(c: *const Compiler, t: Record) !Node {
         if (t.value("baseId").is("BananaFarmerPro")) try out.add(a, &targets, "Track");
     }
     try c.selection.air.pattern(a, t, &features.traits, &targets);
-    try c.selection.applySale(a, t, &features.traits);
     if (try @import("knowledge.zig").Selection.targets(t, c.selection.flanking)) {
         try out.put(a, &features.traits, "flanking", c.selection.flanking.?.value("multiplier"));
     }

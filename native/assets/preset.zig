@@ -56,7 +56,6 @@ pub const Setup = struct {
             if (options.start_round != null or options.end_round != null) return error.ConflictingRounds;
             r.first = probe.first;
             r.last = probe.last;
-            r.cash = @floatFromInt(probe.cash);
             r.lives = @floatFromInt(probe.lives);
             r.max_lives = @max(r.lives, r.max_lives);
         }
@@ -64,6 +63,8 @@ pub const Setup = struct {
         const event = try @import("../boss/compile_calendar.zig").plan(a, options.boss, options.elite, r.first, r.last);
         if (event.models.len != 0 and src.eq(r.mode, "Apopalypse")) return error.OverlappingBossMode;
         var k = try knowledge.Selection.load(a, g, &r, options.knowledge, options.hero);
+        // Probe cash is the observed opening balance, after More Cash.
+        if (options.probe) |probe| r.cash = @floatFromInt(probe.cash);
         if (src.eq(r.mode, "Clicks")) k.source = try @import("chimps.zig").apply(a, g);
         const layout = try scene.Map.load(a, raw, name, r.reverse);
         const routing = try layout.routing();

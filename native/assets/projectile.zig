@@ -177,8 +177,8 @@ pub fn resolve(a: Allocator, raw: Node, depth: u8) anyerror!Node {
     try checkBehaviors(w);
     try nested(a, &w, depth);
     const damage = try w.value(u32, "damage", 0);
-    if (damage == 0) {
-        for ([_]Text{ "triggers", "mutations", "shark", "scrapper", "removeMutators", "cleanse", "trojan", "wind", "push", "morph", "mixture", "sentry", "trap", "ward", "carrier", "psi", "rime", "knockSpeed" }) |name| {
+    if (damage == 0 and !w.get("trojan").exists()) {
+        for ([_]Text{ "triggers", "mutations", "shark", "scrapper", "removeMutators", "cleanse", "wind", "push", "morph", "mixture", "sentry", "trap", "ward", "carrier", "psi", "rime", "knockSpeed" }) |name| {
             if (truth(w.get(name))) break;
         } else return error.InertProjectile;
     }

@@ -29,8 +29,11 @@ pub fn spawn(entry: Entry, w: *World, b: *Bloon) void {
     const layer = w.data.layers[b.layer];
     if (layer.tags & q.ignore != 0) return;
     if (layer.children.len != 0) {
+        // UpdatedModel (12f6220) keeps the spawn position until the
+        // first Bloon.Process (12f42b0), even across a MOAB downgrade.
+        const next = w.data.layers[layer.children[0]];
+        if (layer.moab != next.moab) b.altitude = @import("../../bloons/geometry.zig").height(b, w);
         b.changeLayer(w.data.layers, layer.children[0], false);
-        const next = w.data.layers[b.layer];
         b.hp = next.hp;
         b.affect(w.data.paths[b.path], next);
     }

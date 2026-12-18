@@ -457,7 +457,6 @@ fn base(a: Allocator, r: Node, role: Role, slots: *model.AttackBehavior.Builder)
         .attack_origin = "attackOrigin",
         .use_main_rotation = "useMainRotation",
         .rotate_during_throw = "rotateDuringThrow",
-        .trojan = "trojan",
         .random_rate = "randomRate",
         .below_life = "belowLife",
         .per_shield = "perShield",
@@ -483,6 +482,9 @@ fn base(a: Allocator, r: Node, role: Role, slots: *model.AttackBehavior.Builder)
         .zero_rotation = "zeroRotation",
         .elite = "elite",
     });
+    // StripChildren.Collide (1014520) survives a zero cashPerTier on
+    // IncreaseBloonWorthWithTier (fe73c0). PCAT reserves zero for absent.
+    if (try r.read(?f32, "trojan")) |cash| slots.trojan = if (cash == 0) -1 else cash;
     const limit = r.get("vineLimit");
     if (limit.exists()) {
         const max = try (try limit.at(0)).number(u32);

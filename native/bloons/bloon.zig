@@ -404,19 +404,46 @@ fn elitePriority(b: *const Bloon, path: track.Path, layer: Layer, threshold: f32
     return layer.danger;
 }
 
-// RandomTarget.GetTarget (1108fb0). Collect only eligible targets and
-// draw once. Empty candidate sets do not consume synchronized randomness.
+// RandomTarget.GetTarget (1108fb0) requests First. Targetting.GetTargets
+// (131ac50) visits the global leader, then segments in remaining-distance
+// order (10d5cf0), preserving factory order within each segment.
 pub fn randomTarget(world: anytype, w: model.Weapon, a: *const model.Attack) !?Aim {
+    const Order = struct {
+        world: @TypeOf(world),
+        preferred: u32,
+
+        fn remaining(o: @This(), aim: Aim) f32 {
+            const i = o.world.indexOf(aim.id).?;
+            if (i == o.preferred) return -std.math.inf(f32);
+            const b = &o.world.bloons.items[i];
+            if (b.offTrack()) return std.math.inf(f32);
+            const path = &o.world.data.paths[b.path];
+            return path.remaining(path.midpoint(b.distance));
+        }
+
+        fn less(o: @This(), lhs: Aim, rhs: Aim) bool {
+            return o.remaining(lhs) < o.remaining(rhs);
+        }
+    };
     world.candidates.clearRetainingCapacity();
-    for (world.bloons.items) |*b| {
+    var order = world.factory.order(world.targets.count orelse world.bloons.items.len);
+    while (order.next()) |i| {
+        const b = &world.bloons.items[i];
         const layer = world.data.layers[b.layer];
         if (b.hp == 0 or b.invulnerable or !@import("../combat/eval.zig").allows(a.filter, layer, b, world)) continue;
         const p = geometry.center(b, world);
         const delta = targetOffset(b, layer, w, a, world, p, p.sub(w.pos).len2()) orelse continue;
         try world.candidates.append(world.alloc, .{ .id = b.id, .offset = delta });
     }
-    const count: u32 = @intCast(world.candidates.items.len);
-    return if (count == 0) null else world.candidates.items[world.rng.between(0, count)];
+    const preferred = world.targets.preferred(.{ .last = false, .exclude_camo = !a.camo, .exclude_moab = a.filter.moab == false });
+    std.mem.sort(Aim, world.candidates.items, Order{ .world = world, .preferred = preferred }, Order.less);
+    // LinqExtensions.RandomElementOrDefault<Target> (1c2bfc0 -> 1c2c060)
+    // draws once per candidate, including the first.
+    var selected: ?Aim = null;
+    for (world.candidates.items, 1..) |candidate, count| {
+        if (world.rng.between(0, @intCast(count)) == 0) selected = candidate;
+    }
+    return selected;
 }
 
 pub fn select(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32) ?Aim {

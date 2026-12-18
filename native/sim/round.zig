@@ -431,8 +431,9 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                 try projectile.travel(shot, self);
                 if (self.events != null) self.record(.travel, shot, i, null, null, null);
                 if (between_rounds or shot.straight or shot.pierce <= 0 or shot.ttl == 0) continue;
-                const seek = self.attack(shot.attack).get(.seek) orelse continue;
-                if (flight.deferred(seek)) flight.process(seek, self, shot, self.brackets.items);
+                const attack = self.attack(shot.attack);
+                const seek = attack.get(.seek) orelse continue;
+                if (flight.deferred(seek) and attack.value(.trojan) == 0) flight.process(seek, self, shot, self.brackets.items);
             },
             .sentry => |id| {
                 const i = ProcessList.sentryIndex(self.sentries.items[0..sentry_end], &next_sentry, id) orelse continue;

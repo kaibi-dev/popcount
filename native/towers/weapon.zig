@@ -361,7 +361,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         target = .{ .point = .{ .pos = p, .height = world.data.terrain.elevation(p), .rotation = 0 } };
     } else if (fixed) |p| {
         if (!animation_done or w.mode != .TargetSelectedPoint) target = .{ .point = p };
-    } else if (target == null and a.value(.trojan) > 0) {
+    } else if (target == null and a.value(.trojan) != 0) {
         target = try bloon.randomTarget(world, w, a);
     } else if (target == null and a.has(.mixture)) {
         target = mixture.select(a.get(.mixture).?, world, w, a.reach);

@@ -45,6 +45,7 @@ fn prepare(b: *Builder, r: Node, routes: @import("ingest/routes.zig").Routes, se
     const caches = routes.caches;
     const id: u32 = @intCast(b.attacks.items.len);
     const attack = model.Attack{
+        .projectile_name = "ProjectileModel_PreGamePrep",
         .step = @import("ingest/travel.zig").step,
         .clear = try @import("ingest/travel.zig").clearInterval(r),
         .lifetime = 0x7fffffff,

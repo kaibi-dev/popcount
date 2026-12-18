@@ -622,6 +622,11 @@ fn travelSpecial(self: *Shot, world: *World) !void {
     // is already visible to the frame observer before the next scan.
     if (a.refresh > 0 and self.elapsed % a.refresh == 0) self.pierce = a.pierce;
     if (a.clear > 0 and self.elapsed % a.clear == 0) self.hits.clearRetainingCapacity();
+    // Trojan registers TrackTarget.Process (101a570) before TravelStrait
+    // (101c890). The five-frame search clock includes this turn.
+    if (a.value(.trojan) != 0) if (a.get(.seek)) |seek| {
+        flight.process(seek, world, self, world.brackets.items);
+    };
     if (self.motion.shard) |key| @import("../towers/frost.zig").orbit(world, self, key) else if (a.get(.frost_tracking)) |q| @import("../towers/frost.zig").advance(q, world, self, a) else flight.advance(&self.motion, self, world, a);
     if (world.map_actor) |s| if (s.active == self.id) @import("../maps/map_actor.zig").track(s, world, self);
     self.ttl -= 1;

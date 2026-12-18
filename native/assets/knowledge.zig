@@ -124,12 +124,14 @@ pub const Selection = struct {
         return false;
     }
 
-    pub fn applySale(s: *const Selection, a: Allocator, tower: Record, traits: *Node) !void {
+    // TowerSell.TransformSalePerc (10e46b0) contributes to the tower's
+    // resale percentage alongside sellbackModifierAdd.
+    pub fn applySale(s: *const Selection, a: Allocator, tower: Record, commerce: *Node) !void {
         if (s.sale_bonuses.count() == 0) return;
         var it = try tower.children("mods");
         var bonus: f32 = 0;
         while (try it.next()) |edge| bonus += s.sale_bonuses.get(try edge.text("mod")) orelse 0;
-        if (bonus != 0) try out.put(a, traits, "sell", try traits.value(f32, "sell", 0) + bonus);
+        if (bonus != 0) try out.put(a, commerce, "sell", try commerce.value(f32, "sell", 0) + bonus);
     }
 
     pub fn upgradeCost(s: *const Selection, name: Text, initial: i32) !i32 {

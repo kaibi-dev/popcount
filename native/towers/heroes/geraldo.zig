@@ -283,6 +283,13 @@ pub const Store = struct {
     }
 
     pub fn buy(self: *Store, m: *Match, index: u32, pos: Vec) !void {
+        try self.purchase(m, index, pos, true);
+    }
+
+    // GeraldoPurchaseManager.Activate (12741a0) debits the purchase and
+    // dispatches behaviors. GeraldoItem.Activate (516ff0) is empty. The
+    // bridge's PurchaseGeraldoItem alone omits the separate tower placement.
+    pub fn purchase(self: *Store, m: *Match, index: u32, pos: Vec, place_tower: bool) !void {
         const sale = try self.quote(m, index, pos);
         const shop = &m.data().geraldo.?;
         const q = &shop.items[index];
@@ -299,7 +306,7 @@ pub const Store = struct {
                 try release(w, self.hero, v.?.attack, pos, z, direction, q.name == .BladeTrap and m.tower(self.hero).?.camo);
                 try m.harvest(w);
             },
-            .deploy => |u| try self.deploy(m, q.name, v.?, u.owner, u.pos, u.height, sale.cost),
+            .deploy => |u| if (deploys(q.name, place_tower)) try self.deploy(m, q.name, v.?, u.owner, u.pos, u.height, sale.cost),
             .rabbit => |z| {
                 if (self.rabbits + 1 >= shop.rabbits) {
                     try self.deploy(m, q.name, v.?, self.hero, pos, z, sale.cost);
@@ -414,4 +421,17 @@ fn transform(m: *Match, t: *Tower, cost: f32, i: u32) !void {
     t.* = converted;
     m.next_id = id + 1;
     try m.abilities.bind(m, t, &.{});
+}
+
+fn deploys(kind: Kind, place_tower: bool) bool {
+    // BottleHotSauce.Activate (12d1e00) installs its own attached child.
+    return place_tower or kind == .BottleHotSauce;
+}
+
+test "the purchase bridge dispatches hot sauce and leaves placement separate" {
+    for ([_]Kind{ .ShootyTurret, .CreepyIdol, .GenieBottle }) |kind| {
+        try std.testing.expect(!deploys(kind, false));
+        try std.testing.expect(deploys(kind, true));
+    }
+    try std.testing.expect(deploys(.BottleHotSauce, false));
 }

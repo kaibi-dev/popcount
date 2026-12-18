@@ -5,7 +5,7 @@ const EmissionTarget = @import("../../catalog/types/flight.zig").EmissionTarget;
 const bloon = @import("../../catalog/types/bloon.zig");
 const model = @import("../../catalog/model.zig");
 
-pub const Fire = struct { owner: i64 = 0, attack: u32 = model.none, rate: u32, offset: i32, last: i64, started: i32 = -1 };
+pub const Fire = struct { companion: u32 = model.none, owner: i64 = 0, attack: u32 = model.none, rate: u32, offset: i32, last: i64, started: i32 = -1 };
 
 pub const Plane = struct {
     pub const base = 0x400000000;
@@ -62,6 +62,7 @@ pub const Cycle = struct {
     camo_clone: bool = false,
     last_bloon_pos: Vec = .{},
     due: u32 = 0,
+    companion: struct { damage: u64 = 0, pops: u64 = 0, born: ?u32 = null } = .{},
     damage: u64 = 0,
     pops: u64 = 0,
     earned: f64 = 0,

@@ -8,9 +8,20 @@ pub const Chain = struct {
     root: u32,
     reserved: std.ArrayList(u32) = .empty,
 
+    // Lightning.Process (ff06d0) reserves layer IDs. A split reuses the
+    // parent's actor ID for one branch, so only descendants created
+    // after this reservation share that layer (ff02b0).
+    pub fn reserve(self: *Chain, alloc: std.mem.Allocator, id: u32, next: u32) !void {
+        try self.reserved.appendSlice(alloc, &.{ id, next });
+    }
+
     pub fn contains(self: *const Chain, b: *const Bloon) bool {
-        for (self.reserved.items) |id| {
-            if (b.id == id or std.mem.indexOfScalar(u32, b.ancestors, id) != null) return true;
+        var pairs = std.mem.window(u32, self.reserved.items, 2, 2);
+        while (pairs.next()) |pair| {
+            if (b.id == pair[0]) return true;
+            const i = std.mem.indexOfScalar(u32, b.ancestors, pair[0]) orelse continue;
+            const branch = if (i + 1 < b.ancestors.len) b.ancestors[i + 1] else b.id;
+            if (branch >= pair[1]) return true;
         }
         return false;
     }
@@ -41,3 +52,15 @@ pub const Bolt = struct {
         return result;
     }
 };
+
+test "split lightning reserves new descendants but leaves existing siblings eligible" {
+    var chain = Chain{ .root = 1 };
+    defer chain.reserved.deinit(std.testing.allocator);
+    try chain.reserve(std.testing.allocator, 4, 8);
+    var b = Bloon{ .id = 6, .ancestors = &.{4}, .path = 0, .layer = 0, .hp = 1, .distance = 0, .pos = .{} };
+    try std.testing.expect(!chain.contains(&b));
+    b.id = 8;
+    try std.testing.expect(chain.contains(&b));
+    b.ancestors = &.{ 4, 6 };
+    try std.testing.expect(!chain.contains(&b));
+}

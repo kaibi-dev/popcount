@@ -104,7 +104,7 @@ pub const State = struct {
         return loss - take;
     }
 
-    pub fn advance(self: *State, book: *const Book) void {
+    pub fn advance(self: *State, book: *const Book, emitting: bool) void {
         // Ongoing spells share one pool. Failure to pay a drain toggles
         // all active continuous spells off (12d41c0).
         for (self.order[0..self.draining]) |k| {
@@ -136,10 +136,23 @@ pub const State = struct {
             if (t.cooldown > 0) cooling = true;
         }
         if (recovery and !cooling and self.timers[Kind.Recovery.index()].elapsed > 60) self.end(book.lookup(.Recovery).?);
-        self.gained += 1;
+        // SpiritualWill.Process (1301710) calls IsCurrentSpawnRoundEmitting
+        // (12b39a0), so empty tails of rounds earn no passive mana.
+        if (emitting) self.gained += 1;
         if (self.gained == 60) {
             self.gain(book, book.regen);
             self.gained = 0;
         }
     }
 };
+
+test "Spiritual Will carries partial seconds but pauses after the last spawn" {
+    const book = Book{ .motion = undefined, .main = 0, .regen = 4, .spells = &.{} };
+    var state = State{ .gained = 59 };
+    for (0..120) |_| state.advance(&book, false);
+    try std.testing.expectEqual(0, state.mana);
+    try std.testing.expectEqual(59, state.gained);
+    state.advance(&book, true);
+    try std.testing.expectEqual(4, state.mana);
+    try std.testing.expectEqual(0, state.gained);
+}

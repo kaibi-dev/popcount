@@ -145,7 +145,7 @@ pub fn summon(m: *Match, t: *const Tower, spec: *const Spec) !void {
         .key = a.next_child,
         .site = site,
         .birth = birth,
-        .expires = birth +| spec.duration +| @as(u32, @intFromBool(!tracked)),
+        .expires = birth +| spec.duration +| @as(u32, @intFromBool(!tracked and (spec.aircraft == null or m.profile(t).drones == null))),
         .pending = spec.delay != 0,
         .phoenix = if (tracked) .{
             .pos = site.pos,

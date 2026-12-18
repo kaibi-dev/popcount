@@ -363,7 +363,8 @@ pub const Match = struct {
             }
             // CenterElipsePattern.Attatched (10ed500) and PursuitSetting.Attatched
             // (1106050) select the new mode only when first attached.
-            for ([_]model.Target{ .Submerge, .Centered, .Pursuit }) |mode| {
+            // TargetDivideAndConquer and TargetZoneDefence share Attatched (1113780).
+            for ([_]model.Target{ .Submerge, .Centered, .Pursuit, .DivideAndConquer, .ZoneDefense }) |mode| {
                 if (std.mem.findScalar(model.Target, p.targets, mode) != null and
                     std.mem.findScalar(model.Target, old.targets, mode) == null) t.mode = mode;
             }
@@ -1185,6 +1186,10 @@ pub const Match = struct {
                     pet.damage += cycle.damage;
                     pet.pops += cycle.pops;
                 }
+            }
+            if (cycle.companion.born != null and (slot.orbit != null or slot.air != none)) {
+                cycle.companion.damage += cycle.damage;
+                cycle.companion.pops += cycle.pops;
             }
             t.damage += cycle.damage;
             t.pops += cycle.pops;

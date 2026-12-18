@@ -5,6 +5,7 @@ const std = @import("std");
 const Io = std.Io;
 const observe = @import("observe.zig");
 const carrier = @import("../towers/air/carrier.zig");
+const Companion = @import("../towers/heroes/hero.zig").Companion;
 const Leashed = @import("../sim/binding.zig").Leashed;
 const Phoenix = @import("../towers/subtower.zig").Phoenix;
 const wards = @import("../towers/abilities/ward.zig");
@@ -234,8 +235,10 @@ test "an observed zero height is evidence and partial heights fail" {
 const SentryShots = struct {
     previous: History.Map = .empty,
     current: History.Map = .empty,
+    missiles: History.Map = .empty,
 
     fn deinit(self: *SentryShots) void {
+        self.missiles.deinit(std.heap.smp_allocator);
         self.previous.deinit(std.heap.smp_allocator);
         self.current.deinit(std.heap.smp_allocator);
     }
@@ -243,6 +246,25 @@ const SentryShots = struct {
     fn begin(self: *SentryShots) void {
         std.mem.swap(History.Map, &self.previous, &self.current);
         self.current.clearRetainingCapacity();
+    }
+
+    // A UCAV missile can make contact after its tower has gone.
+    // CreateProjectileOnContact (fc89d0) gives the explosion a new ID.
+    // Consume one vanished missile per explosion, rejecting mixed owners.
+    fn explosion(self: *SentryShots, retired: *const Ids, shot: u32) !i64 {
+        var missiles = self.missiles.iterator();
+        var source: ?u32 = null;
+        var raw: u32 = undefined;
+        while (missiles.next()) |entry| {
+            const child = entry.value_ptr.*;
+            if (!retired.contains(child)) continue;
+            if (source != null and raw != child) return error.AmbiguousProjectileOwner;
+            source = entry.key_ptr.*;
+            raw = child;
+        }
+        _ = self.missiles.remove(source orelse return error.UnknownWorldProjectile);
+        try History.record(&self.current, shot, raw);
+        return retired.get(raw).?;
     }
 
     fn resolve(self: *SentryShots, retired: *const Ids, id: ?u32) !i64 {
@@ -253,6 +275,23 @@ const SentryShots = struct {
         return owner;
     }
 };
+
+test "a detached UCAV explosion consumes one retired missile" {
+    var shots = SentryShots{};
+    defer shots.deinit();
+    var retired: Ids = .empty;
+    defer retired.deinit(std.testing.allocator);
+    try retired.put(std.testing.allocator, 15, Companion.base);
+    try retired.put(std.testing.allocator, 16, Companion.base + 1);
+    try History.record(&shots.missiles, 77, 15);
+    try History.record(&shots.missiles, 78, 16);
+    try std.testing.expectError(error.AmbiguousProjectileOwner, shots.explosion(&retired, 79));
+    _ = shots.missiles.remove(78);
+    try std.testing.expectEqual(@as(i64, Companion.base), try shots.explosion(&retired, 79));
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.explosion(&retired, 80));
+    shots.begin();
+    try std.testing.expectEqual(@as(i64, Companion.base), try shots.resolve(&retired, 79));
+}
 
 test "detached shots require continuous ID and the same retired child" {
     var shots = SentryShots{};
@@ -335,10 +374,22 @@ fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event
     const observed = s.shot_rows.items[0..shots.len];
     count = 0;
     s.sentry_shots.begin();
+    s.sentry_shots.missiles.clearRetainingCapacity();
+    if (s.retired.count() != 0) for (shots) |q| {
+        // A zero-pierce tombstone ties the child emission to a live
+        // missile from the immediately preceding observation.
+        if (q.tower != 0xffffffff or q.x != 0 or q.y != 0 or q.pierce != 0) continue;
+        const id = q.id orelse continue;
+        if (!std.mem.eql(u8, q.name, "ProjectileModel_UCAVMissile")) continue;
+        if (s.sentry_shots.previous.get(id)) |child| try History.record(&s.sentry_shots.missiles, id, child);
+    };
     for (shots) |q| {
         const owner = if (q.tower == 0xffffffff) blk: {
             if (q.x == 0 and q.y == 0) continue;
             if (std.mem.eql(u8, q.name, "ProjectileModel_PreGamePrep")) break :blk @as(i64, -1);
+            if (q.id) |id| if (!s.sentry_shots.previous.contains(id) and std.mem.eql(u8, q.name, "ProjectileModel_Explosion")) {
+                break :blk try s.sentry_shots.explosion(&s.retired, id);
+            };
             break :blk try s.sentry_shots.resolve(&s.retired, q.id);
         } else ids.get(q.tower) orelse s.retired.get(q.tower) orelse return error.UnknownProjectileOwner;
         if (q.tower != 0xffffffff and owner >= Phoenix.summon_base) {
@@ -356,12 +407,17 @@ fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event
             const payload = world.attack(actor.attack);
             name = if (actor.orbit_index != @import("../catalog/model.zig").none)
                 (payload.get(.orbit_display) orelse return error.MissingOrbitModel).projectile
+            else if (payload.get(.missile)) |missile|
+                if (missile.area != null) "ProjectileModel_OriginProjectile" else "ProjectileModel_KineticChargeProjectile"
             else
                 payload.projectile_name;
             if (name.len == 0) return error.MissingProjectileName;
         }
         const pet = if (s.child_evidence == true) Leashed.get(m, &world.data.weapons[actor.weapon]) else null;
-        const owner = if (actor.sentry != @import("../catalog/model.zig").none)
+        const companion = if (s.child_evidence == true) Companion.get(m, actor.weapon) else null;
+        const owner = if (companion != null and (if (world.corvus) |c| actor.motion.spirit != null or @import("../towers/heroes/corvus.zig").childAttack(&c, world, actor.attack) else !std.mem.eql(u8, world.attack(actor.attack).attack_name, "AttackModel_UAV")))
+            companion.?.key
+        else if (actor.sentry != @import("../catalog/model.zig").none)
             sentry.key(actor.sentry)
         else if (pet) |child|
             child.key
@@ -567,6 +623,9 @@ pub const Stream = struct {
                     if (name.len == 0) return error.MissingWeaponName;
                     if (s.level == .internal) {
                         f.owner = fire.owner;
+                        if (s.child_evidence == true) if (fire.companion != @import("../catalog/model.zig").none) {
+                            f.owner = (Companion.get(m, fire.companion) orelse return error.MissingCompanion).key;
+                        };
                         if (s.child_evidence == true) for (w.data.weapons[0..w.data.firing]) |*weapon| {
                             if (weapon.owner != fire.owner or weapon.attack != fire.attack) continue;
                             if (Leashed.get(m, weapon)) |child| f.owner = child.key;
@@ -658,6 +717,27 @@ pub const Stream = struct {
             }
             if (!found) return error.MissingOrbit;
         }
+        var companions: usize = 0;
+        for (0..world.data.firing) |i| {
+            const c = Companion.get(m, i) orelse continue;
+            for (observed) |row| {
+                if (!std.mem.eql(u8, row.model, c.name) or ids.get(row.parent) != c.parent) continue;
+                if (ids.get(row.id)) |key| {
+                    if (key != c.key) continue;
+                } else {
+                    if (s.retired.contains(row.id)) return error.ReusedCompanion;
+                    var existing = ids.valueIterator();
+                    while (existing.next()) |bound| if (bound.* == c.key) return error.ReusedCompanion;
+                    try ids.put(a, row.id, c.key);
+                }
+                if (row.x != c.pos.x or row.y != c.pos.y or row.damageDealt != c.damage or row.pops != c.pops) {
+                    std.log.err("{s} simulated ({d},{d}) {d}/{d}, observed ({d},{d}) {d}/{d}", .{ c.name, c.pos.x, c.pos.y, c.damage, c.pops, row.x, row.y, row.damageDealt, row.pops });
+                    return error.CompanionMismatch;
+                }
+                companions += 1;
+                break;
+            } else return error.MissingCompanion;
+        }
         var pets: usize = 0;
         for (world.data.weapons[0..world.data.firing]) |*weapon| {
             const child = Leashed.get(m, weapon) orelse continue;
@@ -689,6 +769,11 @@ pub const Stream = struct {
                 } else return error.WardMismatch;
                 continue;
             }
+            if (ids.get(child.id)) |key| if (key >= Companion.base) {
+                if (companions == 0) return error.CompanionCountMismatch;
+                companions -= 1;
+                continue;
+            };
             if (ids.get(child.id)) |key| if (key >= carrier.Plane.base) {
                 if (planes == 0) return error.PlaneCountMismatch;
                 planes -= 1;
@@ -738,12 +823,15 @@ pub const Stream = struct {
             if (!ok and std.mem.startsWith(u8, name, "Sentry")) return error.SentryCountMismatch;
         }
         for (seen) |ok| if (!ok) return error.WardCountMismatch;
+        if (companions != 0) return error.CompanionCountMismatch;
         if (planes != 0) return error.PlaneCountMismatch;
         var it = ids.iterator();
         while (it.next()) |entry| {
             const key = entry.value_ptr.*;
             if (key < sentry.key(0)) continue;
-            if (key >= wards.Ward.base) {
+            if (key >= Companion.base) {
+                if (Companion.find(m, key) != null) continue;
+            } else if (key >= wards.Ward.base) {
                 if (wards.find(world, key) != null) continue;
             } else if (key >= carrier.Plane.base) {
                 if (carrier.find(world, key) != null) continue;
@@ -761,7 +849,10 @@ pub const Stream = struct {
 
     fn fireOwner(m: *const Match, ids: *const Ids, e: Event) !i64 {
         const owner = ids.get(e.tower orelse return error.MissingFireOwner) orelse return error.UnknownFireOwner;
-        if (owner >= carrier.Plane.base) {
+        if (owner >= Companion.base) {
+            const c = Companion.find(m, owner) orelse return error.UnknownFireOwner;
+            if (ids.get(e.parent orelse return error.MissingFireOwner) != c.parent) return error.CompanionParentMismatch;
+        } else if (owner >= carrier.Plane.base) {
             const parent = ids.get(e.parent orelse return error.MissingPlaneParent) orelse return error.UnknownPlaneParent;
             const w = if (m.world) |*w| w else return error.MissingWorld;
             const i = carrier.find(w, owner) orelse return error.UnknownFireOwner;

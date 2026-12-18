@@ -259,16 +259,37 @@ fn repulsion(self: State, world: *const World, index: u32, h: Heli) Vec {
     var total = Vec{};
     var force: f32 = 0;
     var count: f32 = 0;
+    const drone = world.data.aircraft[index].drone != null;
+    // HeliEnter/HeliExit (1056e80, 1056f30) keep a list in entry
+    // order. GetRepulsionVector (1056b10) accumulates live offsets in
+    // that order, which matters when three or more drones overlap.
+    var order: [32]usize = undefined;
+    var n: usize = 0;
     for (world.aircraft, world.data.aircraft, 0..) |other, config, i| {
         if (index == i or config.heli == null) continue;
+        if (drone and config.drone != null and n < order.len) {
+            const entered = self.drone.entered[other.drone.ordinal];
+            if (entered == 0) continue;
+            var j = n;
+            while (j != 0 and self.drone.entered[world.aircraft[order[j - 1]].drone.ordinal] > entered) : (j -= 1) order[j] = order[j - 1];
+            order[j] = i;
+            n += 1;
+            continue;
+        }
         const d = distance(self.pos, other.pos);
         if (d >= h.repel_radius) continue;
-        total = total.add(other.pos);
+        total = total.add(if (drone) self.pos.sub(other.pos) else other.pos);
         force += (@as(f32, @floatCast(h.repel_radius - d)) / h.repel_radius) * h.repel_force;
         count += 1;
     }
+    for (order[0..n]) |i| {
+        const diff = self.pos.sub(world.aircraft[i].pos);
+        total = total.add(diff);
+        force += ((h.repel_radius - @sqrt(diff.len2())) / h.repel_radius) * h.repel_force;
+        count += 1;
+    }
     if (count == 0) return .{};
-    const away = self.pos.sub(.{ .x = total.x / count, .y = total.y / count });
+    const away = if (drone) total else self.pos.sub(.{ .x = total.x / count, .y = total.y / count });
     const magnitude = @sqrt(away.len2());
     if (magnitude == 0) return .{};
     const unit = Vec{ .x = away.x / magnitude, .y = away.y / magnitude };

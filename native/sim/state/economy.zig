@@ -60,6 +60,10 @@ pub const Economy = struct {
     }
 
     pub fn pop(self: *Economy, world: *World, slot: u32, amount: f32) !void {
+        return self.creditPop(world, slot, false, amount);
+    }
+
+    pub fn creditPop(self: *Economy, world: *World, slot: u32, spirit: bool, amount: f32) !void {
         if (amount == 0) return;
         const weapon = world.data.weapons[slot];
         if (!self.staging or weapon.sold or weapon.owner == 0) return self.receive(world, amount);
@@ -69,6 +73,8 @@ pub const Economy = struct {
         const air = weapon.air;
         const owner = if (world.cycles[slot].plane) |plane|
             plane.key
+        else if (spirit or (world.cycles[slot].companion.born != null and (weapon.orbit != null or air != @import("../../catalog/model.zig").none)))
+            -0x100000000 - @as(i64, slot)
         else if (air < world.data.aircraft.len and world.data.aircraft[air].circle != null)
             -1 - @as(i64, air)
         else

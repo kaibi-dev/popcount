@@ -15,8 +15,14 @@ pub fn clamp(point: Vec, margin: f32) Vec {
 
 pub const State = struct {
     pos: Vec,
+    spawned: bool = false,
+    aggression: bool = false,
+    spear_target: u32 = 0,
+    heading: f32 = 0,
     dir: Vec = .{ .y = 1 },
     speed: f32 = 0,
+    accelerating: bool = false,
+    last_direction: Vec = .{ .y = 1 },
     state: enum { chase, returning, wander, idle, track } = .idle,
     target: u32 = 0,
     destination: Vec,
@@ -43,25 +49,32 @@ pub const State = struct {
             if (@abs(self.destination.x) <= 150 and @abs(self.destination.y) <= 116) break;
         }
         self.destination = clamp(self.destination, 1);
+        self.destination = truncate(self.destination);
+    }
+
+    fn truncate(v: Vec) Vec {
+        return .{ .x = @trunc(v.x * 1000) / 1000, .y = @trunc(v.y * 1000) / 1000 };
     }
 
     // TrackTowards (10c8ff0) rounds scalar speed and angles to two
     // decimal places. Movement direction is truncated to three places.
     pub fn towards(self: *State, q: Motion, scale: f32, turning: f32) void {
         const delta = self.destination.sub(self.pos);
-        if (delta.len2() <= 0.001) return;
-        const angle = round(self.dir.angleTo(delta));
+        if (delta.len2() > 0.001) self.last_direction = delta;
+        const angle = round(self.dir.angleTo(self.last_direction));
         const acceleration = q.accelerationPerFrame * scale;
-        if (@abs(angle) < q.accelerateInAngle * turning) {
-            self.speed += acceleration;
-        } else if (@abs(angle) > q.startDeceleratingIfAngleGreaterThan * turning) {
-            self.speed -= acceleration;
-        }
+        if (self.state == .idle or @abs(angle) > q.startDeceleratingIfAngleGreaterThan * turning) {
+            self.accelerating = false;
+        } else if (@abs(angle) < q.accelerateInAngle * turning) self.accelerating = true;
+        self.speed += if (self.accelerating) acceleration else -acceleration;
         self.speed = round(std.math.clamp(self.speed, q.minSpeedPerFrame, q.maxSpeedPerFrame * scale));
         const dir = self.dir.rotated(round(std.math.clamp(angle, -q.rotation, q.rotation)));
         const length = @sqrt(dir.len2());
         if (length > 0) self.dir = .{ .x = @trunc(dir.x / length * 1000) / 1000, .y = @trunc(dir.y / length * 1000) / 1000 };
-        self.pos = clamp(self.pos.add(self.dir.scaled(self.speed)), 0);
+        self.pos = truncate(clamp(self.pos.add(self.dir.scaled(self.speed)), 0));
+        if (self.accelerating and (self.state != .chase or self.target != 0)) {
+            self.heading = round(delta.rotation());
+        }
     }
 
     pub fn trample(self: *State, w: *World, reverse: bool) void {

@@ -195,22 +195,25 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     // The fireball runs Damage.Collide (fdca20) before
     // CreateProjectileOnContact (fc89d0) tests whether its victim survived.
     const after_damage = points != 0 and a.triggers.len != 0 and
-        std.mem.eql(u8, a.attack_name, "AttackModel_Attack Fireball_");
-    if (a.triggers.len > 0 and !after_damage) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
+        (a.has(.lightning) or std.mem.eql(u8, a.attack_name, "AttackModel_Attack Fireball_"));
+    const after_retarget = a.has(.bounce) and std.mem.eql(u8, a.projectile_name, "ProjectileModel_GrenadeProjectile");
+    if (a.triggers.len > 0 and !after_damage and !after_retarget) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
     if (a.get(.psi)) |psi| return @import("../towers/heroes/psi.zig").apply(psi, world, shot, b);
     if (a.contact_delay != 0) shot.motion.last_contact = world.tick;
     if (a.get(.bounce)) |bounce| {
-        if (shot.pierce > 0 and shot.motion.bounces < bounce.limit) {
+        if ((shot.pierce > 0 or after_retarget) and shot.motion.bounces < bounce.limit) {
             // RetargetOnContact.Collide (ffde40) turns an undelayed
             // projectile before travel, while targets are still unmoved.
             if (bounce.delay == 0 and !a.instant) {
-                _ = @import("flight.zig").select(bounce, shot, world, false);
+                const found = @import("flight.zig").select(bounce, shot, world, false);
+                if (after_retarget and bounce.expire and found == null) shot.ttl = 0;
             } else {
                 const now = if (a.instant and a.at_target and bounce.delay != 0) world.tick else shot.elapsed;
                 shot.motion.bounce_due = now +| bounce.delay;
             }
         }
     }
+    if (after_retarget) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
     if (a.has(.push) and points == 0) @import("impact.zig").displace(world, b, a, false);
     // The Temple projectile registers its dormant Wind before Damage.
     // Wind.Collide (101ddd0) checks IsBloonValidForPushback (12f28a0)
@@ -379,6 +382,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     const outgoing = initial.*;
     const rewards = outgoing.effects;
     const hit_position = world.bloons.items[target].pos;
+    const hit_height = if (world.corvus != null) @import("../bloons/geometry.zig").height(&world.bloons.items[target], world) else 0;
     const before = cycle.pops;
     const dealt = cycle.damage;
     // CreditPopsToParentTower.OnBloonDamaged (1044910) forwards
@@ -396,6 +400,11 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             }
             cycle.pops = before;
         }
+    };
+    const spirit = if (world.corvus) |*c| c.slot == slot and @import("../towers/heroes/corvus.zig").childAttack(c, world, payload) else false;
+    defer if (spirit) {
+        cycle.companion.damage += cycle.damage - dealt;
+        cycle.companion.pops += cycle.pops - before;
     };
     var used: u32 = 0;
     var paid: u32 = 0;
@@ -564,12 +573,12 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     if (world.corvus) |*manager| {
         if (a.has(.mana) and cycle.damage > dealt) manager.add(@intCast(@min(800, cycle.damage - dealt)));
         if (cycle.pops != before and manager.haunted_mana != null) for (rewards) |e| {
-            if (world.data.effects[e.spec].haunt) |rule| try @import("../towers/heroes/corvus.zig").popped(manager, world, rule, hit_position);
+            if (world.data.effects[e.spec].haunt) |rule| try @import("../towers/heroes/corvus.zig").popped(manager, world, rule, hit_position, hit_height);
         };
     }
     // DistributeCash.PostDegrade (1328e30) scales the complete damage
     // result by round income before applying Syphon Funding, then Trojan.
-    try world.economy.pop(world, slot, cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier);
+    try world.economy.creditPop(world, slot, spirit, cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier);
     var payout: f64 = 0;
     // ProjectileCreateShieldOnPop.OnBloonDegrade (ff7b20) pays for
     // degrades rather than damage, capped independently of mana shield.

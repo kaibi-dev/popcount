@@ -109,7 +109,7 @@ fn haunted(w: *const World) bool {
 
 // OnBloonDegrade (12d9520) waits for the last attached behavior.
 // A leak removes the effect without awarding mana (12d9750).
-pub fn popped(self: *Manager, w: *World, haunt: Haunt, pos: Vec) !void {
+pub fn popped(self: *Manager, w: *World, haunt: Haunt, pos: Vec, height: f32) !void {
     const amount = self.haunted_mana orelse return;
     if (haunted(w)) return;
     self.haunted_mana = null;
@@ -118,9 +118,18 @@ pub fn popped(self: *Manager, w: *World, haunt: Haunt, pos: Vec) !void {
         .weapon = self.slot,
         .attack = haunt.attack,
         .pos = pos,
-        .height = w.data.terrain.elevation(pos),
+        .height = height,
     };
     try burst.release(w);
+}
+
+pub fn childAttack(c: *const Manager, w: *const World, attack: u32) bool {
+    if (attack == c.book.main) return true;
+    for ([_]Kind{ .Spear, .Ember, .Storm }) |kind| if (c.book.lookup(kind)) |s| {
+        if (s.attack == attack) return true;
+        for (w.attack(s.attack).triggers) |t| if (t.child == attack) return true;
+    };
+    return false;
 }
 
 fn emit(self: *Manager, w: *World, attack: u32, pos: Vec, angle: f32, target: ?usize, link: ?Follower) !void {
@@ -130,7 +139,7 @@ fn emit(self: *Manager, w: *World, attack: u32, pos: Vec, angle: f32, target: ?u
         .weapon = self.slot,
         .attack = attack,
         .pos = pos,
-        .height = w.data.terrain.elevation(pos),
+        .height = if (link != null or childAttack(self, w, attack)) 250 else w.data.terrain.elevation(pos),
         .direction = angle,
     };
     try shot.release(w);
@@ -156,6 +165,7 @@ fn follow(self: *Manager, w: *World, sp: u1, kind: ?Kind) !void {
         const link = p.motion.spirit orelse continue;
         if (link.spirit == sp and link.spell == kind) return;
     }
+    if (kind == null) try w.fires.append(w.alloc, .{ .companion = self.slot, .owner = self.id, .attack = w.data.weapons[self.slot].attack, .rate = 60, .offset = 0, .last = w.tick });
     try emit(self, w, attack, self.spirits[sp].pos, 0, null, .{ .spirit = sp, .spell = kind });
 }
 
@@ -170,12 +180,21 @@ fn weapon(self: *Manager, w: *World, k: Kind, point: Vec, ready: *u32, angle: f3
     const s = self.book.lookup(k).?;
     var aim = angle;
     var victim: ?usize = null;
+    // CheckIsOverTrack.FilterEmission (f93b40) queries path segments.
     if (k == .Ember) {
-        for (w.data.terrain.areas) |ar| {
-            if (ar.track and ar.inside(point)) break;
+        // Path.IsSegmentInRange (12af0a0) uses a strict 5-unit radius
+        // without the usual attack reach padding.
+        var segments = @import("../supply.zig").Segments{ .paths = w.data.paths, .caches = w.caches, .origin = point, .reach = 5 };
+        while (segments.next()) |spot| {
+            if (spot.pos.sub(point).len2() < 25) break;
         } else return;
     }
-    if (k == .AncestralMight or k == .Spear) {
+    const sp = &self.spirits[0];
+    if (k == .Spear and sp.spear_target != 0) {
+        victim = w.indexOf(sp.spear_target);
+        aim = sp.heading;
+        sp.spear_target = 0;
+    } else if (k == .AncestralMight or k == .Spear) {
         var source = w.data.weapons[self.slot];
         source.pos = point;
         source.mode = .Strong;
@@ -186,16 +205,35 @@ fn weapon(self: *Manager, w: *World, k: Kind, point: Vec, ready: *u32, angle: f3
         const target = bloon.select(w, source, &a, null, null) orelse return;
         victim = w.indexOf(target.id) orelse return;
         aim = w.bloons.items[victim.?].pos.sub(point).rotation();
+        if (k == .Spear) {
+            sp.spear_target = target.id;
+
+            ready.* = w.clock + 6;
+            return;
+        }
     }
     try emit(self, w, s.attack, point, aim, victim, null);
-    ready.* = w.clock +| s.period;
+    const delay: u32 = if (k == .Spear) 6 else 0;
+    if (k == .Spear or k == .Ember) try w.fires.append(w.alloc, .{ .owner = self.id, .companion = self.slot, .attack = w.data.weapons[self.slot].attack, .rate = s.period, .offset = @intCast(delay), .last = w.clock - delay });
+    ready.* = w.clock +| (s.period - delay);
 }
 
 pub fn advance(self: *Manager, w: *World) !void {
     if (self.haunted_mana != null and !haunted(w)) self.haunted_mana = null;
-    self.spells.advance(self.book);
+    const schedule = w.data.schedule;
+    self.spells.advance(self.book, w.cursor < schedule.len and w.frame < schedule[schedule.len - 1].frame);
     const parent = w.data.weapons[self.slot];
     if (parent.muted_until > w.clock) return;
+    // TowerCreateTower.Process (10e22c0) creates the spirit during the
+    // locked process list. Its movement and attacks begin on the next tick.
+    if (!self.spirits[0].spawned) {
+        self.spirits[0] = .start(parent.pos, w.tick, self.book.motion);
+        self.spirits[0].spawned = true;
+        w.cycles[self.slot].companion.born = w.tick;
+
+        self.spirits[0].idle_at = w.tick;
+        return;
+    }
     try weapon(self, w, .AncestralMight, parent.pos, &self.parent_ready[0], 0);
     try weapon(self, w, .Malevolence, parent.pos, &self.parent_ready[1], 0);
     if (self.absorbed() or self.spells.active(.Overload)) return;
@@ -214,6 +252,14 @@ pub fn advance(self: *Manager, w: *World) !void {
             _ = sp.along(w, rate, i == 0);
         } else {
             @import("spirit.zig").move(sp, w, self.slot, self.book.motion, speed, turn, self.sight(), i == 1);
+        }
+        // DestroyProjectileIfModelChanged.Process (fdde40) retires
+        // the previous spirit attack when Aggression switches models.
+        if (sp.aggression != self.spells.active(.Aggression)) {
+            sp.aggression = self.spells.active(.Aggression);
+            for (w.shots.items) |*p| if (p.attack == self.book.main) {
+                p.ttl = 1;
+            };
         }
         try follow(self, w, index, null);
         for ([_]Kind{ .Repel, .Trample, .Frostbound }) |k| if (self.spells.active(k)) try follow(self, w, index, k);
@@ -245,14 +291,21 @@ pub fn sync(w: *World, p: *Shot, link: Follower) bool {
         p.radius = a.radius;
         if (self.spells.active(.Aggression)) {
             const s = self.book.lookup(.Aggression).?;
-            p.radius *= s.sizeMultiplier;
+            // ScaleRehitCooldown (12ec8e0) modifies ClearHitBloons
+            // independently of the projectile's pierce refresh.
             const gap: u32 = @intFromFloat(@max(1, @as(f32, @floatFromInt(a.clear)) * s.rehitCooldownMultiplier));
             if (p.elapsed != 0 and p.elapsed % gap == 0) p.hits.clearRetainingCapacity();
         }
     }
-    p.pos = self.spirits[link.spirit].pos;
     p.inherit_camo = self.sight();
     return true;
+}
+
+// SyncProjectileMovementToTower.Process (1014b20) follows collisions.
+pub fn track(w: *World, p: *Shot, link: Follower) void {
+    const self = &w.corvus.?;
+    const pos = self.spirits[link.spirit].pos;
+    p.pos = .{ .x = @trunc(pos.x * 10) / 10, .y = @trunc(pos.y * 10) / 10 };
 }
 
 pub fn paused(w: *const World, p: *const Shot) bool {

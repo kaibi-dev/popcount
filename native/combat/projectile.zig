@@ -130,6 +130,9 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
             .interval => if (event != .progress or self.elapsed < t.cooldown) continue,
             .grow => if (event != .blocker and event != .exhaust) continue,
         }
+        // RetargetOnContact (ffdfe0) can expire a Rosalia grenade
+        // between its initial explosion and the rotated cluster fan.
+        if (t.rotation and self.ttl == 0 and a.has(.bounce) and a.get(.bounce).?.expire and std.mem.eql(u8, a.projectile_name, "ProjectileModel_GrenadeProjectile")) continue;
         if (self.events.len == 0) {
             self.events = try world.alloc.alloc(model.EventState, a.triggers.len);
             @memset(self.events, .{});
@@ -161,6 +164,10 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         const at_enemy = t.at_bloon and enemy != null and enemy.?.hp != 0;
         var p = if (at_enemy) enemy.?.pos else self.pos;
         var spawn_z = if (at_enemy) geometry.height(&enemy.?, world) else self.height;
+        // BaseEmit (f2dd80) samples the surface after a lightning hit.
+        if (a.has(.lightning) and t.kind == .contact and enemy != null) {
+            spawn_z = @max(spawn_z, geometry.height(&enemy.?, world) - world.data.layers[enemy.?.layer].heightOffset());
+        }
         // CheckFraction (fc9470) passes the parent's entire Target to
         // the child emission, independently of its collision filter.
         const ref = self.motion.emission_target;
@@ -180,6 +187,11 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         // Vector2.get_Rotation (1285b20) converts the single-precision
         // bearing to degrees before the child emission builds its arc.
         const child = world.attack(t.child);
+        // CreateProjectileOnContact (fc89d0) passes the contacted
+        // bloon even when the bolt originates at the parent shot.
+        if (child.has(.lightning) and t.kind == .exhaust_pierce and t.search_range == 0) {
+            if (enemy) |b| target[0] = b.id;
+        }
         // ArcEmission.GetDirection (f27180) defaults to the firing
         // attack's current rotation. useProjectileRotation selects
         // the parent projectile instead.
@@ -268,7 +280,7 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
                 // SpawnChildren (1362320) retains the source lineage.
                 if (enemy) |victim| try shot.remember(world.alloc, victim.id);
             }
-            if (t.pass_hits) try shot.hits.appendSlice(world.alloc, self.hits.items);
+            if (t.pass_hits and !child.has(.lightning)) try shot.hits.appendSlice(world.alloc, self.hits.items);
             // CreateProjectileOnExpire (fca970) and CheckFraction
             // (fc9470) release the pickup at the live projectile position.
             if (t.kind == .expire or t.kind == .exhaust_fraction) for (world.economy.pickups.items) |*pickup| {
@@ -424,7 +436,8 @@ fn checkSpecial(self: *Shot, world: *World) !void {
     const a = world.attack(self.attack);
     if (a.value(.chip_map) and self.elapsed == 0) if (world.map_power) |s| @import("../maps/map_towers.zig").hit(s, world, self);
     if (a.get(.missile)) |q| {
-        _ = try @import("missile.zig").advance(&self.motion.missile, world, self, q);
+        if (q.charge != null and self.motion.missile.health == 0) try collide(self, world, a);
+        self.travel_due = true;
         return;
     }
     const ally = if (self.motion.ally == 0) null else @import("../towers/mixture.zig").find(world, self.motion.ally);
@@ -557,6 +570,11 @@ fn travelSpecial(self: *Shot, world: *World) !void {
     // LinearTravel.Process (ff1410) follows the live target transform.
     if (self.motion.hook) |*hook| {
         _ = try @import("../towers/grapple.zig").advance(hook, world, self);
+        return;
+    }
+    if (self.motion.spirit) |link| @import("../towers/heroes/corvus.zig").track(world, self, link);
+    if (world.attack(self.attack).get(.missile)) |q| {
+        _ = try @import("missile.zig").advance(&self.motion.missile, world, self, q);
         return;
     }
     // Lightning.Process runs in registration order. A target spawned

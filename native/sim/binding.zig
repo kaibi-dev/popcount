@@ -249,7 +249,17 @@ const Slots = struct {
         const mode = if (sync) t.mode orelse unit.mode else unit.mode;
         var wing_id: u32 = none;
         if (cfg) |motion| {
-            const old = s.previous(t, key, false);
+            var old = s.previous(t, key, false);
+            // UCAV.Activate / Deactivate (11a1af0, 11a21c0) transfer
+            // PathMovement.Copy (10a4de0) but create a new weapon.
+            if (old == null and motion.patterns.len != 0 and s.m.profile(t).drones != null) {
+                if (s.source) |src| for (src.data.weapons[0..src.data.firing], 0..) |prev, j| {
+                    if (prev.owner == t.id and prev.air != none and src.data.aircraft[prev.air].plane != null) {
+                        old = @intCast(j);
+                        break;
+                    }
+                };
+            }
             var anchor = t.*;
             if (item != null) {
                 anchor.pos = pos;
@@ -257,6 +267,16 @@ const Slots = struct {
             }
             wing_id = try s.wing(&anchor, motion, mode, 0, old);
             const setup = &s.wings.items[wing_id];
+            // Aircraft summoned later receive Range:Etienne and
+            // Range:Etienne2. PathMovement.Copy retains that scale
+            // when the UCAV reverts to its permanent form.
+            if (key >= @import("../towers/air/drones.zig").Swarm.base and s.m.profile(t).drones != null) {
+                var bonus: f32 = 0;
+                for (s.m.profile(t).support.buffs) |buff| if (buff.kind == .range) {
+                    bonus += buff.value;
+                };
+                setup.initial.drone.range_scale = 1 + bonus;
+            }
             if (motion.heli != null) {
                 setup.reinforcement = true;
                 setup.retreat = retreat;
@@ -271,7 +291,10 @@ const Slots = struct {
         var effects = if (item == null) try support.weaponEffects(s.m, t, unit.orbit != null) else @import("../towers/variants.zig").Effects{};
         if (item) |u| {
             try u.buffs.apply(&s.m.data().geraldo.?, &effects);
-            if (u.kind == .BottleHotSauce and t.camo) try effects.add(.visibility, 1);
+            if (u.kind == .BottleHotSauce) {
+                try t.items.apply(&s.m.data().geraldo.?, &effects);
+                if (t.camo) try effects.add(.visibility, 1);
+            }
         }
         if (t.ascended != null) if (s.m.profile(t).ascension) |q| {
             try effects.add(.damage, q.orb_damage);
@@ -329,6 +352,7 @@ const Slots = struct {
             const setup = &s.wings.items[id];
             setup.drone = .{ .owner = t.id, .returning = if (swarm) |q| q.returning else false, .clearance = fleet.clearance, .range = t.range, .radius = s.m.data().shop[t.shop].shape.radius, .idle = fleet.idle };
             setup.reinforcement = false;
+            setup.initial.drone.ordinal = @intCast(i + if (swarm != null) @as(usize, 16) else 0);
             if (s.previous(t, key, false) == null) {
                 const state = &setup.initial;
                 state.delay = fleet.delay;
@@ -353,7 +377,7 @@ const Slots = struct {
             const parent = if (attached) s.m.geraldo.find(u.owner) else null;
             if ((if (parent) |g| g.owner else u.owner) != t.id) continue;
             const pos = if (attached and parent == null) t.pos else u.pos;
-            const height = if (attached and parent == null) t.terrain.height else u.height;
+            const height = if (attached) 250 else u.height;
             _ = try s.spawnChild(t, unit, u.key, pos, height, null, u);
         }
         var hidden = false;
@@ -364,6 +388,7 @@ const Slots = struct {
         }
         if (!hidden) if (p.permanent) |*unit| {
             _ = try s.child(t, unit, subtower.Phoenix.slot, t.pos, t.terrain.height, null);
+            if (p.drones != null) _ = try @import("../towers/air/drones.zig").launcher(s.m);
         };
         if (p.reinforcements) |*q| {
             var group = comanche.Group{ .owner = t.id, .camo = t.camo, .state = t.defence, .config = q };
@@ -747,6 +772,10 @@ const Slots = struct {
         var item = model.Weapon{ .owner = old.owner, .attack = old.attack, .pos = old.pos, .mode = old.mode, .income = s.income, .ready = 0, .sold = t == null, .marks = old.marks };
         item.activation = old.activation;
         if (s.source) |w| {
+            if (@import("../towers/heroes/hero.zig").Companion.get(s.m, index)) |c| {
+                item.owner = c.key;
+                item.sold = true;
+            }
             const Phoenix = subtower.Phoenix;
             const key = Phoenix.weaponOwner(old, w.data.aircraft);
             if (key >= Phoenix.summon_base and key != old.owner) {
@@ -1106,6 +1135,32 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     w.active = m.active;
     try w.weapon_order.includeActivated(a, w.data.weapons, data.early);
     try slots.cycles(&w);
+    for (w.data.weapons[0..data.firing], 0..) |part, i| {
+        if (part.air == none or w.data.aircraft[part.air].plane == null or w.cycles[i].companion.born != null) continue;
+        const t = m.tower(part.owner) orelse continue;
+        if (m.profile(t).drones == null) continue;
+        if (part.slot >= 0x10000000) {
+            w.cycles[i].companion.born = w.tick;
+            try w.process_list.register(.{ .child_weapon = @intCast(i) });
+            w.cycles[i].child = .ready;
+        } else if (old) |src| for (src.data.weapons[0..src.data.firing]) |prev| {
+            if (prev.slot >= 0x10000000 and prev.owner == part.owner and prev.air != none and src.data.aircraft[prev.air].plane != null) {
+                w.cycles[i].companion.born = w.tick + 1;
+                break;
+            }
+        };
+    }
+    if (m.geraldo.units.items.len != 0) for (w.data.weapons[0..data.firing], 0..) |part, i| {
+        if (part.orbit == null or w.cycles[i].companion.born != null) continue;
+        for (m.geraldo.units.items) |u| if (u.kind == .BottleHotSauce and u.key == part.slot) {
+            w.cycles[i].companion.born = w.tick;
+            for (w.data.weapons[0..data.firing], 0..) |parent, j| if (parent.owner == u.owner) {
+                // TrackTargetSupplier.ThrowCacheUpdated (1134800).
+                w.cycles[j].dispenser.order = null;
+            };
+            break;
+        };
+    };
     // Simulation.FlushProcessList (bf18c0) appends purchases behind
     // older bloons. Reuse the ordered turn used for summoned weapons.
     if (m.active and m.frame != 0) for (w.weapon_order.slots) |i| {

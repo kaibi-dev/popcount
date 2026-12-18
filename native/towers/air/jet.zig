@@ -47,6 +47,7 @@ pub fn advance(s: *air.State, world: *World, cfg: air.Setup, w: model.Weapon) vo
     const q = setup.config;
     var scan = world.attack(w.attack).*;
     scan.reach = setup.range;
+    scan.global = setup.boost;
     scan.through = true;
     const target = @import("../../bloons/bloon.zig").select(world, w, &scan, null, null);
     var goal = w.pos;
@@ -58,6 +59,7 @@ pub fn advance(s: *air.State, world: *World, cfg: air.Setup, w: model.Weapon) vo
         const point = if (world.cached) cache.sample(d) else path.point(cache, d);
         goal = if (@abs(point.x) <= 150 and @abs(point.y) <= 116) point else b.pos;
     }
+    goal = .{ .x = @trunc(goal.x * 100) / 100, .y = @trunc(goal.y * 100) / 100 };
     // ApplyMovement (10b3000) and GetCappedVelocity (10b4520).
     const diff = goal.sub(s.pos);
     const distance = @sqrt(diff.len2());
@@ -66,7 +68,8 @@ pub fn advance(s: *air.State, world: *World, cfg: air.Setup, w: model.Weapon) vo
         s.velocity = s.velocity.scaled(q.decay);
     } else if (distance > 0) {
         const force = (1 - @sqrt(s.velocity.len2()) / q.end) * q.force;
-        s.velocity = s.velocity.add(diff.scaled(force * (@as(f32, 1) / 60) / distance));
+        const dir = @import("../../core/track.zig").Vec{ .x = diff.x / distance, .y = diff.y / distance };
+        s.velocity = s.velocity.add(dir.scaled(force).scaled(@as(f32, 1) / 60));
         if (distance < q.slow) cap *= q.minimum + distance / q.slow * (1 - q.minimum);
     }
     const speed = @sqrt(s.velocity.len2());
@@ -74,6 +77,13 @@ pub fn advance(s: *air.State, world: *World, cfg: air.Setup, w: model.Weapon) vo
     s.pos = s.pos.add(s.velocity.scaled((@as(f32, 1) / 60)));
     s.pos.x = std.math.clamp(s.pos.x, -150, 150);
     s.pos.y = std.math.clamp(s.pos.y, -116, 116);
+}
+
+// RosaliaMoverAttack has no weapon, but its RandomPosition.Initialise
+// (1107f60) still shuffles all 409 candidate offsets (1c95b40) once.
+// PCAT 117 only retains deployment layouts for armed attacks.
+pub fn initializeMover(rng: *@import("../../core/random.zig").Stream) void {
+    for (0..409) |_| _ = rng.next();
 }
 
 pub const Workshop = specs.Jet.Workshop;
@@ -129,4 +139,11 @@ pub fn scale(s: *air.Setup, factor: f32) void {
         s.speed *= factor;
         s.turn *= factor;
     }
+}
+
+test "Rosalia mover initializes the shuffle once before any weapons fire" {
+    var rng = @import("../../core/random.zig").Stream.init(424242);
+    initializeMover(&rng);
+    try std.testing.expectEqual(409, rng.draws);
+    try std.testing.expectEqual(33702275, rng.next());
 }

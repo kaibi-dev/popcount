@@ -1,4 +1,4 @@
-//! Rosalia's activated attacks. Scatter remains at the initial target.
+//! Rosalia's activated attacks. Scatter follows its target until it is lost.
 //! Kinetic Charge acquires a blimp after deploying, then rides the target.
 const std = @import("std");
 const World = @import("../sim/world.zig").World;
@@ -26,10 +26,12 @@ pub fn fire(w: *World, slot: u32, id: u32, camo: bool) !void {
     const q = a.get(.missile).?;
     const owner = w.data.weapons[slot];
     var origin = owner.pos;
+    var victim: u32 = 0;
     var state = State{ .started = w.clock, .since = w.tick };
     if (q.area != null) {
         const i = target(w, slot, id, owner.pos, camo) orelse return;
         origin = w.bloons.items[i].pos;
+        victim = w.bloons.items[i].id;
     }
     var end = origin;
     if (q.charge != null) {
@@ -44,12 +46,13 @@ pub fn fire(w: *World, slot: u32, id: u32, camo: bool) !void {
         .attack = id,
         .weapon = slot,
         .pos = origin,
+        .target = victim,
         .origin = origin,
         .dir = .{},
         .inherit_camo = camo,
-        .height = owner.height,
+        .height = if (q.charge != null) 251 else owner.height,
         .ttl = a.lifetime,
-        .pierce = 1,
+        .pierce = if (q.charge != null) 9999999 else 1,
         .radius = a.radius,
         .step = 0,
         .motion = .{ .missile = state, .end = end },
@@ -76,6 +79,11 @@ pub fn advance(self: *State, w: *World, shot: *Shot, q: Spec) !bool {
     shot.elapsed += 1;
     shot.ttl -|= 1;
     if (q.area) |area| {
+        if (w.indexOf(shot.target)) |i| {
+            const b = &w.bloons.items[i];
+            shot.pos = b.pos;
+            shot.motion.end_z = @import("../bloons/geometry.zig").height(b, w);
+        } else shot.height = shot.motion.end_z;
         // CheckEffectsAndProjectile (fce3c0) uses a strict comparison
         // against the initial delay, so the first pulse is one interval later.
         const age = w.clock -| self.started;
@@ -85,7 +93,7 @@ pub fn advance(self: *State, w: *World, shot: *Shot, q: Spec) !bool {
             const dir = Vec.forward(rng.single() * 360);
             const v = shot.pos.add(dir.scaled(rng.single() * q.spread));
             const origin = Vec{ .x = @trunc(v.x * 1000) / 1000, .y = @trunc(v.y * 1000) / 1000 };
-            const order = projectiles.Emission{ .weapon = shot.weapon, .attack = q.payload, .pos = origin, .height = shot.height };
+            const order = projectiles.Emission{ .weapon = shot.weapon, .attack = q.payload, .pos = origin, .height = w.data.terrain.elevation(origin) };
             try order.release(w);
             self.emitted += 1;
         }
@@ -96,12 +104,13 @@ pub fn advance(self: *State, w: *World, shot: *Shot, q: Spec) !bool {
     const age = w.tick -| self.since;
     if (self.health == 0 and age < q.delay) {
         const t = @as(f32, @floatFromInt(age)) / @as(f32, @floatFromInt(q.delay));
-        shot.pos = shot.origin.add(shot.motion.end.sub(shot.origin).scaled(@sin(t * std.math.pi / 2.0)));
+        shot.pos = shot.origin.add(shot.motion.end.sub(shot.origin).scaled(@import("../core/trig.zig").sincos(t * (std.math.pi / 2.0)).sin));
         return true;
     }
     if (shot.target == 0) {
         const i = target(w, shot.weapon, shot.attack, shot.pos, shot.inherit_camo) orelse return shot.ttl != 0;
         shot.target = w.bloons.items[i].id;
+        return true;
     }
     const index = w.indexOf(shot.target) orelse return explode(self, w, shot, q, self.health);
     const b = &w.bloons.items[index];
@@ -111,7 +120,7 @@ pub fn advance(self: *State, w: *World, shot: *Shot, q: Spec) !bool {
     const radius = layer.radius + shot.radius;
     if (self.health == 0 and diff.len2() > radius * radius) {
         const distance = @sqrt(diff.len2());
-        shot.dir = diff.scaled(1 / distance);
+        shot.dir = .{ .x = diff.x / distance, .y = diff.y / distance };
         shot.pos = shot.pos.add(shot.dir.scaled(@min(distance, charge.speed / 60)));
         return true;
     }

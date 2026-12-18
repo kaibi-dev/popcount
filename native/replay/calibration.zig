@@ -214,6 +214,24 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
             try checkPhoenix(a, m, key, row);
             continue;
         }
+        const Companion = @import("../towers/heroes/hero.zig").Companion;
+        if (key >= Companion.base) {
+            const c = Companion.find(m, key) orelse return error.MissingCompanion;
+            const sauce = std.mem.startsWith(u8, c.name, "HotSauceCreature");
+            const family = if (sauce) "HotSauceCreature" else if (std.mem.eql(u8, c.name, "SpiritTower")) "Spirit-Tower" else if (std.mem.eql(u8, c.name, "DroneSwarmDrone")) "Drone" else if (std.mem.eql(u8, c.name, "UCAVPerma")) "UCAV" else c.name;
+            if (!row.get("model").is(c.name) or !row.get("tower").is(family)) return error.TowerModelMismatch;
+            try check("owner", m.data().player, try row.read(i64, "owner"));
+            try check("tiers", [3]u32{ if (sauce) (if (std.mem.endsWith(u8, c.name, "V2")) @as(u32, 2) else 1) else 0, 0, 0 }, try row.get("tiers").decode(a, [3]u32));
+            try check("x", c.pos.x, try row.read(f32, "x"));
+            try check("y", c.pos.y, try row.read(f32, "y"));
+            try check("damageDealt", c.damage, try row.read(u64, "damageDealt"));
+            try check("pops", c.pops, try row.read(u64, "pops"));
+            try check("range", c.range, try row.read(f32, "range"));
+            try check("camo", c.camo, try row.flag("camo"));
+            try check("target", c.mode, try row.read(@import("../catalog/model.zig").Target, "target"));
+            for ([_]Text{ "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
+            continue;
+        }
         if (key >= wards.Ward.base) {
             const w = if (m.world) |*w| w else return error.MissingWorld;
             const unit = wards.find(w, key) orelse return error.MissingWard;
@@ -349,9 +367,29 @@ fn resolveAction(m: *const sim.Match, ids: *const evidence.Ids, state: Node, com
     return action;
 }
 
+fn bindCompanions(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: Node) !void {
+    for (try after.items("towers")) |row| {
+        const raw = try row.read(i64, "id");
+        if (ids.contains(raw)) continue;
+        const w = if (m.world) |*world| world else return error.MissingWorld;
+        for (0..w.data.firing) |i| {
+            const c = @import("../towers/heroes/hero.zig").Companion.get(m, i) orelse continue;
+            if (!row.get("model").is(c.name)) continue;
+            var bound = ids.valueIterator();
+            while (bound.next()) |key| {
+                if (key.* == c.key) break;
+            } else {
+                try ids.put(a, raw, c.key);
+                break;
+            }
+        } else return error.MissingCompanion;
+    }
+}
+
 fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Decision, after: Node) !void {
     switch (command.op) {
         .place => try recordPurchase(a, m, ids, after),
+        .item => try bindCompanions(a, m, ids, after),
         .sell, .upgrade, .paragon, .ability => {
             // BloodSacrifice.Activate (114aea0) removes the target immediately.
             if (command.op == .ability and command.target == null) return;
@@ -488,6 +526,7 @@ const DuringRunner = struct {
     m: *sim.Match,
     ids: *evidence.Ids,
     pending: *Pending,
+    retired: *evidence.Ids,
     state: *Node,
     events: []const Node,
     index: usize = 0,
@@ -511,6 +550,25 @@ const DuringRunner = struct {
             if (self.private) try self.pending.capture(self.a, self.m, self.ids, action);
             try self.m.apply(action);
             const after = try event.need("after");
+            // UCAV.Activate (11a1af0) immediately replaces the permanent
+            // flyer. Retire its opaque ID before the new weapon can fire.
+            if (command.op == .ability) for (self.m.abilities.children.items) |child| {
+                if (child.pending or child.birth != self.m.clock) continue;
+                const t = self.m.tower(child.owner) orelse continue;
+                if (self.m.profile(t).drones == null) continue;
+                try self.m.ensureBound();
+                const Companion = @import("../towers/heroes/hero.zig").Companion;
+                var entries = self.ids.iterator();
+                while (entries.next()) |entry| {
+                    const key = entry.value_ptr.*;
+                    if (key < Companion.base or Companion.find(self.m, key) != null) continue;
+                    const raw = entry.key_ptr.*;
+                    try self.retired.put(std.heap.smp_allocator, raw, key);
+                    _ = self.ids.remove(raw);
+                }
+                try bindCompanions(self.a, self.m, self.ids, after);
+                break;
+            };
             try trackIds(self.a, self.m, self.ids, command, after);
             try bindPhoenix(self.a, self.m, self.ids, after);
             self.state.* = after;
@@ -595,15 +653,18 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
         const during: []const Node = if (step.has("during")) try step.items("during") else &.{};
         if (during.len != 0 and command.op != .start) return error.UnexpectedDuringActions;
         if (file != null and command.op == .start) {
-            var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .pending = &pending, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
+            var runner = DuringRunner{ .retired = &stream.retired, .a = a, .m = m, .ids = &ids, .pending = &pending, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
             const report = try stream.check(a, m, &ids, if (during.len != 0) runner.hook() else null);
             if (runner.index != during.len) return error.MissedDuringAction;
             try reports.append(a, report);
             if (selections) |list| list[i - 1].idle = m.tick - before - report.ticks;
         } else {
-            try m.apply(action);
+            if (private and command.op == .item) {
+                try m.geraldo.purchase(m, action.path, action.pos, false);
+                try m.ensureBound();
+            } else try m.apply(action);
             if (during.len != 0) {
-                var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .pending = &pending, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
+                var runner = DuringRunner{ .retired = &stream.retired, .a = a, .m = m, .ids = &ids, .pending = &pending, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
                 for (during) |event| {
                     const when = try event.read(u32, "tick");
                     if (when < m.tick) return error.DuringTickMismatch;

@@ -185,7 +185,6 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         self.single_out = null;
     };
     if (self.magus) |*s| s.advance(self.clock);
-    if (self.corvus) |*manager| try @import("../towers/heroes/corvus.zig").advance(manager, self);
     try collisionsPass(self, false);
     if (self.economy.pickups.items.len != 0 and self.shots.items.len != 0) {
         try self.process_list.syncShots(self.shots.items);
@@ -243,8 +242,11 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         // FireFromAirUnit.EmitPosition/EmitRotation (f9c9e0/f9caf0)
         // read the live transform. The controller fires before path
         // or target-facing heli movement, then sibling weapons fire.
+        if (w.air != model.none and w.controller and (self.data.aircraft[w.air].drone != null or (w.slot == @import("../towers/subtower.zig").Phoenix.slot and self.data.aircraft[w.air].plane != null))) {
+            if (try @import("../towers/air/drones.zig").initialize(self, i)) continue;
+        }
         const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or (w.slot == 0 and self.data.aircraft[w.air].hover != null) or self.attack(w.attack).has(.rotate_air_unit));
-        defer if (path_controller) air.advance(&self.aircraft[w.air], self, w.*);
+        defer if (path_controller and (cycle.child == .absent or cycle.companion.born == null)) air.advance(&self.aircraft[w.air], self, w.*);
         // TowerCreateTower registers the permanent flyer during the
         // first pass. Mid-round purchases already have a process slot.
         if (cycle.child != .absent or (w.air != model.none and self.data.aircraft[w.air].circle != null and
@@ -298,6 +300,9 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             }
         }
     }
+    // SpiritTowerMovement.Process (10c8ba0) is registered after
+    // existing towers and uses the new collision survivors.
+    if (self.corvus) |*manager| try @import("../towers/heroes/corvus.zig").advance(manager, self);
     if (farm < self.economy.production.len) try economy.produceBefore(self, &farm, null);
     self.targets.range.enabled = false;
     if (self.data.streams) |s| try @import("../combat/streams.zig").advance(s, self);
@@ -453,9 +458,11 @@ fn process(self: *World, comptime between_rounds: bool) !void {
             .child_weapon => |i| {
                 if (i == model.none or self.cycles[i].child != .ready) continue;
                 const slot = self.data.weapons[i];
+                const plane = slot.air != model.none and slot.controller and self.data.aircraft[slot.air].plane != null and self.cycles[i].companion.born != null;
+                defer if (plane) air.advance(&self.aircraft[slot.air], self, slot);
                 if (slot.air != model.none) {
                     const wing = &self.aircraft[slot.air];
-                    if (slot.controller and self.cycles[i].plane == null) air.advance(wing, self, slot);
+                    if (!plane and slot.controller and self.cycles[i].plane == null) air.advance(wing, self, slot);
                     if (wing.parked) continue;
                 }
                 try weapon.advance(&self.cycles[i], self, i, null);

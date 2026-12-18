@@ -141,7 +141,9 @@ fn jetVolley(self: *Cycle, world: *World, source: model.Weapon, index: u32, base
     var w = source;
     if (side == 1) w.attack = base.value(.other);
     const counter = &self.jet_count[side];
-    counter.* +%= 1;
+    // DuplicateProjectilePerEmit (f98000) counts both grenade emissions
+    // during Flight Boost. The laser's swap counter advances once.
+    counter.* +%= if (side == 1 and world.data.aircraft[source.air].jet.?.boost) @as(u32, 2) else 1;
     const cfg = world.attack(w.attack);
     if (cfg.value(.alternate) != model.none and counter.* % cfg.value(.swap_every) == 0) w.attack = cfg.value(.alternate);
     const a = world.attack(w.attack);
@@ -150,7 +152,7 @@ fn jetVolley(self: *Cycle, world: *World, source: model.Weapon, index: u32, base
         for (0..q.count) |n| {
             var extra = emit(world, w, index, a, target, offset, self.volley, 0, .{});
             const f = @as(f32, @floatFromInt(n)) / @as(f32, @floatFromInt(@max(1, q.count - 1)));
-            extra.dir = extra.dir.rotated((f - 0.5) * q.angle);
+            extra.dir = extra.dir.rotated(-0.5 * q.angle).rotated(f * q.angle);
             try world.addShot(extra);
         }
     };
@@ -621,7 +623,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     // SpawnDart observes animationStartedAt after Process clears it.
     const owner = if (self.plane) |plane| plane.key else if (self.sentry != model.none) @import("sentry.zig").key(self.sentry) else @import("subtower.zig").Phoenix.weaponOwner(w, world.data.aircraft);
-    try world.fires.append(world.alloc, .{ .owner = owner, .attack = w.attack, .rate = rate.period, .offset = a.animation, .last = self.last_emission });
+    try world.fires.append(world.alloc, .{ .companion = if (self.companion.born != null and (w.air != model.none or w.orbit != null)) index else model.none, .owner = owner, .attack = w.attack, .rate = rate.period, .offset = a.animation, .last = self.last_emission });
     if (w.ammo != 0) {
         self.spent_ammo += 1;
         if (self.spent_ammo >= w.ammo) world.rebind = true;
@@ -965,9 +967,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // emitted projectile from the resulting position.
     const circular = a.airborne and world.data.aircraft[w.air].circle != null;
     const fixed_display = w.grave != model.none and world.data.graves[w.grave].prince;
+    const companion_plane = a.airborne and world.data.aircraft[w.air].plane != null and world.cycles[slot].companion.born != null;
     // EmissionClosestOffset.Emit (f29820) adds the rotated XYZ marker
     // directly, without projecting its height onto the camera plane.
-    const side = if (closest_marker) (Vec{ .x = eject[0], .y = eject[1] }).rotated(rotation) else ejectOffset(if (fixed_display) .{ .y = 1 } else if (circular) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
+    const side = if (closest_marker) (Vec{ .x = eject[0], .y = eject[1] }).rotated(rotation) else ejectOffset(if (fixed_display) .{ .y = 1 } else if (circular or companion_plane) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
     // RandomTargetSpread.Emit (f3d0d0) passes its rotated marker to
     // BaseEmit directly. Without markers it uses the world eject point.
     const origin = if (a.get(.attack_origin)) |q| (if (q.eject) localOrigin(world, w, a) else w.pos) else w.pos;
@@ -988,7 +991,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     if (a.has(.spread) or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.flags.use_air_rotation)) {
         // ArcEmission.GetDirection (f27180) starts from the attack's
         // transform, independently of FireFromAirUnit's eject transform.
-        const facing = if (air_arc and (circular or a.flags.use_air_rotation)) world.aircraft[w.air].angle else if (air_arc and (a.continuous or fighter)) a.mount + a.bearing else rotation;
+        const facing = if (air_arc and companion_plane) point.sub(w.pos).rotation() else if (air_arc and (circular or a.flags.use_air_rotation)) world.aircraft[w.air].angle else if (air_arc and (a.continuous or fighter)) a.mount + a.bearing else rotation;
         dir = if (!a.flags.arc_emission and a.arc_step != 0 and a.has(.seek) and a.get(.seek).?.pursuit != null)
             Vec.forward(adoraBearing(facing, a.arc_step, a.count, i))
         else
@@ -1036,7 +1039,13 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
     const start = launch(world, w, slot, a, b, offset, volley, i, roll);
     const point = b.pos.add(offset);
     var pos = start.pos;
-    const ttl = a.duration(&world.rng);
+    var ttl = a.duration(&world.rng);
+    // Aircraft spawned inside Etienne's auras extend TravelStrait
+    // (101c890). The launch tick counts toward total flight.
+    if (a.airborne and world.aircraft[w.air].drone.range_scale != 1) {
+        const duration: f32 = @floatFromInt(ttl + 1);
+        ttl = @as(u32, @intFromFloat(duration * world.aircraft[w.air].drone.range_scale)) - 1;
+    }
     const dir = if (a.value(.zero_rotation)) Vec{ .y = 1 } else start.dir;
     // Emission.BaseEmit (f2dd80) raises the eject point to the target's
     // underlying surface. On a split, the position can still carry the

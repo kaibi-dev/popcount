@@ -99,7 +99,7 @@ pub fn advance(world: *World, shot: *Shot, rule: Rule) !void {
         shot.ttl = 0;
         return;
     }
-    try bolt.chain.reserved.appendSlice(world.alloc, ids[0..count]);
+    for (ids[0..count]) |id| try bolt.chain.reserve(world.alloc, id, world.next_bloon);
     shot.target = ids[0];
     shot.motion.offset = .{};
     for (ids[1..count], offsets[1..count]) |id, shift| {

@@ -108,6 +108,15 @@ pub const Drones = struct {
         quiet: u32 = 0,
         outside: u32 = 0,
         reposition: u32 = 0,
+        idle_frames: u32 = 0,
+        has_target: bool = false,
+        swarm: bool = false,
+        formation_size: usize = 0,
+        ordinal: u5 = 0,
+        entered: [32]u32 = @splat(0),
+        range_scale: f32 = 1,
+        moving: bool = false,
+        before: @import("../../core/track.zig").Vec = .{},
     };
 };
 

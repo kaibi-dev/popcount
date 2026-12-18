@@ -5,6 +5,77 @@ const Match = @import("../../sim/match.zig").Match;
 const Tower = @import("../../sim/match.zig").Tower;
 pub const Spec = @import("../../catalog/types/hero.zig").Spec;
 
+const model = @import("../../catalog/model.zig");
+const Vec = @import("../../core/track.zig").Vec;
+
+// Child damage rolls up to the parent. Each aircraft has its own cycle,
+// while its ground tower stays at the parent's position.
+pub const Companion = struct {
+    pub const base = 0x600000000;
+    key: i64,
+    parent: i64,
+    name: []const u8,
+    pos: Vec,
+    damage: u64,
+    pops: u64,
+    mode: model.Target,
+    range: f32,
+    camo: bool,
+    index: usize,
+
+    pub fn get(m: *const Match, index: usize) ?Companion {
+        const w = if (m.world) |*world| world else return null;
+        if (index >= w.data.firing) return null;
+        const slot = w.data.weapons[index];
+        const stats = w.cycles[index].companion;
+        const born = stats.born orelse return null;
+        if (born > w.tick) return null;
+        const t = m.tower(slot.owner) orelse return null;
+        var child = Companion{ .key = base + @as(i64, born) * 0x100000 + t.id * 64, .parent = t.id, .name = undefined, .pos = slot.pos, .damage = stats.damage, .pops = stats.pops, .mode = .Pursuit, .range = t.range, .camo = w.attack(slot.attack).camo, .index = index };
+        if (w.corvus) |*c| if (index == c.slot) {
+            child.name = "SpiritTower";
+            child.pos = c.spirits[0].pos;
+            child.mode = .Strong;
+            child.camo = c.sight();
+            return child;
+        };
+        if (slot.orbit) |o| {
+            for (m.geraldo.units.items) |u| {
+                if (u.key != slot.slot or u.kind != .BottleHotSauce) continue;
+                child.key += 33;
+                child.name = u.version.tower;
+                child.mode = slot.mode;
+                child.range = w.attack(slot.attack).reach;
+                child.camo = born < w.tick and t.camo;
+                if (born < w.tick) child.pos = slot.pos.add(o.offset).add(w.cycles[index].orbit.scaled(o.radius));
+                return child;
+            }
+            return null;
+        }
+        if (slot.air != model.none and w.data.aircraft[slot.air].drone != null) {
+            const swarm = slot.slot >= @import("../air/drones.zig").Swarm.base;
+            child.key += @as(i64, (slot.slot % 0x100000) / 64) + (if (swarm) @as(i64, 16) else 0);
+            if (swarm) child.range *= w.aircraft[slot.air].drone.range_scale;
+            child.name = if (swarm) "DroneSwarmDrone" else "Drone";
+        } else if (m.profile(t).drones != null) {
+            child.key += 32;
+            child.name = if (slot.slot == @import("../subtower.zig").Phoenix.slot) "UCAVPerma" else "UCAV";
+            child.mode = .Centered;
+            child.range = 0;
+        } else return null;
+        return child;
+    }
+
+    pub fn find(m: *const Match, key: i64) ?Companion {
+        const w = if (m.world) |*world| world else return null;
+        for (0..w.data.firing) |i| {
+            const c = get(m, i) orelse continue;
+            if (c.key == key) return c;
+        }
+        return null;
+    }
+};
+
 pub const Observation = struct {
     level: u32,
     maxLevel: u32 = 20,
@@ -42,6 +113,9 @@ pub const Player = struct {
 
     pub fn created(player: *Player, m: *Match, t: *Tower, restored: bool) !void {
         const h = m.profile(t).hero orelse return;
+        if (!restored) if (m.profile(t).aircraft) |cfg| {
+            if (cfg.jet != null) @import("../air/jet.zig").initializeMover(&m.rng);
+        };
         const inject = !restored and !player.placed and h.levels > 0;
         player.placed = true;
         // HeroXPBonus.OnTowerCreated (1251530) updates the entire hero pool.

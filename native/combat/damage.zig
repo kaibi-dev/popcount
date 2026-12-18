@@ -147,6 +147,15 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     const properties = b.properties(layer);
     const boss_blocked = b.encounter != model.none and @import("../boss/runtime.zig").blocked(world, b, shot.weapon);
     if (properties & a.immune != 0 or boss_blocked) {
+        // AddBehaviorToBloon.Collide (fa6400) tests WillDamageBloon
+        // only for applyOnlyIfDamaged. A fire-immune Purple can carry
+        // a pending burn into its susceptible children.
+        if (!boss_blocked) for (a.effects) |id| {
+            const spec = &world.data.effects[id];
+            if (spec.kind != .AddBehaviorToBloonModel or spec.on_damage) continue;
+            if (spec.chance > 0 and (!eval.allows(spec.filter, layer, b, world) or world.rng.double() > spec.chance)) continue;
+            try status.attachFromShot(world, b, id, shot.weapon, shot.elapsed, a);
+        };
         if (b.encounter != model.none and !b.invulnerable) @import("../boss/runtime.zig").rejected(world, b, shot.weapon);
         // Projectile.CollideBloon (fb0f30) spends pierce even when
         // Bloon.Damage (12ef7f0) rejects damage without depleting the shot.
@@ -281,10 +290,6 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     if (world.bloons.items[target].hp != 0) {
         for (a.value(.winds)) |wind| try @import("impact.zig").blowGroup(world, &world.bloons.items[target], world.bloons.items[first_child..], wind);
     }
-    // Galvanized.Stun calls Bloon.Damage separately. The momentum cap
-    // in OnBloonDamaged (1045600) applies independently to each call.
-    const momentum = world.data.weapons[shot.weapon].momentum;
-    const before_stun = world.cycles[shot.weapon].damage;
     if (stun_damage != 0 and world.bloons.items[target].id == hit_id and world.bloons.items[target].hp != 0) {
         try degrade(world, shot, target, shot.attack, shot.weapon, stun_damage, &.{});
     }
@@ -302,15 +307,6 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
             const cycle = &world.cycles[shot.weapon];
             const quantity = if (c.on_damage) cycle.damage - before else cycle.pops - pops;
             @import("../towers/scrapper.zig").collect(world, collector, a, &world.bloons.items[target], hit_id, c.per_layer, quantity);
-        }
-    }
-    if (momentum != model.none) {
-        const total = world.cycles[shot.weapon].damage;
-        if (stun_damage == 0) {
-            world.momentum[momentum].hit(total - before);
-        } else {
-            world.momentum[momentum].hit(before_stun - before);
-            if (total > before_stun) world.momentum[momentum].hit(total - before_stun);
         }
     }
 }
@@ -363,6 +359,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             cycle.pops = before;
         }
     };
+    var used: u32 = 0;
     var paid: u32 = 0;
     const work = &world.branches;
     work.start(target, amount);
@@ -386,6 +383,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             enemy.revived = false;
         }
         const taken = @min(points, enemy.hp);
+        if (task.index == target) used += taken;
         enemy.hp -= taken;
         if (enemy.restored == 0 and !enemy.unpaid) cycle.damage += taken;
         if (enemy.hp > 0) continue;
@@ -459,6 +457,11 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             }
         }
     }
+    // RecieveDamage (12f43d0) passes damageUsed to OnBloonDamaged
+    // (12f5d20), independently of the non-regrow credit for all siblings.
+    // Apply the cap once per damage call, including Galvanized's stun.
+    const momentum = world.data.weapons[slot].momentum;
+    if (momentum != model.none) world.momentum[momentum].hit(used);
     if (birth != model.none) finishZombie(world, target, first_child, source_layer, birth);
     if (cycle.pops != before) {
         const root = &world.bloons.items[target];

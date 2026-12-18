@@ -306,7 +306,17 @@ pub const Bank = struct {
                 .ricochet => if (slots.bounce == null and (v.step > 0 or v.instant)) {
                     slots.bounce = effect.bounce.?.*;
                 },
-                .speed => v.step += v.step * n,
+                // ProjectileSpeedSupport.Mutate (10ad450) skips
+                // RandomRangeTravelStrait's separate speedFrames (ffa610).
+                .speed => if (slots.random_range == null) {
+                    // TravelStraitModel.set_Speed (1550300) converts
+                    // units per second to per-frame travel last.
+                    const frame: f32 = 1.0 / 60.0;
+                    const speed = v.step / frame;
+                    const whole = @round(speed);
+                    const base_speed = if (whole * frame == v.step) whole else speed;
+                    v.step = (base_speed + base_speed * n) * frame;
+                },
                 .attackCollision => {
                     // AttackCollisionMutator.Mutate (1149b10).
                     v.through = true;
@@ -450,6 +460,21 @@ pub const Bank = struct {
         return index;
     }
 };
+
+test "Primary Training scales straight speed before frame conversion and skips cluster travel" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var bank = Bank{};
+    const straight = Attack{ .step = 4, .lifetime = 30, .damage = 1, .pierce = 1, .radius = 1, .period = 30, .reach = 10, .camo = false, .sees_camo = false };
+    var cluster = straight;
+    cluster.behaviors = &.{.{ .random_range = .{ 22, 40, 240 } }};
+    const base = [_]Attack{ straight, cluster };
+    const buff = [_]Effect{.{ .kind = .speed, .value = 0.25 }};
+    const tack = try bank.derive(arena.allocator(), &base, 0, .{}, &buff);
+    const bomb = try bank.derive(arena.allocator(), &base, 1, .{}, &buff);
+    try std.testing.expectEqual(@as(f32, 5.0000005), bank.get(&base, tack).step);
+    try std.testing.expectEqual(cluster.step, bank.get(&base, bomb).step);
+}
 
 test "Shinobi stacks use the first same-name projectile for base pierce" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

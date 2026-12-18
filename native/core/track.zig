@@ -43,10 +43,10 @@ pub const Vec = extern struct {
         return .{ .x = dir.y * a.x + dir.x * a.y, .y = dir.y * a.y - dir.x * a.x };
     }
     pub fn randomOffset(rng: *@import("random.zig").Stream, radius: f32) Vec {
-        // Vector3.RandomOffsetFromRadius multiplies direction by the
-        // distance fraction before scaling by the supplied radius.
-        const distance = rng.single();
-        return (Vec{ .x = distance }).rotated(rng.single() * 360).scaled(radius);
+        // Vector3.RandomOffsetFromRadius (1287b90) rounds the sampled
+        // radius before multiplying by either direction component.
+        const distance = rng.single() * radius;
+        return (Vec{ .x = distance }).rotated(rng.single() * 360);
     }
     pub fn angleTo(a: Vec, b: Vec) f32 {
         const r1 = bearing(a.y, a.x);

@@ -158,7 +158,14 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         if (t.kind == .exhaust_fraction and ref.id != 0) spawn_z = @max(spawn_z, flight.surface(ref, world));
         if (t.scatter_radius > 0) p = p.add(Vec.randomOffset(&world.rng, t.scatter_radius));
         if (t.target_position) {
-            if (world.indexOf(self.target)) |found| p = world.bloons.items[found].pos.add(self.motion.offset);
+            if (world.indexOf(self.target)) |found| {
+                const b = &world.bloons.items[found];
+                p = b.pos.add(self.motion.offset);
+                spawn_z = geometry.height(b, world);
+            } else if (a.instantWrapper() != null) {
+                p = self.origin;
+                spawn_z = self.motion.start_z;
+            }
         }
         if (t.direct_contact and enemy != null) target[0] = enemy.?.id;
         // Vector2.get_Rotation (1285b20) converts the single-precision
@@ -175,7 +182,10 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
             world.cycles[self.weapon].heading
         else
             0;
-        if ((child.has(.bound) or (child.only_target and a.follow_target)) and world.indexOf(self.target) != null) target[0] = self.target;
+        // CreateProjectileOnExpire.Expired (fca970) forwards the parent
+        // bloon even when the child spawns at the projectile's position.
+        const inherit = child.has(.bound) or (child.only_target and (a.follow_target or event == .expire));
+        if (inherit and world.indexOf(self.target) != null) target[0] = self.target;
         if (t.kind == .grow and event == .blocker) p = p.sub(self.dir.scaled(a.blocker * 3));
         var radius = child.radius;
         var pierce = child.pierce;
@@ -223,7 +233,12 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
             world.next_shot += 1;
             shot.inherit_camo = self.inherit_camo;
             if (t.kind == .contact and enemy != null) shot.retainTarget(child, flight.capture(&enemy.?, world));
-            if (t.kind == .exhaust_fraction) shot.retainTarget(child, ref);
+            if (t.kind == .exhaust_fraction and child.triggers.len != 0) {
+                // BaseEmit (f2dd80) samples the target again for each
+                // generation, including its current layer elevation.
+                const fresh = if (flight.live(ref, world)) |j| flight.capture(&world.bloons.items[j], world) else ref;
+                shot.retainTarget(child, fresh);
+            }
             if (child.get(.line)) |line| {
                 var beam = @import("line.zig").State{};
                 try @import("line.zig").emit(&beam, world, line, &shot, p, p.add(shot.dir.scaled(400)));
@@ -531,8 +546,11 @@ pub fn travel(self: *Shot, world: *World) !void {
     // Instant.Process (fe79d0) uses Target.Position, which includes
     // the selected collision circle. A fixed target is sampled once.
     if (a.instantWrapper()) |instant| {
-        if (!instant.fixed or self.elapsed == 0) {
-            if (world.indexOf(self.target)) |i| {
+        // Age.Process (fac0c0) expires before Instant updates the
+        // transform, so the explosion sees the last completed position.
+        if (self.ttl > 1 and (!instant.fixed or self.elapsed == 0)) {
+            const live = world.indexOf(self.target);
+            if (live) |i| {
                 const target = world.bloons.items[i];
                 self.motion.end = target.pos.add(self.motion.offset);
                 self.motion.end_z = geometry.height(&target, world);
@@ -542,6 +560,17 @@ pub fn travel(self: *Shot, world: *World) !void {
             }
             self.pos = self.motion.end;
             if (!instant.ignore_z) self.height = self.motion.end_z;
+            // SpawnEffect (fc6540) writes GetPositionOfTarget (fb2130)
+            // for one frame, leaving Instant's last live position intact.
+            // PCAT 117 omits the visual timer. The ballistic missile has
+            // a target-position expiry and plays the effect halfway.
+            if (live == null and !instant.fixed and self.elapsed + 1 == a.lifetime / 2) {
+                for (a.triggers) |t| if (t.target_position) {
+                    self.pos = self.origin;
+                    self.height = self.motion.start_z;
+                    break;
+                };
+            }
         }
     } else if (a.at_target and a.only_target and !a.has(.arrival)) {
         if (world.indexOf(self.target)) |i| {

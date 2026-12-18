@@ -15,6 +15,15 @@ const Vec = track.Vec;
 pub const Signal = @import("../catalog/types/projectiles.zig").Weapon.Signal;
 pub const Fire = @import("../sim/state/weapon.zig").Fire;
 
+test "Mortar spread rounds the sampled radius before rotation" {
+    var rng = @import("../core/random.zig").Stream.init(424242);
+    // RandomTargetSpread.Emit on the first volley of the micro capture.
+    for (0..36) |_| _ = rng.next();
+    const offset = Vec.randomOffset(&rng, 18);
+    try std.testing.expectEqual(@as(f32, 3.4812064), offset.x);
+    try std.testing.expectEqual(@as(f32, 10.161585), offset.y);
+}
+
 const Target = struct {
     lost_during_windup: bool = false,
     retained: EmissionTarget = .{},
@@ -252,6 +261,10 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     if (a.get(.line)) |line| self.beam.advance(line.speed);
     const control = if (w.control != model.none) &world.controls[w.control] else null;
+    // SetTargetPosition (111d130) supplies the pointer override.
+    // Mortar's first volley at the new point uses one SmoothDampAngle
+    // step (110b270), even when the aim changed during reload.
+    if (w.mode == .TargetSelectedPoint and a.has(.dispersion) and self.pending == null and self.ready > world.tick) return;
     var fixed = if (a.value(.turn) != 0 and w.mode != .TargetIndependant)
         @import("supply.zig").follow(control orelse return error.MissingPointer, world, w, a)
     else if (w.activation) |trigger|
@@ -906,6 +919,7 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
         shot.motion.end_z = if (a.has(.dispersion)) end_height else b.height;
     }
     if (a.instantWrapper() != null) {
+        shot.motion.start_z = b.height;
         shot.motion.end = point;
         shot.motion.end_z = b.height;
     }

@@ -314,7 +314,9 @@ fn targetOffset(b: *const Bloon, layer: Layer, w: model.Weapon, a: *const model.
     const shared = a.shared and sharedSight(world, w.owner, center, layer.camo, a.get(.emitters));
     if (layer.camo and !b.revealed and !a.camo and !shared) return null;
     const through = a.through or shared and a.value(.share_sight);
-    const unlimited = shared or a.global;
+    // TargetFirstSharedRange.GetTargets (11153e0) selects the global
+    // grid by attack range. Advanced Intel also sets the tower UI flag.
+    const unlimited = shared or (if (a.shared) a.reach > 999 else a.global);
     const height = w.height + a.eject[2];
     // Targetting.GetTargets (131ac50) takes the centre when the
     // containing path segment is both visible and in range. Only a blimp

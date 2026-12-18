@@ -61,7 +61,10 @@ pub const Economy = struct {
         if (amount == 0) return;
         const weapon = world.data.weapons[slot];
         if (!self.staging or weapon.sold or weapon.owner == 0) return self.receive(world, amount);
-        try self.staged.add(world.alloc, weapon.owner, amount);
+        // Carrier weapons share their parent's damage credit, but each
+        // plane has its own Tower.AddPoppedCash (d08c40) accumulator.
+        const owner = if (world.cycles[slot].plane) |plane| plane.key else weapon.owner;
+        try self.staged.add(world.alloc, owner, amount);
     }
 
     pub fn settle(self: *Economy, world: *World) void {

@@ -354,7 +354,6 @@ pub fn resolve(m: *Match) void {
                 .cooldown => t.cooldown += b.value,
                 .pop => t.pop += b.value,
                 .income => t.income = b.value,
-                .bankIncome => t.income *= 1 + b.value,
                 .elite => {
                     t.elite = b.value;
                     t.grantMode(p, .Elite);
@@ -414,6 +413,18 @@ pub fn resolve(m: *Match) void {
         }
     }
     @import("../economy/commerce.zig").resolve(m);
+}
+
+// BananaCashIncreaseSupport.Mutate (10129b0) adds to CashModel's
+// bonusMultiplier, independently of Monkey City's income multiplier.
+pub fn bankBonus(m: *const Match, t: *const Tower) !f32 {
+    const chosen = Selection.choose(m, t);
+    if (chosen.failure) |err| return err;
+    var bonus: f32 = 0;
+    for (chosen.items[0..chosen.count]) |b| {
+        if (b.kind == .bankIncome) bonus += b.value;
+    }
+    return bonus;
 }
 
 pub fn wrathStart(m: *const Match, t: *const Tower) f32 {

@@ -243,7 +243,15 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         try check("range", m.effectiveRange(t), try row.read(f32, "range"));
         try check("camo", m.canTargetCamo(t), try row.read(bool, "camo"));
         try check("canSell", t.sellable and !t.lifted, try row.read(bool, "canSell"));
-        if (row.has("cashEarned")) try check("cashEarned", t.earned, try row.read(f64, "cashEarned"));
+        // The private bridge serializes Tower.cashEarned and Bank.cash as
+        // single-precision values (Bank.Collect, 10206a0). Read their shortest
+        // decimal representation at the original precision, just like worth.
+        if (private) {
+            if (row.has("cashEarned")) try check("cashEarned", @as(f32, @floatCast(t.earned)), try row.read(f32, "cashEarned"));
+            if (m.profile(t).farm) |farm| {
+                if (d.setup.economy.farms[farm].bank != null and row.has("bank")) try check("bank", t.bank, try row.read(f32, "bank"));
+            }
+        } else if (row.has("cashEarned")) try check("cashEarned", t.earned, try row.read(f64, "cashEarned"));
         inline for (.{ "x", "y" }) |k| {
             const observed = try row.read(f64, k);
             if (@abs(@as(f64, @field(t.pos, k)) - observed) >= 0.01) return error.PositionMismatch;

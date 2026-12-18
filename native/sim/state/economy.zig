@@ -31,6 +31,8 @@ pub const Staged = struct {
 };
 
 pub const Economy = struct {
+    pub const Production = struct { account: usize, slot: u32, bonus: f32 };
+    production: []const Production = &.{},
     staging: bool = false,
     staged: Staged = .{},
     balances: []Balance,
@@ -50,7 +52,7 @@ pub const Economy = struct {
             if (arrival.samples.len < 2) return error.InvalidPickup;
         };
         for (input.pickups) |p| {
-            if (p.drop == null and p.trap == null and (p.farm >= input.farms.len or input.farms[p.farm].arrival == null)) return error.InvalidPickup;
+            if (p.drop == null and p.trap == null and (p.farm >= input.farms.len or input.farms[p.farm].bank != null)) return error.InvalidPickup;
         }
         var result = Economy{ .balances = try alloc.dupe(Balance, input.balances), .loans = try alloc.dupe(Loan, input.loans) };
         try result.pickups.appendSlice(alloc, input.pickups);

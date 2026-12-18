@@ -371,6 +371,7 @@ fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event
     }
     var next = active;
     for (world.economy.pickups.items) |pickup| {
+        if (pickup.trap == null) continue; // Farm shots are in the projectile factory.
         const full = pickup.projectile orelse continue;
         if (models and full.model.name.len == 0) return error.MissingProjectileName;
         const q = view.shots[next];

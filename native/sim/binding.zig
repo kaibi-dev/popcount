@@ -923,6 +923,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         try hexes.append(a, jump);
     };
     try slots.carry(&data);
+    const production = try money.bind(m, a, &slots.list, &data.economy);
     if (d.powers.len != 0) try @import("../powers/power_inventory.zig").bind(a, &slots.list, d.powers, slots.income);
     if (m.maps.power.device) |*actor| {
         actor.slot = none;
@@ -1015,6 +1016,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     w.squadrons = slots.groups.items;
     w.primordial = m.primordial;
     w.variants = m.bank.values.items;
+    w.economy.production = production;
     for (m.towers.items) |*t| if (m.profile(t).support.resistance) |r| {
         if (w.resistance == null or r.chance > w.resistance.?.chance) w.resistance = r;
     };

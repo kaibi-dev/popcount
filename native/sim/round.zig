@@ -111,7 +111,7 @@ pub fn idle(self: *World, end: u32) !void {
         for (self.aircraft, self.data.aircraft) |*state, cfg| if (state.jump != null) {
             @import("../towers/air/jet.zig").jump(state, cfg);
         };
-        if (self.economy.hasDrops()) economy.collect(&self.economy, self, true);
+        if (self.economy.hasDrops()) economy.collect(&self.economy, self, .idle);
         if (self.supplies.items.len != 0) try @import("../economy/resupply.zig").advance(self);
         for (self.blades) |*entry| try @import("../towers/abilities/blades.zig").advance(entry, self);
         try flyover(self);
@@ -187,6 +187,10 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
     if (self.magus) |*s| s.advance(self.clock);
     if (self.corvus) |*manager| try @import("../towers/heroes/corvus.zig").advance(manager, self);
     try collisionsPass(self, false);
+    if (self.economy.pickups.items.len != 0 and self.shots.items.len != 0) {
+        try self.process_list.syncShots(self.shots.items);
+        economy.collect(&self.economy, self, .farm);
+    }
     // The first proxy must reflect collision survivors. Otherwise two
     // survivors in one 7-unit bracket can tie behind a destroyed leader.
     if (self.data.firing > 0) {
@@ -197,10 +201,12 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
     if (self.hooks) |*hooks| try @import("../towers/grapple.zig").advanceManager(hooks, self);
     if (self.map_actor) |actor| try @import("../maps/map_actor.zig").advance(actor, self);
     if (self.frame == 1) try @import("../towers/supply.zig").roundSet(self);
+    var farm: usize = 0;
     weapons: for (self.weapon_order.slots) |i| {
         const cycle = &self.cycles[i];
         if (cycle.child != .absent) cycle.child = .paused;
         const w = &self.data.weapons[i];
+        if (farm < self.economy.production.len and i >= self.data.early) try economy.produceBefore(self, &farm, w.owner);
         // A special controller or an emission can move, split, or lift a
         // target before the next weapon. Only share the read-only prefix.
         if (self.targets.range.enabled and (self.fires.items.len != 0 or cycle.bird != null or
@@ -293,6 +299,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             }
         }
     }
+    if (farm < self.economy.production.len) try economy.produceBefore(self, &farm, null);
     self.targets.range.enabled = false;
     if (self.data.streams) |s| try @import("../combat/streams.zig").advance(s, self);
     if (self.check_psi) @import("../towers/heroes/psi.zig").cap(self);
@@ -608,7 +615,7 @@ pub fn advanceBound(self: *World, m: ?*const Match) !void {
     };
     if (self.recovery) |*q| @import("../bloons/leak.zig").advance(q, self);
     if (self.timers.len != 0) ability.advanceTimers(self);
-    if (self.data.economy.farms.len != 0 or self.economy.pickups.items.len != 0) try economy.advance(&self.economy, self);
+    if (self.economy.pickups.items.len != 0) economy.collect(&self.economy, self, .early);
     for (self.blades) |*entry| try @import("../towers/abilities/blades.zig").advance(entry, self);
     if (self.supplies.items.len != 0) try @import("../economy/resupply.zig").advance(self);
     for (self.squadrons) |*s| s.advance(self);
@@ -643,7 +650,7 @@ pub fn advanceBound(self: *World, m: ?*const Match) !void {
 // Keep the ordinary tick/flush/timer and round-end paths, including the tick
 // that crosses a factory epoch or actually reserves the next wave.
 fn emptyWave(w: *const World) bool {
-    return w.weapon_order.slots.len == 0 and w.bloons.items.len == 0 and w.shots.items.len == 0 and
+    return w.weapon_order.slots.len == 0 and w.economy.production.len == 0 and w.bloons.items.len == 0 and w.shots.items.len == 0 and
         w.cursor < w.data.schedule.len and w.data.schedule[w.cursor].frame > w.frame and
         w.created.items.len == 0 and w.process_list.active.items.len == 0 and w.process_list.pending.items.len == 0 and
         w.shot_factory.slots.items.len == 0 and w.shot_factory.epoch == w.tick / 60 and w.collisions.count == 0 and

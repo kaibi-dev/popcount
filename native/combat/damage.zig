@@ -330,6 +330,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     const initial = &world.bloons.items[target];
     if (initial.hp == 0) return;
     const source_layer = initial.layer;
+    const multiplier = initial.payout;
     // ExecuteDamageTask (12f1020) tests the incoming model once.
     // RecieveDamage (12f43d0) passes one distribution flag to the
     // stepper, which never rechecks immunity on intermediate children.
@@ -413,7 +414,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
         if (repeated) {
             enemy.restored -= 1;
         } else if (!enemy.unpaid) {
-            cash += layer.cash * enemy.payout;
+            cash += layer.cash;
             // DistributeCash.PostDegrade (1328e30) adds Trojan after the
             // round factor. StripChildren (154dc50) removes splits.
             if (enemy.trojan > 0) additive += enemy.trojan * @as(f32, @floatFromInt(layer.number));
@@ -543,7 +544,9 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             if (world.data.effects[e.spec].haunt) |rule| try @import("../towers/heroes/corvus.zig").popped(manager, world, rule, hit_position);
         };
     }
-    try world.economy.pop(world, slot, cash * world.data.weapons[slot].income + additive * world.data.economy.multiplier);
+    // DistributeCash.PostDegrade (1328e30) scales the complete damage
+    // result by round income before applying Syphon Funding, then Trojan.
+    try world.economy.pop(world, slot, cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier);
     var payout: f64 = 0;
     // ProjectileCreateShieldOnPop.OnBloonDegrade (ff7b20) pays for
     // degrades rather than damage, capped independently of mana shield.

@@ -2520,6 +2520,7 @@ test "phoenix pop cash widens independently of its parent's subtotal" {
     child.air = 0;
     child.slot = @import("../towers/subtower.zig").Phoenix.slot;
     w.data.weapons = &.{ parent, child };
+    w.cycles = try w.alloc.dupe(weapons.Cycle, &.{ w.cycles[0], w.cycles[0] });
     w.economy.staging = true;
     try w.economy.pop(&w, 0, 2);
     try w.economy.pop(&w, 1, 0.1);

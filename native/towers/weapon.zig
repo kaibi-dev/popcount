@@ -155,6 +155,10 @@ fn trackThrow(self: *Cycle, world: *World, w: model.Weapon, aim: bloon.Aim) void
     } else if (world.indexOf(aim.id)) |i| {
         self.last_bloon_pos = world.bloons.items[i].pos;
         self.heading = direction(world, w, self.last_bloon_pos.add(aim.offset)).rotation();
+        if (self.chassis) |*base| {
+            base.offset = self.heading - base.angle;
+            self.heading = base.angle + base.offset;
+        }
     }
 }
 
@@ -183,6 +187,7 @@ pub fn refreshRate(self: *Cycle, world: *const World, w: model.Weapon) void {
 // Only a stationary, bloon-targeting weapon can bypass fireAs on a range
 // miss. Special suppliers, controllers and off-hand pairs need their turn.
 pub fn ordinary(world: *const World, i: usize) bool {
+    if (world.cycles[i].chassis != null) return false;
     const w = &world.data.weapons[i];
     const a = world.attack(w.attack);
     if (i < world.data.early or w.air != model.none or w.variants != null or w.nest != null or
@@ -198,9 +203,53 @@ pub fn ordinary(world: *const World, i: usize) bool {
     return true;
 }
 
+// ChurchillBaseRotation.Process (1032f00) follows a snapshot of the
+// main turret's bearing, then pauses for MAX_PAUSE_TIME (1033460).
+fn turnChassis(self: *Cycle, clock: u32, active: bool) void {
+    const base = &self.chassis.?;
+    if (base.paused) |start| {
+        if (clock -| start > 240 and active) base.paused = null;
+        return;
+    }
+    const target = base.target orelse self.heading;
+    if (base.target == null and base.angle == target) return;
+    var delta = target - base.angle;
+    delta = std.math.clamp(delta - @floor(delta / 360) * 360, 0, 360);
+    if (delta > 180) delta -= 360;
+    const angle = if (@abs(delta) < 0.5) target else base.angle + std.math.clamp(delta, -0.5, 0.5);
+    base.angle = angle;
+    self.heading = angle + base.offset;
+    base.target = target;
+    if (angle == target or !active) {
+        base.target = null;
+        base.paused = clock;
+    }
+}
+
+test "Churchill turns toward a fixed bearing and carries a turret that lost its target" {
+    var cycle = Cycle{ .ready = 0, .volley = 0, .heading = -1, .chassis = .{ .offset = -1 } };
+    turnChassis(&cycle, 10, true);
+    try std.testing.expectEqual(-0.5, cycle.chassis.?.angle);
+    try std.testing.expectEqual(-1.5, cycle.heading);
+    turnChassis(&cycle, 11, true);
+    try std.testing.expectEqual(-1, cycle.chassis.?.angle);
+    try std.testing.expectEqual(-2, cycle.heading);
+    turnChassis(&cycle, 251, true);
+    try std.testing.expectEqual(11, cycle.chassis.?.paused.?);
+    turnChassis(&cycle, 252, false);
+    try std.testing.expectEqual(11, cycle.chassis.?.paused.?);
+    turnChassis(&cycle, 253, true);
+    try std.testing.expectEqual(null, cycle.chassis.?.paused);
+    turnChassis(&cycle, 254, true);
+    try std.testing.expectEqual(-1.5, cycle.chassis.?.angle);
+}
+
 pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !void {
     const w = &world.data.weapons[index];
     const attack = world.attack(w.attack);
+    if (self.chassis != null) {
+        turnChassis(self, world.clock, world.targets.preferred(.{ .last = false, .exclude_camo = false, .exclude_moab = false }) != model.none);
+    }
     if (attack.get(.orbit_display)) |display| try self.blades.process(world, index, display);
     // Rotation behaviors follow the frame target even during reload.
     if (self.tracked) |t| if (world.indexOf(t.id)) |j| {
@@ -457,13 +506,20 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     if (a.has(.rotate_air_unit) and b.index != null)
         @import("air/air.zig").faceTarget(world, w, a, b.pos.add(selected.offset));
     if (self.sentry != model.none and a.rotates and b.index != null) parent_rotation = self.sentry_rotation;
+    b.lost_during_windup = lost_during_windup;
+    if (self.chassis) |base| {
+        if (!lost_during_windup) parent_rotation = base.angle;
+    } else if (!w.controller and a.rotates) {
+        if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main| {
+            if (world.cycles[main].chassis) |base| parent_rotation = base.angle;
+        }
+    }
     if (parent_rotation) |base| {
         // RotateToTarget.ApplyRotation (110ce60) stores the local
         // angle first. UpdatePositionFromParent then adds the base.
         const heading = direction(world, w, b.pos.add(selected.offset)).rotation();
         b.rotation = base + (heading - base);
     }
-    b.lost_during_windup = lost_during_windup;
     // Target.IsValid (d06b60) rejects a reused object with a new ID.
     // ArriveAtTarget.SetTarget (fad7e0) still subscribes to that live
     // object before testing validity. Destruction before first travel
@@ -680,7 +736,10 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                     if (shot.pierce != 0) try projectile.trigger(&shot, world, .expire, null, false);
                     try projectile.trigger(&shot, world, .exhaust, null, false);
                 }
-                try world.flush();
+                // InstantDamageEmission.Process (f33bc0) on the cast
+                // turn leaves triggered children in the creation queue.
+                const on_cast = w.activation != null and w.activation.?.start == world.clock;
+                if (!on_cast or payload.triggers.len == 0) try world.flush();
             } else {
                 try world.addShot(shot);
             }
@@ -784,7 +843,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // once. Composing two unit vectors rounds the ejection point twice.
     const mounted = rotation + a.mount;
     var dir = Vec.forward(mounted);
-    if (a.has(.attack_origin)) {
+    if (a.has(.attack_origin) or (display != null and world.cycles[display.?].chassis != null)) {
         world.cycles[slot].heading = rotation;
     } else if (a.rotates and display != null) {
         world.cycles[display.?].heading = rotation;

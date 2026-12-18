@@ -64,6 +64,10 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
     // BloonManager.GetClosestTarget (1309fb0) takes the first valid
     // proxy in the closest segment. Ties follow Path.Process order.
     var candidates = if (brackets) |saved| world.factory.order(saved.len) else world.factoryOrder();
+    if (brackets != null and world.targets.prior_order.items.len != 0) {
+        candidates.slots = world.targets.prior_order.items;
+        candidates.tail = candidates.end;
+    }
     var off_track = false;
     while (candidates.next()) |i| {
         const b = &world.bloons.items[i];
@@ -273,13 +277,25 @@ pub fn select(self: Bounce, shot: *Shot, world: *const World, instant: bool) ?us
     shot.motion.bounces += 1;
     shot.motion.bounce_due = null;
     const search = Seek{ .distance = self.distance };
-    const brackets = if (self.delay != 0 and (!instant or world.attack(shot.attack).at_target)) world.brackets.items else null;
+    const use_path = if (self.delay == 0)
+        !instant and world.brackets.items.len != 0
+    else
+        !instant or world.attack(shot.attack).at_target;
+    const brackets = if (use_path) world.brackets.items else null;
     const i = closest(search, world, shot, self.minimum, self.nearest, brackets) orelse {
         if (self.expire or instant) shot.pierce = 0;
         return null;
     };
     const diff = world.bloons.items[i].pos.sub(shot.pos);
     shot.target = world.bloons.items[i].id;
+    // Retarget (ffdfe0) reuses the Target. Its bloon setter (d06c90)
+    // changes identity but preserves the original lastBloonPosition.
+    const ref = &shot.motion.emission_target;
+    if (ref.id != 0) {
+        ref.id = shot.target;
+        ref.slot = null;
+        ref.offset = world.data.layers[world.bloons.items[i].layer].heightOffset();
+    }
     shot.motion.offset = .{};
     const d = @sqrt(diff.len2());
     if (d > 0) shot.dir = .{ .x = diff.x / d, .y = diff.y / d };

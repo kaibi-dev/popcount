@@ -27,6 +27,7 @@ pub const ProcessList = struct {
     locked: bool = false,
     effect_order: u64 = 0,
     winds: Effects(@import("../catalog/types/impact.zig").Wind) = .{},
+    squeeze_immunity: Effects(u32) = .{},
     slow_zones: Effects(std.ArrayList(SlowZone)) = .{},
     // These are derived from each world's storage, including after a clone.
     bloons: Index = .{},
@@ -163,6 +164,7 @@ pub const ProcessList = struct {
             .locked = list.locked,
             .effect_order = list.effect_order,
             .winds = try list.winds.clone(a),
+            .squeeze_immunity = try list.squeeze_immunity.clone(a),
             .slow_zones = zones,
         };
     }
@@ -237,6 +239,7 @@ pub const ProcessList = struct {
         for (list.active.items) |entry| {
             switch (entry) {
                 .bloon => |id| if (list.bloons.get(id) == null) {
+                    _ = list.squeeze_immunity.remove(id);
                     if (list.slow_zones.remove(id)) |removed| {
                         var zones = removed;
                         zones.deinit(list.alloc);

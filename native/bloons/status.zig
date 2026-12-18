@@ -384,9 +384,9 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
         len += 1;
     }
     if (scheduled and registration.order == 0) registration = .{ .order = try world.process_list.registerEffect(b.id) };
-    // RemoveDamageTypeModifier.Collide (ffc3d0) calls AddMutator
-    // directly. There is no layer charge to deplete on a split.
-    const charges = if (spec.kind == .RemoveDamageTypeModifierModel) 0 else spec.layers;
+    // BloonSlap.Collide (fae230) and RemoveDamageTypeModifier.Collide
+    // (ffc3d0) call AddMutator, without a layer charge to deplete.
+    const charges = if (spec.kind == .RemoveDamageTypeModifierModel or spec.kind == .BloonSlapModel) 0 else spec.layers;
     insertMutation(world.data.effects, effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = charges, .due = due, .start = start });
     if (periodic) {
         for (effects[0 .. len + 1], 0..) |*e, i| {
@@ -667,6 +667,81 @@ fn mutationWorld(alloc: std.mem.Allocator) !World {
 }
 
 const mutation_shot = @import("../combat/projectile.zig").Shot{ .id = 1, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{ .x = 1 }, .ttl = 1, .pierce = 1, .height = 0, .step = 1, .radius = 1, .origin = .{} };
+
+test "slap keeps its knockback on both branches of a split" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var slap = grow_block;
+    slap.kind = .BloonSlapModel;
+    slap.name = "Slap";
+    slap.block_growth = false;
+    slap.knockback = .{ 3, 3, 3 };
+    slap.layers = 1;
+    slap.frames = 12;
+    w.data.effects = &.{slap};
+    try attachFor(&w, &w.bloons.items[0], 0, 0, slap.frames);
+    try damage.degrade(&w, null, 0, 0, 0, 1, &.{});
+    try std.testing.expectEqual(2, w.bloons.items.len);
+    for (w.bloons.items) |child| {
+        try std.testing.expectEqual(1, child.effects.len);
+        try std.testing.expectEqual(-240, child.speed.?);
+    }
+}
+
+test "squeeze immunity counts individual turns while both children share a release tick" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var attack = w.data.attacks[0];
+    attack.setBehaviors(&.{.{ .hold = 2 }});
+    w.data.attacks = &.{attack};
+    var shot = mutation_shot;
+    try damage.degrade(&w, &shot, 0, 0, 0, 1, &.{});
+    const move = @import("bloon.zig").move;
+    const children = w.bloons.items;
+    try std.testing.expectEqual(2, children.len);
+    _ = try move(&children[0], &w);
+    w.process_list = try w.process_list.clone(w.alloc);
+    w.tick += 1;
+    for (children) |*child| {
+        _ = try move(child, &w);
+        try std.testing.expectEqual(0, child.pos.x);
+    }
+    try std.testing.expect(!children[0].invulnerable);
+    try std.testing.expect(children[1].invulnerable);
+    w.tick += 1;
+    for (children) |*child| {
+        _ = try move(child, &w);
+        try std.testing.expect(child.pos.x > 0);
+        try std.testing.expect(!child.invulnerable);
+    }
+    try std.testing.expectEqual(0, w.process_list.squeeze_immunity.entries.items.len);
+}
+
+test "undelayed arrows retarget on contact in the previous path order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var attack = w.data.attacks[0];
+    attack.setBehaviors(&.{.{ .bounce = .{ .distance = 50, .minimum = 0, .limit = 3, .delay = 0, .expire = true } }});
+    w.data.attacks = &.{attack};
+    for (2..4) |id| try w.addBloon(.{ .id = @intCast(id), .path = 0, .layer = 1, .hp = 1, .pos = .{ .x = 35 }, .distance = 35 });
+    w.next_bloon = 4;
+    for (w.bloons.items) |b| try w.brackets.append(w.alloc, .{ .path = b.path, .distance = b.distance });
+    try w.targets.beforeFlush(w.alloc, .{ .slots = &.{ 0, 2, 1 }, .tail = 3, .end = 3 });
+    var shot = mutation_shot;
+    shot.pos.x = 40;
+    shot.pierce = 2;
+    shot.target = 1;
+    shot.motion.emission_target = .{ .id = 1, .last_z = 120 };
+    try damage.strike(&w, &shot, 0);
+    try std.testing.expectEqual(3, shot.target);
+    try std.testing.expectEqual(-1, shot.dir.x);
+    try std.testing.expectEqual(null, shot.motion.bounce_due);
+    try std.testing.expectEqual(3, shot.motion.emission_target.id);
+    try std.testing.expectEqual(120, shot.motion.emission_target.last_z);
+}
 
 test "Psi counts the collision tick and just one branch of a split" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

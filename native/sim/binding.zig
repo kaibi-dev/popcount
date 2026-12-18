@@ -983,6 +983,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         w.process_list.rebind(slots.map, @intCast(slots.prior.items.len));
         w.weapon_order.restore(source.weapon_order, source.data.weapons, data.weapons);
         w.factory = try source.factory.clone(a);
+        w.brackets = try source.brackets.clone(a);
         @memcpy(w.collision_axes, source.collision_axes);
         w.collisions = try source.collisions.clone(a);
         w.shot_factory = try source.shot_factory.clone(a);
@@ -1102,6 +1103,13 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         try @import("../towers/rabbit.zig").bind(&w, m, old);
     }
     for (w.cycles[0..data.firing], 0..) |*cycle, i| {
+        // ChurchillBaseRotation.Attatched (1032bd0) binds the main attack.
+        const part = &w.data.weapons[i];
+        if (part.controller and part.slot == 0 and cycle.chassis == null) {
+            if (m.tower(part.owner)) |t| {
+                if (std.mem.eql(u8, d.shop[t.shop].name, "CaptainChurchill")) cycle.chassis = .{};
+            }
+        }
         cycle.ordinary = @import("../towers/weapon.zig").ordinary(&w, i);
     }
     try w.targets.coverage.prepare(&w);

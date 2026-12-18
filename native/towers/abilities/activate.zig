@@ -143,6 +143,12 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
             // AbilityCreateTower.Process (1122660) resumes the summoner
             // after its weapons have already skipped the expiry tick.
             s.pause = s.timer.until +| @as(u32, @intFromBool(s.effect(.summon) != null));
+            // PauseAllOtherAttacks.Process (117fe60) removes a positive
+            // lifespan on its first turn. Big Squeeze's child hold and
+            // ability timer continue independently of the attack pause.
+            if (s.effect(.attack)) |attack| for (attack.attack.group) |part| {
+                if (m.data().setup.attacks[part.attack].has(.hold)) s.pause = m.clock +| 2;
+            };
             s.pause_abilities = !p.excludeAbilities;
         },
         .shift => |p| s.shift = .{ .due = m.tick +| p.duration, .point = point, .attack = p.attack },

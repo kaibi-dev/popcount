@@ -160,16 +160,27 @@ pub const Frame = struct {
     heads: Lane = @splat(.{}),
     count: ?usize = null,
     segments: []const @import("seeking.zig").Bracket = &.{},
+    prior_order: std.ArrayList(u32) = .empty,
     range: Range = .{},
 
     pub fn init(a: std.mem.Allocator, lanes: usize) !Frame {
         return .{ .lanes = try a.alloc(Lane, lanes) };
     }
 
+    // Simulation.Simulate (bf99d0) flushes the factory before collisions.
+    // Keep the order of the previous Path.Process proxies until the next
+    // path rebuild, even if Flush swaps a tail entry into an earlier hole.
+    pub fn beforeFlush(self: *Frame, a: std.mem.Allocator, factory: Iterator) !void {
+        self.prior_order.clearRetainingCapacity();
+        var order = factory;
+        while (order.next()) |i| try self.prior_order.append(a, i);
+    }
+
     // Path.FindBestBloon (12adca0) compares exact distance within a lane.
     // The source has separate tables for attacks ignoring camo and blimps.
     pub fn begin(self: *Frame, comptime Bloon: type, comptime Layer: type, items: []const Bloon, factory: Iterator, layers: []const Layer, paths: []const Path, caches: []const Cache, a: std.mem.Allocator) !void {
         self.count = items.len;
+        self.prior_order.clearRetainingCapacity();
         self.heads = @splat(.{});
         self.range.enabled = false;
         self.coverage.possible = 0;

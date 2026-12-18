@@ -206,10 +206,14 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     if (a.contact_delay != 0) shot.motion.last_contact = world.tick;
     if (a.get(.bounce)) |bounce| {
         if (shot.pierce > 0 and shot.motion.bounces < bounce.limit) {
-            // RetargetOnContact.Collide (ffde40) records Sim.time.elapsed.
-            // Instant can hit on creation before its own clock starts.
-            const now = if (a.instant and a.at_target and bounce.delay != 0) world.tick else shot.elapsed;
-            shot.motion.bounce_due = now +| bounce.delay;
+            // RetargetOnContact.Collide (ffde40) turns an undelayed
+            // projectile before travel, while targets are still unmoved.
+            if (bounce.delay == 0 and !a.instant) {
+                _ = @import("flight.zig").select(bounce, shot, world, false);
+            } else {
+                const now = if (a.instant and a.at_target and bounce.delay != 0) world.tick else shot.elapsed;
+                shot.motion.bounce_due = now +| bounce.delay;
+            }
         }
     }
     if (a.has(.push)) @import("impact.zig").displace(world, b, a, points > 0);
@@ -519,9 +523,11 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             if (b.hp > 0) {
                 if (held) {
                     b.squeeze_until = world.tick +| a.value(.hold);
+                    try world.process_list.squeeze_immunity.put(world.alloc, b.id, a.value(.hold));
                     b.invulnerable = true;
+                    // PatsBigSqueezeWind.Initialise (135b440) only sets
+                    // X and Y. The reused entity keeps the blimp height.
                     b.pos = world.data.weapons[slot].pos;
-                    b.altitude = world.data.weapons[slot].height;
                 }
                 for (after) |id| try status.attachFromShot(world, b, id, slot, if (shot) |p| p.elapsed else 0, a);
             }

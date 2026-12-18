@@ -269,8 +269,17 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     // PatsBigSqueezeWind.Process (135b5f0) returns children to their
     // own path distances. The stun continues on a separate clock.
     if (b.squeeze_until != 0) {
+        // ProcessMute (1276ef0) counts the actor's own turns. The
+        // original actor can move once before its new siblings do.
+        const immunity = &world.process_list.squeeze_immunity;
+        if (immunity.getPtr(b.id)) |left| {
+            left.* -= 1;
+            if (left.* == 0) {
+                b.invulnerable = false;
+                _ = immunity.remove(b.id);
+            }
+        } else if (world.tick >= b.squeeze_until) b.invulnerable = false;
         if (world.tick < b.squeeze_until) return true;
-        b.invulnerable = false;
         if (path.effects.len != 0) b.affect(path.*, layer.*);
         const to = path.point(world.caches[b.path], b.distance);
         const z = geometry.trackHeight(b, world);

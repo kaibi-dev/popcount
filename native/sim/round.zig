@@ -172,7 +172,6 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             continue;
         }
         if (self.bloons.items[index].psi != null) continue;
-        if (self.bloons.items[index].barrage) |*barrage| try @import("../towers/abilities/barrage.zig").update(barrage, self, index);
         if (self.bloons.items[index].effects.len != 0) try status.update(self, index, self.bloons.items[index].elapsed, .combat);
     }
     if (self.spikes) |*s| if (try @import("../towers/abilities/spikeageddon.zig").advance(s, self)) {
@@ -366,6 +365,8 @@ fn compactBloons(world: *World) !factory_order.Remap {
 pub fn flushBloons(world: *World, round_end: bool) !void {
     if (!round_end and world.tick / 60 == world.factory.epoch) return;
     try world.process_list.flush(world);
+    if (!round_end and world.brackets.items.len != 0)
+        try world.targets.beforeFlush(world.alloc, world.factory.order(world.brackets.items.len));
     for (world.cycles) |*cycle| flight.beforeFlush(&cycle.pending_target, world);
     for (world.shots.items) |*shot| flight.beforeFlush(&shot.motion.emission_target, world);
     const reuse = if (round_end)
@@ -405,6 +406,9 @@ fn moveBloon(self: *World, i: usize) !void {
         // another full interval on the following turn.
         try status.update(self, i, elapsed + 1, .after_move);
     }
+    // MoabBarrageBloonBehavior.Process (1358870) checks the explosion
+    // after Bloon.Process, so splits use the blimp's completed step.
+    if (self.bloons.items[i].barrage) |*barrage| try @import("../towers/abilities/barrage.zig").update(barrage, self, i);
     if (self.events != null) self.record(.movement, null, i, i, null, null);
 }
 
@@ -490,6 +494,9 @@ fn move(self: *World, pending: Scheduled) !void {
         // A collision can query this segment list before the
         // following tick's Path.Process rebuilds it.
         if (a.value(.sky).len != 0) break true;
+        if (!a.instant) if (a.get(.bounce)) |bounce| {
+            if (bounce.delay == 0) break true;
+        };
         if (!shot.travel_due) continue;
         if (!a.has(.lightning) and shot.motion.bounce_due == null) {
             const seek = a.get(.seek) orelse continue;

@@ -323,8 +323,8 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
             }
             b.gliding = false;
             b.wind_step = 0;
-            b.pos = to;
-            b.altitude = null;
+            // MoveToBoss.Process (1358dc0) removes the mutator. The
+            // following path turn is what restores the track position.
             return true;
         }
         if (approach(b, world, to, geometry.trackHeight(b, world), b.wind_step, true)) b.wind_step = 0;

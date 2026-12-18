@@ -199,7 +199,9 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
             enemy.?.pos.sub(p).rotation()
         else if (t.rotation or child.has(.projectile_fan))
             self.dir.rotation()
-        else if (child.arc_step != 0 and self.weapon < world.cycles.len) blk: {
+            // A single stationary explosion also retains the attack heading.
+            // ReflectProjectile (1376630) checks Direction even at zero speed.
+        else if ((child.arc_step != 0 or child.step == 0) and self.weapon < world.cycles.len) blk: {
             const weapon = world.data.weapons[self.weapon];
             const source = world.attack(weapon.attack);
             if (source.mount == 0) break :blk world.cycles[self.weapon].heading;
@@ -641,12 +643,15 @@ fn travelSpecial(self: *Shot, world: *World) !void {
         return;
     }
     // RetargetOnContact.Process (ffdf80) runs before TravelStrait
-    // and after older bloons move. Contact this tick can reset the
-    // deadline before this turn (ffde40).
+    // for expiring ricochets. Dark Champion's non-expiring retarget
+    // follows travel, using that turn's completed projectile position.
+    var turn_after_travel: ?flight.Bounce = null;
     if (a.get(.bounce)) |bounce| if (self.motion.bounce_due) |due| {
         if (bounce.delay != 0 and self.elapsed >= due) {
-            _ = flight.select(bounce, self, world, false);
-            if (self.pierce == 0) return finishStep(self, world, a);
+            if (bounce.expire) {
+                _ = flight.select(bounce, self, world, false);
+                if (self.pierce == 0) return finishStep(self, world, a);
+            } else turn_after_travel = bounce;
         }
     };
     // Instant.Process (fe79d0) uses Target.Position, which includes
@@ -748,6 +753,7 @@ fn travelSpecial(self: *Shot, world: *World) !void {
             }
         }
     }
+    if (turn_after_travel) |bounce| _ = flight.select(bounce, self, world, false);
     try finishStep(self, world, a);
 }
 

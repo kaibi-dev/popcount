@@ -412,7 +412,13 @@ pub const Bank = struct {
                 if (explosion) for (effects) |e| if (e.shells) |shells| {
                     trigger.count +|= shells.count;
                 };
-                trigger.child = try bank.derive(alloc, base, trigger.child, .{ .weapon = false, .explosion = explosion, .bonus = boost, .shark_scale = factor, .scrap = stored }, effects);
+                // RangeReductionZone.RangeMutator (14e1290) takes the first
+                // TravelStrait below the attack, including a hitscan's shrapnel.
+                const payload_range = change.weapon and !v.fixed_range and v.lifespan == 0 and trigger == &triggers[0] and
+                    for (effects) |e| {
+                        if (e.kind == .range and e.value < 0) break true;
+                    } else false;
+                trigger.child = try bank.derive(alloc, base, trigger.child, .{ .weapon = false, .payload_range = payload_range, .explosion = explosion, .bonus = boost, .shark_scale = factor, .scrap = stored }, effects);
             }
             v.triggers = triggers;
         }

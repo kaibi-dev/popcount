@@ -37,6 +37,8 @@ fn sibling(world: *World, shot: ?*Shot, parent: Bloon, layer: u32) !usize {
     lineage[parent.ancestors.len] = parent.id;
     child.ancestors = lineage;
     try inherit(world, parent.id, child.id);
+    // CopyMutatorsFromBloon (12ef650) includes BuffBloonSpeed's boost.
+    if (world.boss.wind.get(parent.id)) |owner| try world.boss.wind.put(world.alloc, child.id, owner);
     if (shot) |source| {
         if (!source.hasHit(child.id)) try source.remember(world.alloc, child.id);
     }
@@ -435,7 +437,10 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
         const taken = @min(points, enemy.hp);
         if (task.index == target) used += taken;
         enemy.hp -= taken;
-        if (enemy.restored == 0 and !enemy.unpaid) cycle.damage += taken;
+        // AddBossSkinMutator (131ce40) sets alwaysRecordsDamage on
+        // the live model. Distributed child layers retain the zero
+        // lowestLayerNumber (GetNonRegrowDamageForLayers, 1307bd0).
+        if (enemy.restored == 0 and !enemy.unpaid and (enemy.wave != model.none or (task.index == target and enemy.layer == source_layer))) cycle.damage += taken;
         if (enemy.hp > 0) continue;
         if (a.value(.sky).len != 0) if (shot) |projectile| {
             if (projectile.attack == payload) try @import("../towers/sky.zig").degraded(world, projectile, enemy, a.value(.sky));
@@ -448,7 +453,9 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
         const repeated = enemy.restored > 0;
         if (repeated) {
             enemy.restored -= 1;
-        } else if (!enemy.unpaid) {
+        } else if (!enemy.unpaid and enemy.wave != model.none) {
+            // SpawnBloonsAction (1330ad0) gives boss emissions a zero
+            // lowestLayerNumber. They count as pops without paying cash.
             cash += layer.cash;
             // DistributeCash.PostDegrade (1328e30) adds Trojan after the
             // round factor. StripChildren (154dc50) removes splits.

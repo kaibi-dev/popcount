@@ -945,7 +945,16 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         data.pop_income = round.income * m.powers.cash_factor;
         data.economy.reward = round.reward;
         if (m.ready_for_round or (m.active and m.maps.reroute)) {
-            const schedule = try rounds.Schedule.build(a, d.split, paths, data.layers, number, round.groups, m.tick - m.frame);
+            // A boss can start another wave within the same start command.
+            const origin = m.tick - m.frame;
+            const start = if (data.boss_stages.len == 0) origin else if (m.ready_for_round)
+                m.tick + @as(u32, @intFromBool(m.frame != 0))
+            else
+                old.?.data.economy.first -| 1;
+            const schedule = try rounds.Schedule.build(a, d.split, paths, data.layers, number, round.groups, start);
+            if (start > origin) for (@constCast(schedule.entries)) |*entry| {
+                entry.frame += start - origin;
+            };
             var first: usize = 0;
             while (first < schedule.entries.len and schedule.entries[first].frame <= m.frame) first += 1;
             data.schedule = schedule.entries[first..];

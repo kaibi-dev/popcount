@@ -13,7 +13,6 @@ const Timer = @import("../towers/abilities/ability.zig").Timer;
 pub fn begin(w: *World, s: *Actor, q: Fire) void {
     s.next = w.clock +| q.clear;
     if (q.full) _ = add(w, s, q, q.limit);
-    w.boss.refresh(w);
 }
 
 fn delay(timer: *Timer, q: Fire) void {
@@ -135,6 +134,7 @@ pub fn zones(w: *World) !void {
 }
 
 pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Fire) !void {
+    if (s.started + 1 == w.clock) w.boss.refresh(w);
     // OverheatTrigger.Process (1373d00). Passive decay uses the newly
     // reduced heat value, then cooldown removes a fixed fraction.
     if (w.clock >= s.heat.active_until and s.heat.value > 0) {

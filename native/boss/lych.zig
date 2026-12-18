@@ -113,7 +113,8 @@ pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Lych) !void {
     if (b.invulnerable) return;
     if (w.clock >= s.grave.drain) {
         s.grave.drain = w.clock +| q.drain.interval;
-        s.grave.regrow = @max(s.grave.regrow, w.clock +| q.after_drain);
+        // Process (13565c0) decrements regrowDuration in this same pass.
+        s.grave.regrow = @max(s.grave.regrow, w.clock +| q.after_drain -| 1);
         s.grave.drain_pending = true;
         w.boss.refresh(w);
     }

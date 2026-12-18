@@ -159,11 +159,11 @@ pub const Tower = struct {
     pub fn sale(t: Tower, factor: f32) f32 {
         // Tower.get_SaleValue (d19150) applies sellValueMultiplier after
         // zone bonuses. A zero catalog multiplier disables those too.
-        if (factor == 0) return 0;
+        if (factor == 0 and t.boss.resale == 0) return 0;
         // TowerManager.TransformSellAmount (e258f0) subtracts active
         // WorthReduction multipliers after the normal resale cap.
         const scale = @min(t.trade.cap, factor + t.trade.resale) - t.boss.resale;
-        return @ceil(@min(10000000, t.worth * (if (scale == 0 and t.boss.resale != 0) factor else @max(0, scale))));
+        return @ceil(@min(10000000, t.worth * (if (scale == 0 and t.boss.resale != 0) factor else scale)));
     }
 };
 
@@ -1156,12 +1156,17 @@ pub const Match = struct {
         };
         for (m.abilities.slots.items) |*s| s.timer.uses_round = 0;
         if (m.maps.events.len != 0) @import("../maps/map_events.zig").notify(m, .{ .kind = .start, .number = m.spawning() });
+        // BossBloonManager.OnRoundStart (128a7e0) emits before the first tick.
+        const calendar = @import("../boss/calendar.zig");
+        const boss = calendar.stageAt(d.setup.boss_stages, m.spawning());
+        if (boss) |stage| calendar.signal(m, stage);
         m.ready_for_round = true;
         m.dirty = true;
         errdefer m.ready_for_round = false;
         try m.ensureBound();
         m.active = true;
         m.world.?.active = true;
+        if (boss) |stage| try calendar.start(m, stage);
         if (m.maps.events.len != 0) @import("../maps/map_events.zig").schedule(m);
         if (d.recharge > 0 and !m.leaked) {
             const regular: f32 = @floatCast(m.shield - m.extra_shield);
@@ -1304,7 +1309,10 @@ pub const Match = struct {
     fn finish(m: *Match, w: *World) !void {
         m.active = false;
         m.abilities.finish();
-        m.frame = 0;
+        // Simulation.Simulate (bf99d0) asks AutoStartNextRound (1289630)
+        // after settling the cleared wave. The command clock keeps running.
+        const auto = w.boss.event.current != none and m.lives > 0 and m.number < m.data().end;
+        if (!auto) m.frame = 0;
         var kept: usize = 0;
         for (w.shots.items) |shot| {
             const owner = w.data.weapons[shot.weapon].owner;
@@ -1337,8 +1345,9 @@ pub const Match = struct {
             };
         }
         try m.passRound(w);
-        if (m.lives <= 0) m.phase = .defeat else if (m.number >= m.data().end) m.phase = .victory else m.number += 1;
+        if (m.lives <= 0) m.phase = .defeat else if (w.boss.event.won or m.number >= m.data().end) m.phase = .victory else m.number += 1;
         m.dirty = true;
+        if (auto) try m.beginWave();
     }
 
     fn passRound(m: *Match, w: *World) !void {

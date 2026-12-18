@@ -26,10 +26,14 @@ fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
     var power = self.speed;
     var frames = duration;
     if (self.knockback) |k| {
-        if (layer.slow_immune) return null;
+        // MinibossImmunity.FilterMutation (13577a0) rejects Knockback.
+        if (layer.encounter != model.none or layer.slow_immune) return null;
         power = 1 - k[if (layer.moab) @as(usize, 2) else @intFromBool(layer.heavy)];
     }
     if (self.maim.len > 0) {
+        // SlowMaimMoab.Collide (1004220) rejects slow-immune hosts
+        // first and uses the BAD mutator on minibosses such as Lych Soul.
+        if (layer.slow_immune) return null;
         frames = 0;
         for (self.maim) |m| {
             if (m.tags & layer.tags != 0) {
@@ -37,8 +41,9 @@ fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
                 break;
             }
         }
+        if (frames == 0 and layer.encounter != model.none) frames = self.maim[self.maim.len - 1].duration;
         if (frames == 0) return null;
-        if (layer.bad and !self.moabs) power = 1;
+        if ((layer.bad or layer.encounter != model.none) and !self.moabs) power = 1;
     }
     for (self.adjustments) |adj| {
         const matching = adj.tags & layer.tags != 0;

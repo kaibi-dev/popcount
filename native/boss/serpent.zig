@@ -49,6 +49,7 @@ pub fn attach(w: *World, s: *Actor) void {
     const owner = &w.boss.actors.items[s.parent];
     const q = owner.spec(w).behavior.Diamondback;
     if (s.spec(w).behavior == .DiamondbackTail) shield(owner, s, q);
+    if (owner.bloon(w).?.landing != 0) s.setInvulnerable(w, s.bloon(w).?, true);
 }
 
 // OnTailShieldBroken (1325d30) changes damageModifier for the complete
@@ -114,16 +115,19 @@ pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Serpent) !void {
     }
     // UpdateSegmentPositions (13279a0) closes the gap left by each
     // broken segment. Keep the distance valid for the track cache.
-    var i: usize = 0;
+    var middle: usize = q.segments -| s.skulls;
     for (w.bloons.items) |*child| {
         const part = segment(w, child, b.encounter) orelse continue;
         const tail = part.spec(w).behavior == .DiamondbackTail;
         if (tail and s.segment.rebuild <= w.clock) shield(s, part, q);
+        // SpawnSegments inserts each new middle at index one.
+        const i = if (tail) q.segments + 1 -| s.skulls else if (part.spec(w).behavior == .DiamondbackHead) 0 else middle;
         const distance = b.distance - offset(q, i, tail);
         child.path = b.path;
-        emit.position(w, child, @max(0, distance));
-        part.setInvulnerable(w, child, distance < 0 or (s.release != model.none and w.clock < s.release));
-        i += 1;
+        const start = w.data.paths[b.path].spawn - w.data.layers[child.layer].radius * 1.25;
+        emit.position(w, child, @max(start, distance));
+        part.setInvulnerable(w, child, b.landing != 0 or (s.release != model.none and w.clock < s.release));
+        if (part.spec(w).behavior == .DiamondbackMiddle) middle -|= 1;
     }
 }
 

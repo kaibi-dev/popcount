@@ -21,7 +21,7 @@ pub fn trigger(w: *World, parent: *const Bloon, event: spec.Event, times: u32) !
     if (times == 0) return;
     const s = w.boss.actor(parent);
     const config = s.spec(w);
-    for (config.spawns) |q| {
+    for (config.spawns, 0..) |q, action| {
         if (q.event != event) continue;
         const layer = q.layers[@min(s.grave.tier, q.layers.len - 1)];
         for (0..times) |_| try queue(w, .{
@@ -37,6 +37,7 @@ pub fn trigger(w: *World, parent: *const Bloon, event: spec.Event, times: u32) !
             .max = q.max,
             .animation = q.animation,
             .protected = q.protected,
+            .action = @intCast(action),
         });
     }
 }
@@ -78,7 +79,8 @@ fn target(w: *World, b: *const Bloon, q: Batch) f32 {
     if (q.max <= 0) return b.distance + q.ahead;
     const path = w.data.paths[b.path];
     const leak = path.leak + path.after;
-    const total = leak + (path.before + path.length - path.spawn);
+    // Path.get_MaxDistUntilSpawn (12b0270) subtracts the current path.
+    const total = leak + ((path.before + (path.length - path.spawn)) - path.length);
     const band = (q.max - q.min) * total;
     const lower = q.min * total;
     const limit = leak * q.max;
@@ -110,7 +112,8 @@ fn child(w: *World, q: Batch) anyerror!bool {
     if (q.origin != .entrance) position(w, &b, target(w, source.?, q));
     if (q.animation != 0 and q.protected) {
         b.invulnerable = true;
-        b.landing = w.clock +| q.animation;
+        b.landing = w.clock +| q.animation +| 1;
+        if (q.max > 0) try @import("flight.zig").launch(w, source.?, &b, q);
     }
     try w.addBloon(b);
     try @import("../sim/round.zig").onSpawn(w, index);
@@ -124,13 +127,24 @@ fn child(w: *World, q: Batch) anyerror!bool {
     return true;
 }
 
-pub fn advance(w: *World) !void {
+pub fn advance(w: *World, parent: ?u32) !void {
     const jobs = &w.boss.batches;
     const initial = jobs.items.len;
     var keep: usize = 0;
     for (0..initial) |i| {
         // onSpawn may add both a new actor and more batches.
         var q = jobs.items[i];
+        // Skip cancelled callbacks when their owner was destroyed before
+        // its next process turn. Entrance packs live on the spawner.
+        const actor = &w.boss.actors.items[q.owner];
+        const detached = actor.bloon(w) == null;
+        if (detached and q.origin != .entrance) continue;
+        const ready = if (parent) |slot| q.owner == slot else q.origin == .segment or detached;
+        if (!ready) {
+            jobs.items[keep] = q;
+            keep += 1;
+            continue;
+        }
         while (q.index < q.count and q.due() <= w.clock) : (q.index += 1) {
             if (!try child(w, q)) {
                 q.index = q.count;

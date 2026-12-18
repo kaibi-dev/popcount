@@ -20,7 +20,7 @@ const status = @import("../bloons/status.zig");
 // Age.OnRoundPassed (fac060) and Age.Process (fac3f0) separately
 // govern survival across a boundary and which clock consumes lifetime.
 fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
-    if (self.boss.actors.items.len != 0) @import("../boss/storm.zig").projectiles(self, true);
+    if (self.boss.actors.items.len != 0) @import("../boss/storm.zig").projectiles(self);
     // CollisionChecker.Process (1271b20) enumerates the projectile
     // factory. Travel delegates still run in creation order.
     try self.shot_factory.shots(self.alloc, self.shots.items, self.tick, false);
@@ -77,7 +77,6 @@ fn finishTravel(self: *World) !void {
     self.shots.items.len = count;
     if (!unique) try index.reset(self.alloc, self.shots.items);
     try self.flush();
-    if (self.boss.actors.items.len != 0) @import("../boss/storm.zig").projectiles(self, false);
 }
 
 pub fn hasIdleWork(self: *const World) bool {
@@ -446,6 +445,7 @@ fn moveBloon(self: *World, i: usize) !void {
     // MoabBarrageBloonBehavior.Process (1358870) checks the explosion
     // after Bloon.Process, so splits use the blimp's completed step.
     if (self.bloons.items[i].barrage) |*barrage| try @import("../towers/abilities/barrage.zig").update(barrage, self, i);
+    if (self.bloons.items[i].encounter != model.none) try boss_runtime.afterMove(self, &self.bloons.items[i]);
     if (self.events != null) self.record(.movement, null, i, i, null, null);
 }
 
@@ -642,12 +642,14 @@ pub fn advanceBound(self: *World, m: ?*const Match) !void {
             if (flow.scan(self)) self.rebind = true;
             return;
         }
-        if (self.cursor < self.data.schedule.len or self.bloons.items.len != 0) return;
-        if (self.boss.batches.items.len != 0) return;
+        const calendar = @import("../boss/calendar.zig");
+        calendar.update(self);
+        if (self.cursor < self.data.schedule.len or !calendar.cleared(self)) return;
         if (self.dragging and @import("../towers/shark.zig").blocksRound(self)) return;
         for (self.shots.items) |p| if (p.motion.hook) |hook| {
             if (hook.returning) return;
         };
+        if (m) |match| _ = calendar.expired(self, match.number);
     }
     self.active = false;
     try self.process_list.flush(self);

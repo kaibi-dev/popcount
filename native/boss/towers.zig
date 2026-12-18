@@ -9,7 +9,7 @@ const Tower = match.Tower;
 
 pub const Modifiers = struct {
     rate: f32 = 1,
-    range: f32 = 1,
+    range: f32 = 0,
     cooldown: f32 = 0,
     resale: f32 = 0,
     suppress_camo: bool = false,
@@ -25,7 +25,7 @@ pub const Modifiers = struct {
             out.count = keep;
         }
         if (q.rate != 1) try out.add(.rate, q.rate);
-        if (q.range != 1) try out.add(.rangeScale, q.range);
+        if (q.range != 0) try out.add(.range, q.range);
     }
 };
 
@@ -42,7 +42,7 @@ pub fn refresh(m: *Match) void {
             },
             .Blastapopoulos => |q| {
                 global.cooldown += q.cooldown;
-                global.range *= 1 + q.range;
+                global.range += q.range;
             },
             else => {},
         }
@@ -52,11 +52,11 @@ pub fn refresh(m: *Match) void {
         if (m.data().shop[t.shop].category == 64) t.boss = .{ .resale = global.resale };
         for (w.boss.zones.items) |zone| {
             if (t.pos.sub(zone.pos).len2() > zone.radius * zone.radius) continue;
-            t.boss.range *= 1 + zone.range;
+            t.boss.range += zone.range;
             t.boss.rate *= zone.rate;
             break;
         }
-        t.range *= t.boss.range;
+        t.range += m.profile(t).range * t.boss.range;
         t.cooldown += t.boss.cooldown;
         if (t.boss.suppress_camo) t.camo = m.profile(t).camo or m.profile(t).support.detect_camo;
     }

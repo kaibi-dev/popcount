@@ -21,6 +21,8 @@ pub fn restore(s: *Session, m: *@import("../sim/match.zig").Match, w: *World, pr
         s.event = old.boss.event;
         s.actors = try old.boss.actors.clone(a);
         s.batches = try old.boss.batches.clone(a);
+        s.flights = try old.boss.flights.clone(a);
+        s.curves = try old.boss.curves.clone(a);
         s.zones = try old.boss.zones.clone(a);
         s.balls = try old.boss.balls.clone(a);
         s.wind = try old.boss.wind.clone(a);

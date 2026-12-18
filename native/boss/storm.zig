@@ -14,6 +14,7 @@ pub fn entry(w: *World, b: *const Bloon) !void {
     for (w.boss.actors.items, 0..) |*s, i| {
         if (s.spec(w).family() != .Vortex or s.bloon(w) == null) continue;
         try w.boss.wind.put(w.alloc, b.id, @intCast(i));
+        _ = speed(w, b);
         return;
     }
 }
@@ -25,6 +26,7 @@ pub fn speed(w: *World, b: *const Bloon) f32 {
     const s = &w.boss.actors.items[index];
     if (s.bloon(w)) |leader| {
         const q = s.spec(w).behavior.Vortex;
+        if (w.clock % 15 != 0 and (s.speed >= 0 or w.clock % 5 != 0)) return q.speed;
         const behind = if (leader.path == b.path)
             b.distance < leader.distance - q.debuff
         else
@@ -45,7 +47,9 @@ pub fn skull(w: *World, b: *Bloon, s: *state.Actor, q: Storm) void {
     }
     s.pulse = true;
     s.reflect = w.clock +| q.reflect;
-    s.release = w.clock +| q.shield;
+    // SetSpeedPercentAction.ChangeSpeed (13300b0) installs a timed
+    // mutator. The hit frame consumes its first movement turn.
+    s.release = w.clock +| q.shield -| 1;
     s.setInvulnerable(w, b, true);
     s.speed = (q.knockback / (@as(f32, @floatFromInt(q.movement)) / 60)) / w.data.layers[b.layer].speed;
 }
@@ -73,42 +77,64 @@ fn approaching(component: f32, delta: f32) bool {
 fn reflect(w: *World, shot: *Shot, delta: Vec, scale: f32) void {
     if (!approaching(shot.dir.x, delta.x) or !approaching(shot.dir.y, delta.y)) return;
     const sample: f32 = @floatCast(w.rng.double() * 2);
+    shot.dir = reflected(shot.dir, sample, if (w.attack(shot.attack).has(.seek)) 1 else scale);
+}
+
+fn reflected(incoming: Vec, sample: f32, scale: f32) Vec {
     const angle = @as(f64, sample - 1) * std.math.pi / 5 + std.math.pi;
     const sin: f32 = @floatCast(@sin(angle));
     const cos: f32 = @floatCast(@cos(angle));
-    shot.dir = .{ .x = shot.dir.x * cos - shot.dir.y * sin, .y = shot.dir.y * cos + shot.dir.x * sin };
-    if (!w.attack(shot.attack).has(.seek)) {
-        if (shot.dir.x > 0.25) shot.dir.x *= scale;
-        if (shot.dir.y > 0.25) shot.dir.y *= scale;
-    }
+    var out = Vec{ .x = incoming.x * cos - incoming.y * sin, .y = incoming.y * cos + incoming.x * sin };
+    if (out.x > 0.25) out.x *= scale;
+    if (out.y > 0.25) out.y *= scale;
+    return out;
 }
 
-// Run outside the projectile iterator. Skull hits may be delivered in
-// the middle of a damage pass, while it still holds shot pointers.
-pub fn projectiles(w: *World, before: bool) void {
+// Scheduled pulses precede collision. A skull pulse is raised during
+// collision and is consumed on the boss's turn, before projectile travel.
+pub fn projectiles(w: *World) void {
     for (w.boss.actors.items) |*s| {
-        if ((!before or s.reflect < w.clock) and !s.pulse) continue;
-        if (s.spec(w).family() != .Vortex) continue;
+        if (!s.pulse or s.spec(w).behavior != .Vortex) continue;
         const b = s.bloon(w) orelse continue;
         const q = s.spec(w).behavior.Vortex;
         var kept: usize = 0;
         for (w.shots.items) |*shot| {
-            const delta = b.pos.sub(shot.pos);
-            const d = delta.len2();
-            const a = w.attack(shot.attack);
-            // DestroyProjectilesInRadius (130e260) is independent of the
-            // shield. CanBeReflected (fb48b0) gates both shield radii.
-            if (s.pulse and d <= q.radius * q.radius and !(q.ignore_powers and a.value(.power_projectile))) continue;
-            if (before and s.reflect >= w.clock and a.collidable and !a.value(.cant_be_reflected) and
-                !a.value(.power_projectile) and d <= q.outer * q.outer)
-            {
-                if (d < q.inner * q.inner) continue;
-                reflect(w, shot, delta, q.damping);
-            }
+            if (b.pos.sub(shot.pos).len2() <= q.radius * q.radius and !(q.ignore_powers and w.attack(shot.attack).value(.power_projectile))) continue;
             w.shots.items[kept] = shot.*;
             kept += 1;
         }
         w.shots.items.len = kept;
         s.pulse = false;
     }
+}
+
+// ReflectProjectilesInRadiusAction.Process (1376170) checks in factory
+// order, using the new boss position and the projectile's old position.
+pub fn afterMove(w: *World, b: *Bloon, s: *state.Actor, q: Storm) void {
+    if (!s.pulse and s.reflect < w.clock) return;
+    var order = w.shot_factory.order(w.shots.items.len);
+    while (order.next()) |index| {
+        const shot = &w.shots.items[index];
+        if (shot.ttl == 0 or shot.pierce == 0) continue;
+        const delta = b.pos.sub(shot.pos);
+        const d = delta.len2();
+        const a = w.attack(shot.attack);
+        const pulse = s.pulse and d <= q.radius * q.radius and !(q.ignore_powers and a.value(.power_projectile));
+        const shield = s.reflect >= w.clock and a.collidable and !a.value(.cant_be_reflected) and !a.value(.power_projectile) and d <= q.outer * q.outer;
+        if (pulse or (shield and d < q.inner * q.inner)) {
+            shot.ttl = 0;
+            shot.travel_due = false;
+        } else if (shield) {
+            reflect(w, shot, delta, q.damping);
+        }
+    }
+    s.pulse = false;
+}
+
+test "Vortex rotates both original components before signed damping" {
+    const reflected_dir = reflected(.{ .x = -1, .y = 0 }, 0, 0.6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.4854102), reflected_dir.x, 0.000001);
+    try std.testing.expectApproxEqAbs(@as(f32, -0.58778525), reflected_dir.y, 0.000001);
+    try std.testing.expect(!approaching(reflected_dir.x, -10));
+    try std.testing.expect(approaching(0, -10));
 }

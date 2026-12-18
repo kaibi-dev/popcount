@@ -10,6 +10,7 @@ const emit = @import("emission.zig");
 
 pub fn begin(w: *World, b: *Bloon, s: *Actor, q: Portal) void {
     // GenerateShieldAction.OnSpawn (1369250), TimeTrigger (13782a0).
+    s.portal.camo_tag = camoTag(w);
     s.armour = q.shield;
     s.speed = q.shield_speed;
     s.portal.throw = w.clock +| q.throw_interval;
@@ -45,6 +46,14 @@ pub fn skull(w: *World, b: *Bloon, s: *Actor, q: Portal) void {
     w.boss.refresh(w);
 }
 
+// AddCamoMutator.Mutate (14b59b0) adds the tag as well as isCamo.
+fn camoTag(w: *const World) u64 {
+    for (w.boss.info, 0..) |info, i| {
+        if (std.mem.eql(u8, info.name, "Red")) return w.data.layers[camo(w, @intCast(i))].tags & ~w.data.layers[i].tags;
+    }
+    return 0;
+}
+
 fn camo(w: *const World, original: u32) u32 {
     const id = w.boss.info[original].name;
     for (w.boss.info, 0..) |t, i| {
@@ -61,19 +70,22 @@ fn throwFollowers(w: *World, b: *const Bloon, q: Portal) void {
         if (other.hp == 0 or other.id == b.id or other.offTrack() or other.distance > b.distance + q.throw_min) continue;
         if (w.data.layers[other.layer].is_boss) continue;
         if (q.add_camo and !w.data.layers[other.layer].camo) other.changeLayer(w.data.layers, camo(w, other.layer), false);
-        const d: f32 = @floatCast(w.rng.double() * @as(f64, q.throw_max - q.throw_min) + @as(f64, q.throw_min));
+        const d = w.rng.single() * (q.throw_max - q.throw_min) + q.throw_min;
         const old_z = @import("../bloons/geometry.zig").height(other, w);
         other.path = b.path;
         other.distance = @min(b.distance + d, w.data.paths[b.path].length);
         other.wind_step = w.data.layers[other.layer].step * q.throw_speed;
         if (other.wind_step > 0) {
             other.gliding = true;
+            other.landing = w.clock +| 1;
             other.altitude = old_z;
         }
     }
 }
 
 pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Portal) void {
+    // UpdateShieldSpeed (135d2a0) runs after the boss movement delegate.
+    if (s.armour == 0 and s.portal.dash_to == null and s.release == model.none) s.speed = 1;
     if (w.clock >= s.next) suppress(w, b, s, q);
     if (w.clock >= s.portal.restore) {
         s.portal.restore = model.none;

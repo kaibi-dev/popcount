@@ -49,7 +49,17 @@ pub fn damageAgainst(self: *const Attack, b: *const Bloon, world: *World) u32 {
 }
 
 pub fn damageAt(self: *const Attack, b: *const Bloon, world: *World, base: u32, age: u32, start: ?f32, bounced: bool) u32 {
-    return damageFor(self, &world.data.layers[b.layer], b.layer, .{ .b = b, .world = world, .bounced = bounced }, base, age, start);
+    const layer = &world.data.layers[b.layer];
+    const hit = Hit{ .b = b, .world = world, .bounced = bounced };
+    if (b.encounter != model.none and !b.revealed) {
+        const tag = world.boss.actor(b).portal.camo_tag;
+        if (tag != 0) {
+            var active = layer.*;
+            active.tags |= tag;
+            return damageFor(self, &active, b.layer, hit, base, age, start);
+        }
+    }
+    return damageFor(self, layer, b.layer, hit, base, age, start);
 }
 
 pub fn directDamage(self: *const Attack, layer: *const Layer, index: u32) u32 {

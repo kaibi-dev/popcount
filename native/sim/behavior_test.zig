@@ -2395,10 +2395,15 @@ test "Vortex shield skips noncollidable, CantBeReflected and power shots at both
     }
     var rng = w.rng;
     _ = rng.double();
-    @import("../boss/storm.zig").projectiles(&w, true);
-    try equal(7, w.shots.items.len);
-    for (w.shots.items[0..6]) |s| try equal(1, s.dir.x);
-    try expect(w.shots.items[6].dir.x < 0);
+    @import("../boss/storm.zig").afterMove(&w, &w.bloons.items[0], &w.boss.actors.items[0], w.data.encounters[0].behavior.Vortex);
+    for (w.shots.items[0..6]) |s| {
+        try equal(1, s.dir.x);
+        try equal(30, s.ttl);
+    }
+    // FinishTravel compacts this shot after the process iterator closes.
+    try equal(0, w.shots.items[6].ttl);
+    try expect(!w.shots.items[6].travel_due);
+    try expect(w.shots.items[7].dir.x < 0);
     try equal(rng.double(), w.rng.double());
 }
 

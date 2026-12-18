@@ -42,10 +42,18 @@ pub fn enter(w: *World, b: *Bloon) !void {
             list.items.len = kept;
         }
         try w.process_list.syncShots(w.shots.items);
-        // BossBloonManager.SpawnBoss (128b4b0) calls Spawner.Emit (12b2220)
-        // with startingDist=40. This offset is relative to path.spawn.
-        const lane = w.data.paths[b.path];
-        emit.position(w, b, lane.spawn + lane.boss_spawn);
+        // Spawner.Emit (12b2220) retains the radius-adjusted entrance
+        // for a zero startingDist, as used by the headless boss calendar.
+        if (b.wave != none) {
+            const lane = w.data.paths[b.path];
+            emit.position(w, b, lane.spawn + lane.boss_spawn);
+        }
+        // SpawnDeathAnim.OnSpawn (1362f30) releases after the movement
+        // turn on elapsed + length + 1 (Process, 1363040).
+        if (cfg.intro != 0) {
+            b.landing = w.clock +| cfg.intro +| 2;
+            b.invulnerable = true;
+        }
     }
     switch (cfg.behavior) {
         .Bloonarius, .DreadRockBloon, .DiamondBloon, .DiamondbackHead, .DiamondbackMiddle, .DiamondbackTail => {},
@@ -100,9 +108,6 @@ fn breakArmour(w: *World, b: *Bloon, s: *state.Actor) void {
             s.next = none;
             b.removed &= ~(w.data.layers[b.layer].properties & ~q.properties);
         },
-        .Phayze => if (s.portal.dash_to == null and s.release == none) {
-            s.speed = 1;
-        },
         .DiamondbackTail => serpent.broken(w, s),
         else => {},
     }
@@ -119,7 +124,10 @@ pub fn damage(w: *World, b: *Bloon, payload: u32, slot: u32, amount: u32, projec
     const config = s.spec(w);
     if (config.behavior == .Blastapopoulos) heat.hit(w, b, s, payload, false);
     if (s.armour != 0) {
-        const tags = if (config.behavior == .Dreadbloon) config.behavior.Dreadbloon.tags else 0;
+        const tags = switch (config.behavior) {
+            .Dreadbloon => |q| q.tags,
+            else => 0,
+        };
         const points = if (tags != 0 and projectile) armourDamage(w.attack(payload), tags, amount) else amount;
         // ApplyDamageToArmour (12eef60) consumes the full hit. Credit
         // only the amount taken and discard excess rather than spilling.
@@ -175,8 +183,9 @@ fn skull(w: *World, b: *Bloon, s: *state.Actor) !void {
 }
 
 pub fn advance(w: *World) !void {
-    if (w.boss.batches.items.len != 0) try emit.advance(w);
+    if (w.boss.flights.items.len != 0) @import("flight.zig").advance(w);
     if (w.boss.zones.items.len != 0 or w.boss.balls.items.len != 0) try heat.zones(w);
+    if (w.boss.batches.items.len != 0) try emit.advance(w, null);
     for (w.bloons.items) |*b| {
         if (b.hp == 0 or b.encounter == none) continue;
         const s = w.boss.actor(b);
@@ -188,18 +197,28 @@ pub fn advance(w: *World) !void {
                 s.next = w.clock +| q.interval +| 1;
             },
             .Vortex => |q| storm.advance(w, b, s, q),
-            .Phayze => |q| portal.advance(w, b, s, q),
             .Blastapopoulos => |q| try heat.advance(w, b, s, q),
-            .Lych => |q| try lych.advance(w, b, s, q),
             .MiniLych => |interval| if (s.next <= w.clock) {
                 try emit.trigger(w, b, .soul, 1);
                 s.next = w.clock +| interval;
             },
             .Tombstone => |q| try lych.grave(w, b, s, q),
-            .Diamondback => |q| try serpent.advance(w, b, s, q),
             else => {},
         }
     }
+}
+
+pub fn afterMove(w: *World, b: *Bloon) !void {
+    if (b.hp == 0 or b.encounter == none) return;
+    const s = w.boss.actor(b);
+    switch (s.spec(w).behavior) {
+        .Vortex => |q| storm.afterMove(w, b, s, q),
+        .Phayze => |q| portal.advance(w, b, s, q),
+        .Diamondback => |q| try serpent.advance(w, b, s, q),
+        .Lych => |q| try lych.advance(w, b, s, q),
+        else => {},
+    }
+    if (w.boss.batches.items.len != 0) try emit.advance(w, b.encounter);
 }
 
 pub fn motion(w: *World, b: *Bloon) f32 {
@@ -209,7 +228,10 @@ pub fn motion(w: *World, b: *Bloon) f32 {
 
 pub fn killed(w: *World, b: *Bloon) void {
     const s = w.boss.actor(b);
-    if (s.spec(w).family().main()) w.boss.refresh(w);
+    if (s.spec(w).family().main()) {
+        @import("calendar.zig").death(w, b, s.spec(w).death);
+        w.boss.refresh(w);
+    }
     if (s.spec(w).behavior == .Diamondback) serpent.remove(w, b);
 }
 

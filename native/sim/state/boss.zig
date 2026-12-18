@@ -43,6 +43,7 @@ pub const Actor = struct {
 };
 
 pub const Portal = struct {
+    camo_tag: u64 = 0,
     dash_to: ?f32 = null,
     redirect: ?f32 = null,
     restore: u32 = none,
@@ -89,12 +90,23 @@ pub const Batch = struct {
     max: f32 = 0,
     animation: u32 = 0,
     protected: bool = false,
+    action: u32 = 0,
 
     pub fn due(q: Batch) u32 {
         const i: f32 = @floatFromInt(q.index);
         const delay = if (q.origin == .entrance) i * q.spacing else i * q.interval * 60;
         return q.started +| @as(u32, @intFromFloat(delay));
     }
+};
+
+pub const Flight = struct {
+    id: u32,
+    from: Vec,
+    to: Vec,
+    height: f32,
+    curve: u8,
+    started: u32,
+    frames: u32,
 };
 
 pub const Target = struct {
@@ -136,6 +148,8 @@ pub const Session = struct {
     changed: bool = false,
     actors: std.ArrayList(Actor) = .empty,
     batches: std.ArrayList(Batch) = .empty,
+    flights: std.ArrayList(Flight) = .empty,
+    curves: std.AutoHashMapUnmanaged(u64, u8) = .empty,
     roster: []Target = &.{},
     zones: std.ArrayList(Zone) = .empty,
     balls: std.ArrayList(Ball) = .empty,

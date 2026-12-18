@@ -83,7 +83,7 @@ const Projection = struct {
 
     fn run(jobs: []Projection, c: *const Compiler) !void {
         var queue = Queue{ .jobs = jobs };
-        var threads: [7]std.Thread = undefined;
+        var threads: [11]std.Thread = undefined;
         const count = @min(threads.len + 1, std.Thread.getCpuCount() catch 1, 1 + jobs.len / 64);
         // The outer scratch arena owns both the worker arenas and their
         // backing blocks. JSON arrays retain their allocator through linking.

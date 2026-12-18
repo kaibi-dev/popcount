@@ -239,6 +239,27 @@ const Cursor = struct {
     }
 };
 
+// The verifier borrows the motion predictor's output until the next
+// event. Only the codec round-trip tests need expanded JSON actors.
+pub const Frame = struct {
+    bloons: ?[]const Actors(Bloon).State = null,
+    shots: ?[]const Actors(Shot).State = null,
+    name: ?u32 = null,
+};
+
+pub fn actor(state: anytype) switch (@TypeOf(state.row)) {
+    Bloon => struct { id: ?u32, name: u32, path: u32, hp: i64, x: f32, y: f32, z: ?f32, distance: f32, leak: f32 },
+    Shot => struct { id: ?u32, name: u32, tower: u32, pierce: f32, x: f32, y: f32, z: ?f32 },
+    else => unreachable,
+} {
+    const q = state.row;
+    const id = if (q.name & has_id != 0) q.id else null;
+    const z = if (q.name & has_z != 0) q.z else null;
+    const name = q.name & index_mask;
+    if (@TypeOf(q) == Bloon) return .{ .id = id, .name = name, .path = q.path, .hp = q.hp, .x = q.x, .y = q.y, .z = z, .distance = q.distance, .leak = q.leak };
+    return .{ .id = id, .name = name, .tower = q.tower, .pierce = q.pierce, .x = q.x, .y = q.y, .z = z };
+}
+
 const Decoder = struct {
     arena: Allocator,
     bloons: Actors(Bloon) = .{},
@@ -263,7 +284,8 @@ const Decoder = struct {
         return d.strings[index];
     }
 
-    fn next(d: *Decoder, a: Allocator) !?json.Event {
+    fn next(d: *Decoder, a: Allocator, frame: ?*Frame) !?json.Event {
+        if (frame) |f| f.* = .{};
         const c = &d.data;
         if (c.rest.len == 0) return null;
         const mask = try c.read(u32);
@@ -274,7 +296,9 @@ const Decoder = struct {
             if (mask & (1 << (i + 8)) != 0) {
                 const T = @typeInfo(@TypeOf(@field(event, key))).optional.child;
                 if (T == Text) {
-                    @field(event, key) = try d.string(try c.read(u32));
+                    const index = try c.read(u32);
+                    @field(event, key) = try d.string(index);
+                    if (frame) |f| f.name = index;
                 } else if (comptime std.mem.eql(u8, key, "children")) {
                     const rows = try c.rows(Child);
                     const out = try a.alloc(json.Child, rows.len);
@@ -284,22 +308,38 @@ const Decoder = struct {
                     const count = try c.read(u32);
                     if (count > c.rest.len) return error.InvalidEvidenceCache;
                     try d.bloons.begin(d.arena, count);
-                    const out = try a.alloc(json.RecordedBloon, count);
-                    for (out) |*b| {
-                        const q = try d.bloons.decode(c);
-                        b.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .hp = q.hp, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null, .distance = q.distance, .path = try d.string(q.path), .leak = q.leak };
+                    if (frame) |f| {
+                        for (0..count) |_| {
+                            const q = try d.bloons.decode(c);
+                            if ((q.name & index_mask) >= d.strings.len or q.path >= d.strings.len) return error.InvalidEvidenceCache;
+                        }
+                        f.bloons = d.bloons.current.items;
+                    } else {
+                        const out = try a.alloc(json.RecordedBloon, count);
+                        for (out) |*b| {
+                            const q = try d.bloons.decode(c);
+                            b.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .hp = q.hp, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null, .distance = q.distance, .path = try d.string(q.path), .leak = q.leak };
+                        }
+                        event.bloons = .{ .items = out };
                     }
-                    event.bloons = .{ .items = out };
                 } else if (comptime std.mem.eql(u8, key, "shots")) {
                     const count = try c.read(u32);
                     if (count > c.rest.len) return error.InvalidEvidenceCache;
                     try d.shots.begin(d.arena, count);
-                    const out = try a.alloc(json.RecordedShot, count);
-                    for (out) |*p| {
-                        const q = try d.shots.decode(c);
-                        p.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .tower = q.tower, .pierce = q.pierce, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null };
+                    if (frame) |f| {
+                        for (0..count) |_| {
+                            const q = try d.shots.decode(c);
+                            if ((q.name & index_mask) >= d.strings.len) return error.InvalidEvidenceCache;
+                        }
+                        f.shots = d.shots.current.items;
+                    } else {
+                        const out = try a.alloc(json.RecordedShot, count);
+                        for (out) |*p| {
+                            const q = try d.shots.decode(c);
+                            p.* = .{ .id = if (q.name & has_id != 0) q.id else null, .name = try d.string(q.name & index_mask), .tower = q.tower, .pierce = q.pierce, .x = q.x, .y = q.y, .z = if (q.name & has_z != 0) q.z else null };
+                        }
+                        event.shots = .{ .items = out };
                     }
-                    event.shots = .{ .items = out };
                 } else @field(event, key) = try c.read(T);
             }
         }
@@ -363,6 +403,7 @@ pub const Cache = struct {
     file: Io.File,
     source: Source,
     hit: ?Hit = null,
+    frame: Frame = .{},
     build: ?Build = null,
 
     // The per-case arena owns buffers and interned keys through deinit.
@@ -395,7 +436,7 @@ pub const Cache = struct {
     }
 
     pub fn next(cache: *Cache, a: Allocator) !?json.Event {
-        return cache.hit.?.decoder.next(a);
+        return cache.hit.?.decoder.next(a, &cache.frame);
     }
 
     pub fn append(cache: *Cache, event: json.Event) void {
@@ -447,14 +488,14 @@ test "every event and optional field survives PEVD, including signed zero and ex
     try encoder.writeTable();
     var decoder = try Decoder.init(a, encoder.buf.items, size);
     for (events) |expected| {
-        const actual = (try decoder.next(a)).?;
+        const actual = (try decoder.next(a, null)).?;
         try std.testing.expectEqualDeep(expected, actual);
         if (actual.kind == .frame) {
             try std.testing.expectEqual(@as(u64, 1 << 63), @as(u64, @bitCast(actual.shield.?)));
             try std.testing.expectEqual(@as(u32, 1 << 31), @as(u32, @bitCast(actual.bloons.?.items[0].y)));
         }
     }
-    try std.testing.expect(try decoder.next(a) == null);
+    try std.testing.expect(try decoder.next(a, null) == null);
 }
 
 test "source metadata, report binding, atomic publication and corrupt payloads" {
@@ -559,4 +600,32 @@ test "motion residual widths, removal, metadata and float bits round trip" {
     try std.testing.expectError(error.InvalidEvidenceCache, shots.decode(&cursor));
     cursor.rest = &.{0xff};
     try std.testing.expectError(error.InvalidEvidenceCache, shots.decode(&cursor));
+}
+
+test "borrowed cache rows keep absent fields distinct and validate string indices" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var encoder = Encoder{ .a = a };
+    try encoder.append(.{
+        .kind = .frame,
+        .round = 1,
+        .tick = 1,
+        .shots = .{ .items = &.{
+            .{ .name = "Dart", .tower = 1, .x = 0, .y = 0, .pierce = 1 },
+            .{ .name = "Dart", .id = 0, .z = 0, .tower = 1, .x = 0, .y = 0, .pierce = 1 },
+        } },
+    });
+    const size = encoder.buf.items.len;
+    try encoder.writeTable();
+    var frame: Frame = .{};
+    var decoder = try Decoder.init(a, encoder.buf.items, size);
+    _ = try decoder.next(a, &frame);
+    try std.testing.expect(frame.bloons == null);
+    const first = actor(&frame.shots.?[0]);
+    const second = actor(&frame.shots.?[1]);
+    try std.testing.expect(first.id == null and first.z == null);
+    try std.testing.expect(second.id == 0 and second.z == 0 and first.name == second.name);
+    var missing = try Decoder.init(a, encoder.buf.items[0..size], size);
+    try std.testing.expectError(error.InvalidEvidenceCache, missing.next(a, &frame));
 }

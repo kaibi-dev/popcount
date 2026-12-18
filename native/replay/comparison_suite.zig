@@ -101,6 +101,8 @@ const Batch = struct {
     manifests: []const Text,
     cache_dir: ?Text = ".zig-cache/evidence",
     timings: bool = false,
+    // Optional gate hint in manifest order. It can only affect dispatch.
+    durations_ns: []const u64 = &.{},
 };
 
 fn largerFirst(_: void, lhs: *Job, rhs: *Job) bool {
@@ -129,7 +131,7 @@ pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.
     var groups: std.StringHashMapUnmanaged(*Group) = .empty;
     const jobs = try a.alloc(Job, cases.len);
     const order = try a.alloc(*Job, cases.len);
-    for (cases, jobs, order) |case, *job, *slot| {
+    for (cases, jobs, order, 0..) |case, *job, *slot, i| {
         const entry = try groups.getOrPut(a, case.catalog);
         if (!entry.found_existing) {
             entry.value_ptr.* = try a.create(Group);
@@ -137,13 +139,12 @@ pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.
         }
         const group = entry.value_ptr.*;
         group.remaining += 1;
-        // A stat failure still belongs in this case's ordinary comparison report.
-        const info = Io.Dir.cwd().statFile(io, case.frames orelse case.trace, .{}) catch null;
-        // Boundary-only traces also advance the entire simulation. Their
-        // decision snapshots are orders of magnitude smaller than frames.
-        // Normalize the scheduling estimate so long simulations start early.
-        const bytes_estimate = if (info) |st| st.size else 0;
-        const weight = if (case.frames == null) bytes_estimate *| 2048 else bytes_estimate;
+        const weight = if (batch.durations_ns.len == cases.len) batch.durations_ns[i] else estimate: {
+            // A stat failure still belongs in the comparison report. Boundary
+            // traces run a full simulation despite their tiny snapshots.
+            const info = Io.Dir.cwd().statFile(io, case.frames orelse case.trace, .{}) catch break :estimate 0;
+            break :estimate if (case.frames == null) info.size *| 2048 else info.size;
+        };
         job.* = .{ .case = case, .group = group, .weight = weight, .cache_dir = batch.cache_dir };
         slot.* = job;
     }
@@ -163,6 +164,7 @@ pub fn run(a: std.mem.Allocator, io: Io, path: Text, concurrency: usize, w: *Io.
     // Concurrent suites overlap. Emit each span separately on stderr so
     // the deterministic comparison JSONL never contains timing data.
     if (batch.timings) {
+        for (jobs, 0..) |*job, i| std.debug.print("case_span_ns {d} {d}\n", .{ i, job.end - job.start });
         var offset: usize = 0;
         for (sizes, 0..) |size, index| {
             var start = jobs[offset].start;

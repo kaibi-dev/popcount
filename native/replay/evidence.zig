@@ -48,14 +48,24 @@ test "native weapon clock can precede tick zero" {
 }
 
 const Bloon = struct { id: u32, history: u32 = 0, layer: u32, path: u32, hp: u32, distance: f32, x: f32, y: f32, z: f32, leak: f32 };
-const Shot = struct { id: u32, history: u32 = 0, name: Text, tower: i64, pierce: f32, x: f32, y: f32, z: f32 };
+const Shot = struct { id: u32, history: u32 = 0, name: u32, tower: i64, pierce: f32, x: f32, y: f32, z: f32 };
 const Fire = @import("../towers/weapon.zig").Fire;
 
 // IDs are local to each engine. Give actors with identical histories the
 // same label until they diverge, so a tie never imposes arbitrary ID order.
 // Only the last frame is retained. Zero means absent on the preceding tick.
 const History = struct {
-    const Map = std.AutoHashMapUnmanaged(u32, u32);
+    // Entity IDs are normally consecutive. Multiplication permutes their
+    // low bits without hashing a four-byte slice on every lookup.
+    const Context = struct {
+        pub fn hash(_: @This(), id: u32) u64 {
+            return @as(u64, id ^ (id >> 16)) *% 0x9e3779b97f4a7c15;
+        }
+        pub fn eql(_: @This(), a: u32, b: u32) bool {
+            return a == b;
+        }
+    };
+    const Map = std.HashMapUnmanaged(u32, u32, Context, std.hash_map.default_max_load_percentage);
     const Bucket = struct { label: u32 = 0, remaining: u32 = 0 };
     buckets: std.ArrayList(Bucket) = .empty,
     labels: std.ArrayList(u32) = .empty,
@@ -213,10 +223,14 @@ fn compareRows(comptime T: type, tag: Text, actual: []T, expected: []T, scratch:
 
 // Older observer builds captured only planar coordinates. Keep the public
 // Frame ABI intact and sample height alongside the same live actor.
+fn heightPresent(q: anytype) bool {
+    return if (@hasField(@TypeOf(q.*), "row")) cache.actor(q).z != null else q.z != null;
+}
+
 fn hasHeight(actors: anytype) !bool {
     if (actors.len == 0) return false;
-    const present = actors[0].z != null;
-    for (actors[1..]) |actor| if ((actor.z != null) != present) return error.PartialHeightEvidence;
+    const present = heightPresent(&actors[0]);
+    for (actors[1..]) |*actor| if (heightPresent(actor) != present) return error.PartialHeightEvidence;
     return present;
 }
 
@@ -332,28 +346,115 @@ test "detached shots require continuous ID and the same retired child" {
     try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 77));
 }
 
+const Definition = @import("../catalog/catalog.zig").Definition;
+const none = @import("../catalog/model.zig").none;
+
+fn layerId(d: *const Definition, name: Text) ?u32 {
+    for (d.info, 0..) |item, i| if (std.mem.eql(u8, item.name, name)) return @intCast(i);
+    return null;
+}
+
+fn pathId(d: *const Definition, name: Text) ?u32 {
+    for (d.lanes, 0..) |lane, i| if (std.mem.eql(u8, lane, name)) return @intCast(i);
+    return null;
+}
+
+// PEVD IDs are local to one file. Bind them to this catalog once, leaving
+// unresolved entries for non-layer names and filtered factory tombstones.
+const Symbols = struct {
+    const Binding = struct { layer: ?u32, path: ?u32, name: u32 };
+    const Attack = struct { projectile: u32 = none, orbit: u32 = none, weapon: u32 = none, attack: u32 = none };
+    bound: bool = false,
+    arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator),
+    names: std.StringArrayHashMapUnmanaged(void) = .empty,
+    bindings: []Binding = &.{},
+    attacks: []Attack = &.{},
+    missile: u32 = none,
+    prep: u32 = none,
+    explosion: u32 = none,
+    latch: u32 = none,
+    uav: u32 = none,
+
+    fn intern(t: *Symbols, name: Text) !u32 {
+        const a = t.arena.allocator();
+        const entry = try t.names.getOrPut(a, name);
+        if (!entry.found_existing) entry.key_ptr.* = try a.dupe(u8, name);
+        return @intCast(entry.index);
+    }
+
+    fn bind(t: *Symbols, d: *const Definition, table: []const Text, models: bool) !void {
+        const a = t.arena.allocator();
+        t.bindings = try a.alloc(Binding, table.len);
+        for (table, t.bindings) |name, *slot| slot.* = .{
+            .layer = layerId(d, name),
+            .path = pathId(d, name),
+            .name = try t.intern(name),
+        };
+        t.missile = try t.intern("ProjectileModel_UCAVMissile");
+        t.prep = try t.intern("ProjectileModel_PreGamePrep");
+        t.explosion = try t.intern("ProjectileModel_Explosion");
+        t.latch = try t.intern("ProjectileModel_BloonFollowProjectile");
+        t.uav = try t.intern("AttackModel_UAV");
+        if (models) {
+            t.attacks = try a.alloc(Attack, d.setup.attacks.len);
+            @memset(t.attacks, .{});
+        }
+        t.bound = true;
+    }
+
+    fn observed(t: *Symbols, name: anytype) !u32 {
+        return if (@TypeOf(name) == u32) t.bindings[name].name else t.intern(name);
+    }
+
+    // Only base attacks are immutable across rounds. Resolve runtime
+    // variants by value, since a later world can reuse their indices.
+    fn simulated(t: *Symbols, world: anytype, id: u32, comptime field: []const u8) !u32 {
+        const slot = if (id < t.attacks.len) &@field(t.attacks[id], field) else null;
+        if (slot) |v| if (v.* != none) return v.*;
+        const payload = world.attack(id);
+        const name = if (comptime std.mem.eql(u8, field, "attack"))
+            payload.attack_name
+        else if (comptime std.mem.eql(u8, field, "weapon"))
+            payload.weapon_name
+        else if (comptime std.mem.eql(u8, field, "orbit"))
+            (payload.get(.orbit_display) orelse return error.MissingOrbitModel).projectile
+        else if (payload.get(.missile)) |missile|
+            if (missile.area != null) "ProjectileModel_OriginProjectile" else "ProjectileModel_KineticChargeProjectile"
+        else
+            payload.projectile_name;
+        if (name.len == 0 and comptime !std.mem.eql(u8, field, "attack")) return if (comptime std.mem.eql(u8, field, "weapon")) error.MissingWeaponName else error.MissingProjectileName;
+        const index = try t.intern(name);
+        if (slot) |v| v.* = index;
+        return index;
+    }
+};
+
 fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event: Event, report: *Report) !void {
+    if (s.evidence_cache) |*entry| if (entry.hit != null) {
+        try bloonRows(s, m, view, entry.frame.bloons orelse return error.MissingBloons, report);
+        return shotRows(s, m, ids, view, entry.frame.shots orelse return error.MissingShots, report);
+    };
+    try bloonRows(s, m, view, (event.bloons orelse return error.MissingBloons).items, report);
+    return shotRows(s, m, ids, view, (event.shots orelse return error.MissingShots).items, report);
+}
+
+fn bloonRows(s: *Stream, m: *const Match, view: observe.Frame, live: anytype, report: *Report) !void {
     const level = s.level;
-    const models = level != .standard;
     const track = s.continuity;
     const d = m.data();
     const world = if (m.world) |*w| w else return error.MissingWorld;
-    const live = (event.bloons orelse return error.MissingBloons).items;
     const bloon_z = try hasHeight(live);
     if (level == .internal and live.len != 0 and !bloon_z) return error.MissingHeightEvidence;
     try s.bloon_rows.resize(std.heap.smp_allocator, live.len + view.bloon_count);
     const expected = s.bloon_rows.items[0..live.len];
     var count: usize = 0;
-    for (live) |q| {
+    for (live) |*row| {
+        const q = if (@hasField(@TypeOf(row.*), "row")) cache.actor(row) else row.*;
         if (q.hp <= 0) continue;
-        const path: u32 = for (d.lanes, 0..) |lane, i| {
-            if (std.mem.eql(u8, lane, q.path)) break @intCast(i);
-        } else return error.UnknownPath;
+        const path = (if (@TypeOf(q.path) == u32) s.symbols.bindings[q.path].path else pathId(d, q.path)) orelse return error.UnknownPath;
         // Flush can leave destroyed entities in the factory's helper list.
         if (q.x == 0 and q.y == 0 and q.distance >= d.setup.paths[path].leak) continue;
-        const layer: u32 = for (d.info, 0..) |item, i| {
-            if (std.mem.eql(u8, item.name, q.name)) break @intCast(i);
-        } else return error.UnknownLayer;
+        const layer = (if (@TypeOf(q.name) == u32) s.symbols.bindings[q.name].layer else layerId(d, q.name)) orelse return error.UnknownLayer;
         expected[count] = .{
             .id = if (track) q.id orelse return error.MissingEntityId else 0,
             .layer = layer,
@@ -368,20 +469,29 @@ fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event
         count += 1;
     }
     const actual = s.bloon_rows.items[live.len..];
-    for (actual, view.bloons[0..view.bloon_count], world.bloons.items) |*b, q, *actor| b.* = .{
-        .id = q.id,
-        .layer = q.layer,
-        .path = q.path,
-        .hp = q.hp,
-        .x = q.pos.x,
-        .y = q.pos.y,
-        .z = if (bloon_z) @import("../bloons/geometry.zig").height(actor, world) else 0,
-        .distance = q.distance,
-        .leak = q.leak,
-    };
+    for (actual, world.bloons.items) |*b, *actor| {
+        const layer = &world.data.layers[actor.layer];
+        b.* = .{
+            .id = actor.id,
+            .layer = actor.layer,
+            .path = actor.path,
+            .hp = actor.health(),
+            .x = actor.pos.x,
+            .y = actor.pos.y,
+            .z = if (bloon_z) @import("../bloons/geometry.zig").height(actor, world) else 0,
+            .distance = actor.distance,
+            .leak = @floatFromInt(layer.below +| layer.hp),
+        };
+    }
     try compareRows(Bloon, "bloon", actual, expected[0..count], &s.bloons, if (track) &report.bloonContinuations else null);
     if (bloon_z) report.bloonHeights += count;
-    const shots = (event.shots orelse return error.MissingShots).items;
+}
+
+fn shotRows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, shots: anytype, report: *Report) !void {
+    const level = s.level;
+    const track = s.continuity;
+    const models = level != .standard;
+    const world = if (m.world) |*w| w else return error.MissingWorld;
     const shot_z = try hasHeight(shots);
     if (level == .internal and shots.len != 0 and !shot_z) return error.MissingHeightEvidence;
     var shot_count = view.shot_count;
@@ -390,73 +500,74 @@ fn rows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, event
     };
     try s.shot_rows.resize(std.heap.smp_allocator, shots.len + shot_count);
     const observed = s.shot_rows.items[0..shots.len];
-    count = 0;
+    var count: usize = 0;
     s.sentry_shots.begin();
     s.sentry_shots.missiles.clearRetainingCapacity();
-    if (s.retired.count() != 0) for (shots) |q| {
+    if (s.retired.count() != 0) for (shots) |*row| {
+        const q = if (@hasField(@TypeOf(row.*), "row")) cache.actor(row) else row.*;
         // A zero-pierce tombstone ties the child emission to a live
         // missile from the immediately preceding observation.
         if (q.tower != 0xffffffff or q.x != 0 or q.y != 0 or q.pierce != 0) continue;
         const id = q.id orelse continue;
-        if (!std.mem.eql(u8, q.name, "ProjectileModel_UCAVMissile")) continue;
+        if (try s.symbols.observed(q.name) != s.symbols.missile) continue;
         if (s.sentry_shots.previous.get(id)) |child| try History.record(&s.sentry_shots.missiles, id, child);
     };
-    for (shots) |q| {
+    // Ownership bindings cannot change within this frame. Consecutive
+    // projectiles from one volley share the same resolved tower.
+    var last_raw: u32 = 0xffffffff;
+    var last_owner: i64 = undefined;
+    for (shots) |*row| {
+        const q = if (@hasField(@TypeOf(row.*), "row")) cache.actor(row) else row.*;
         const owner = if (q.tower == 0xffffffff) blk: {
             if (q.x == 0 and q.y == 0) continue;
-            if (std.mem.eql(u8, q.name, "ProjectileModel_PreGamePrep")) break :blk @as(i64, -1);
-            if (q.id) |id| if (!s.sentry_shots.previous.contains(id) and std.mem.eql(u8, q.name, "ProjectileModel_Explosion")) {
+            if (try s.symbols.observed(q.name) == s.symbols.prep) break :blk @as(i64, -1);
+            if (q.id) |id| if (!s.sentry_shots.previous.contains(id) and try s.symbols.observed(q.name) == s.symbols.explosion) {
                 break :blk try s.sentry_shots.explosion(&s.retired, id);
             };
             break :blk try s.sentry_shots.resolve(&s.retired, q.id);
-        } else ids.get(q.tower) orelse s.retired.get(q.tower) orelse return error.UnknownProjectileOwner;
+        } else if (last_raw == q.tower) last_owner else blk: {
+            last_raw = q.tower;
+            last_owner = ids.get(q.tower) orelse s.retired.get(q.tower) orelse return error.UnknownProjectileOwner;
+            break :blk last_owner;
+        };
         if (q.tower != 0xffffffff) {
             if (q.id) |id| try History.record(&s.sentry_shots.current, id, q.tower);
         }
-        observed[count] = .{ .id = if (track) q.id orelse return error.MissingEntityId else 0, .name = if (models) q.name else "", .tower = owner, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
+        observed[count] = .{ .id = if (track) q.id orelse return error.MissingEntityId else 0, .name = if (models) try s.symbols.observed(q.name) else 0, .tower = owner, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
         count += 1;
     }
     report.shotStates += shot_count;
     const simulated = s.shot_rows.items[shots.len..];
     const active = world.shots.items.len;
-    for (simulated[0..active], view.shots[0..active], world.shots.items) |*p, q, actor| {
-        var name: Text = "";
-        if (models) {
-            const payload = world.attack(actor.attack);
-            name = if (actor.orbit_index != @import("../catalog/model.zig").none)
-                (payload.get(.orbit_display) orelse return error.MissingOrbitModel).projectile
-            else if (payload.get(.missile)) |missile|
-                if (missile.area != null) "ProjectileModel_OriginProjectile" else "ProjectileModel_KineticChargeProjectile"
-            else
-                payload.projectile_name;
-            if (name.len == 0) return error.MissingProjectileName;
-        }
+    for (simulated[0..active], world.shots.items) |*p, *actor| {
+        const name = if (!models) 0 else if (actor.orbit_index != none)
+            try s.symbols.simulated(world, actor.attack, "orbit")
+        else
+            try s.symbols.simulated(world, actor.attack, "projectile");
         const pet = if (s.child_evidence == true) Leashed.get(m, &world.data.weapons[actor.weapon]) else null;
         const companion = if (s.child_evidence == true) Companion.get(m, actor.weapon) else null;
-        const owner = if (companion != null and (if (world.corvus) |c| actor.motion.spirit != null or @import("../towers/heroes/corvus.zig").childAttack(&c, world, actor.attack) else !std.mem.eql(u8, world.attack(actor.attack).attack_name, "AttackModel_UAV")))
+        const owner = if (companion != null and (if (world.corvus) |c| actor.motion.spirit != null or @import("../towers/heroes/corvus.zig").childAttack(&c, world, actor.attack) else try s.symbols.simulated(world, actor.attack, "attack") != s.symbols.uav))
             companion.?.key
         else if (actor.sentry != @import("../catalog/model.zig").none)
             sentry.key(actor.sentry)
         else if (pet) |child|
             child.key
-        else
-            q.owner;
-        p.* = .{ .id = q.id, .name = name, .tower = owner, .pierce = q.pierce, .x = q.pos.x, .y = q.pos.y, .z = if (shot_z) actor.height else 0 };
+        else if (world.cycles[actor.weapon].plane) |plane| plane.key else Phoenix.weaponOwner(world.data.weapons[actor.weapon], world.data.aircraft);
+        p.* = .{ .id = actor.id, .name = name, .tower = owner, .pierce = actor.pierce, .x = actor.pos.x, .y = actor.pos.y, .z = if (shot_z) actor.height else 0 };
     }
     var next = active;
     for (world.economy.pickups.items) |pickup| {
         if (pickup.trap == null or pickup.drop != null) continue; // Farm and supply shots are in the projectile factory.
         const full = pickup.projectile orelse continue;
         if (models and full.model.name.len == 0) return error.MissingProjectileName;
-        const q = view.shots[next];
-        simulated[next] = .{ .id = q.id, .name = if (models) full.model.name else "", .tower = q.owner, .pierce = q.pierce, .x = q.pos.x, .y = q.pos.y, .z = if (shot_z) pickup.start_z else 0 };
+        simulated[next] = .{ .id = full.id, .name = if (models) try s.symbols.intern(full.model.name) else 0, .tower = pickup.owner, .pierce = full.model.pierce, .x = pickup.pos.x, .y = pickup.pos.y, .z = if (shot_z) pickup.start_z else 0 };
         next += 1;
     }
     if (world.dragging) for (world.cycles[0..world.data.firing], world.data.weapons[0..world.data.firing]) |*cycle, *weapon| {
         const latch = cycle.latch orelse continue;
         const pet = if (s.child_evidence == true) Leashed.get(m, weapon) else null;
         const owner = if (pet) |child| child.key else weapon.owner;
-        simulated[next] = .{ .id = latch.id, .name = if (models) "ProjectileModel_BloonFollowProjectile" else "", .tower = owner, .pierce = 1, .x = latch.pos.x, .y = latch.pos.y, .z = if (shot_z) latch.height else 0 };
+        simulated[next] = .{ .id = latch.id, .name = if (models) s.symbols.latch else 0, .tower = owner, .pierce = 1, .x = latch.pos.x, .y = latch.pos.y, .z = if (shot_z) latch.height else 0 };
         next += 1;
     };
     if (models) report.projectileNames += count;
@@ -532,8 +643,8 @@ pub const Stream = struct {
     expected_hash: ?Text = null,
     hasher: std.crypto.hash.sha2.Sha256 = .init(.{}),
     has_rng: ?bool = null,
-    names: std.ArrayList(Text) = .empty,
-    strings: std.heap.ArenaAllocator = .init(std.heap.smp_allocator),
+    names: std.ArrayList(u32) = .empty,
+    symbols: Symbols = .{},
     scratch: std.heap.ArenaAllocator = .init(std.heap.smp_allocator),
     pending: std.ArrayList(Fire) = .empty,
     clocks: bool = false,
@@ -551,7 +662,7 @@ pub const Stream = struct {
         s.retired.deinit(std.heap.smp_allocator);
         s.scratch.deinit();
         s.names.deinit(std.heap.smp_allocator);
-        s.strings.deinit();
+        s.symbols.arena.deinit();
         s.pending.deinit(std.heap.smp_allocator);
     }
 
@@ -614,7 +725,7 @@ pub const Stream = struct {
 
     fn tick(s: *Stream, m: *Match, e: Event, result: *Report) !observe.Frame {
         try m.advance(1, true);
-        const view = try observe.Frame.read(m, true);
+        const view = observe.Frame.counts(m);
         if (view.tick != e.tick) return error.TickMismatch;
         const sampled = e.syncedNext != null;
         if (s.has_rng == null) s.has_rng = sampled;
@@ -626,19 +737,20 @@ pub const Stream = struct {
             }
             result.rngTicks += 1;
         }
-        const actual = try s.scratch.allocator().alloc(Fire, view.fire_count);
+        const actual = try s.scratch.allocator().alloc(Fire, if (s.level == .standard) view.fire_count else 0);
         if (m.world) |*w| {
-            if (s.level != .standard and actual.len != s.pending.items.len) {
-                std.log.err("weapon fires: simulated {d}, observed {d}", .{ actual.len, s.pending.items.len });
+            if (s.level != .standard and view.fire_count != s.pending.items.len) {
+                std.log.err("weapon fires: simulated {d}, observed {d}", .{ view.fire_count, s.pending.items.len });
                 for (w.fires.items) |f| std.log.err("simulated {s}: owner {d}, period {d}, last {d}", .{ w.attack(f.attack).weapon_name, f.owner, f.rate, f.last });
-                for (s.pending.items, s.names.items) |f, name| std.log.err("observed {s}: owner {d}, period {d}, last {d}", .{ name, f.owner, f.rate, f.last });
+                for (s.pending.items, s.names.items) |f, name| std.log.err("observed {s}: owner {d}, period {d}, last {d}", .{ s.symbols.names.keys()[name], f.owner, f.rate, f.last });
                 return error.FireCountMismatch;
             }
-            for (actual, w.fires.items, 0..) |*f, fire, i| {
+            for (w.fires.items, 0..) |fire, i| {
+                var ordered: Fire = undefined;
+                const f = if (s.level == .standard) &actual[i] else &ordered;
                 f.* = .{ .rate = fire.rate, .offset = fire.offset, .last = if (s.clocks) fire.last else 0, .started = if (s.clocks) fire.started else -1 };
                 if (s.level != .standard) {
-                    const name = w.attack(fire.attack).weapon_name;
-                    if (name.len == 0) return error.MissingWeaponName;
+                    const name = try s.symbols.simulated(w, fire.attack, "weapon");
                     if (s.level == .internal) {
                         f.owner = fire.owner;
                         if (s.child_evidence == true) if (fire.companion != @import("../catalog/model.zig").none) {
@@ -650,8 +762,8 @@ pub const Stream = struct {
                             break;
                         };
                     }
-                    if (!std.mem.eql(u8, name, s.names.items[i]) or !std.meta.eql(f.*, s.pending.items[i])) {
-                        std.log.err("fire {d}: simulated {s} {any}, observed {s} {any}", .{ i, name, f.*, s.names.items[i], s.pending.items[i] });
+                    if (name != s.names.items[i] or !std.meta.eql(f.*, s.pending.items[i])) {
+                        std.log.err("fire {d}: simulated {s} {any}, observed {s} {any}", .{ i, s.symbols.names.keys()[name], f.*, s.symbols.names.keys()[s.names.items[i]], s.pending.items[i] });
                         return error.OrderedFireMismatch;
                     }
                     result.orderedFires += 1;
@@ -659,9 +771,8 @@ pub const Stream = struct {
                 }
             }
         } else if (view.fire_count != 0) return error.MissingWorld;
-        if (s.level == .standard) try compareRows(Fire, "fire", actual, s.pending.items, null, null) else if (actual.len != s.pending.items.len) return error.FireCountMismatch;
+        if (s.level == .standard) try compareRows(Fire, "fire", actual, s.pending.items, null, null) else if (view.fire_count != s.pending.items.len) return error.FireCountMismatch;
         s.names.clearRetainingCapacity();
-        _ = s.strings.reset(.retain_capacity);
         s.pending.clearRetainingCapacity();
         inline for (.{ "lives", "shield", "cash" }) |key| {
             const expected = @field(e, key) orelse return error.MissingEconomy;
@@ -901,6 +1012,10 @@ pub const Stream = struct {
     }
 
     pub fn check(s: *Stream, a: Allocator, m: *Match, ids: *Ids, hook: ?Hook) !Report {
+        if (!s.symbols.bound) {
+            const table = if (s.evidence_cache) |*entry| if (entry.hit) |*hit| hit.decoder.strings else &.{} else &.{};
+            try s.symbols.bind(m.data(), table, s.level != .standard);
+        }
         s.bloons.clear();
         s.shots.clear();
         // Spikes and traps can survive a round boundary. Their source
@@ -926,7 +1041,7 @@ pub const Stream = struct {
                     if (!timed) return error.MissingFireClocks;
                     const name = e.name orelse return error.MissingWeaponName;
                     const cached = if (s.evidence_cache) |*entry| entry.hit != null else false;
-                    try s.names.append(std.heap.smp_allocator, if (cached) name else try s.strings.allocator().dupe(u8, name));
+                    try s.names.append(std.heap.smp_allocator, if (cached) try s.symbols.observed(s.evidence_cache.?.frame.name.?) else try s.symbols.intern(name));
                 }
                 const owner = if (s.level == .internal) try fireOwner(m, ids, &s.retired, e) else 0;
                 if (s.level == .internal and !ids.contains(e.tower.?)) {

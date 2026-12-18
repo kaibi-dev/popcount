@@ -46,9 +46,9 @@ pub const Frame = extern struct {
     fire_count: usize,
     ice: u32,
 
-    pub fn read(m: *Match, entities: bool) !Frame {
-        _ = m.output.reset(.retain_capacity);
-        const a = m.output.allocator();
+    // Evidence checks read the actors and fire clocks directly. They need
+    // the same counts as the ABI, without materializing the ABI arrays.
+    pub fn counts(m: *const Match) Frame {
         var f = Frame{
             .cash = m.cash,
             .lives = m.lives,
@@ -73,15 +73,24 @@ pub const Frame = extern struct {
             .ice = @intFromBool(m.dynamicTerrain()),
         };
         if (m.world) |*w| {
+            f.fire_count = w.fires.items.len;
+            f.bloon_count = w.bloons.items.len;
+            f.shot_count = w.shots.items.len;
+            for (w.economy.pickups.items) |p| f.shot_count += @intFromBool(p.trap != null and p.drop == null and p.projectile != null);
+        }
+        return f;
+    }
+
+    pub fn read(m: *Match, entities: bool) !Frame {
+        _ = m.output.reset(.retain_capacity);
+        const a = m.output.allocator();
+        var f = counts(m);
+        if (m.world) |*w| {
             // Keep the two-word ABI while the independent checker also
             // reads the emission clock saved with each firing event.
             const weapons = try a.alloc([2]u32, w.fires.items.len);
             for (weapons, w.fires.items) |*dest, fire| dest.* = .{ fire.rate, @bitCast(fire.offset) };
             f.weapons = weapons.ptr;
-            f.fire_count = w.fires.items.len;
-            f.bloon_count = w.bloons.items.len;
-            f.shot_count = w.shots.items.len;
-            for (w.economy.pickups.items) |p| f.shot_count += @intFromBool(p.trap != null and p.drop == null and p.projectile != null);
             if (entities) {
                 const enemies = try a.alloc(Enemy, f.bloon_count);
                 const shots = try a.alloc(Shot, f.shot_count);

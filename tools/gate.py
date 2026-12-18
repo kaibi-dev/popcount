@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import pathlib
@@ -230,6 +231,25 @@ def run_suites(
         "timings": True,
         "cache_dir": None if no_cache else str(pathlib.Path(cache).resolve()),
     }
+    # A boundary trace can be tiny but take longer than a gigabyte of
+    # frames. For repeated warm runs use measured job costs in manifest
+    # order. Stale or unavailable hints never change the cases checked.
+    schedule = None
+    if not no_cache:
+        try:
+            key = hashlib.sha256()
+            for manifest in manifests:
+                key.update(os.fsencode(manifest))
+                with open(manifest, "rb") as source:
+                    key.update(source.read(4 * 1024 * 1024))
+            schedule = pathlib.Path(cache) / f"schedule-{key.hexdigest()}.json"
+            with schedule.open("r", encoding="utf-8") as source:
+                costs = json.loads(source.read(64 * 1024))
+            if (isinstance(costs, list) and len(costs) == sum(c["total"] for c in selected.values())
+                    and all(type(n) is int and 0 < n < 2**64 for n in costs)):
+                batch["durations_ns"] = costs
+        except (OSError, ValueError, RecursionError):
+            pass
     with tempfile.TemporaryDirectory(prefix="popcount-suite-") as tmp:
         path = pathlib.Path(tmp) / "batch.json"
         path.write_text(json.dumps(batch), encoding="utf-8")
@@ -255,13 +275,24 @@ def run_suites(
         print(f"[replay] FAIL {exc}: {(res.stderr or res.stdout).strip()[:400]}", flush=True)
         return False
 
+    if schedule is not None:
+        costs = [int(n) for n in re.findall(r"^case_span_ns \d+ (\d+)$", res.stderr, re.MULTILINE)]
+        if len(costs) == len(rows):
+            try:
+                with tempfile.TemporaryDirectory(dir=schedule.parent) as tmp:
+                    pending = pathlib.Path(tmp) / "schedule.json"
+                    pending.write_text(json.dumps(costs), encoding="utf-8")
+                    os.replace(pending, schedule)
+            except OSError:
+                pass
+
     # Each span covers its first worker start through its last completion.
     # Suites overlap, so elapsed wall time is measured separately above.
     spans = {
         int(i): int(ns) / 1e9
         for i, ns in re.findall(r"^suite_span_ns (\d+) (\d+)$", res.stderr, re.MULTILINE)
     }
-    # Results remain in manifest order, even though workers run larger cases first.
+    # Results remain in manifest order, even though workers run longer cases first.
     offset = 0
     ok = True
     for index, ((name, cfg), size) in enumerate(zip(selected.items(), sizes)):

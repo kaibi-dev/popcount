@@ -20,11 +20,17 @@ pub const Profiles = struct {
 
     pub fn load(self: *Profiles, b: *Builder) ![]const graph.Profile {
         const rows = try b.a.alloc(graph.Profile, b.shop.profiles.len);
-        for (b.shop.profiles, rows) |item, *p| {
+        const workers = @min(12, std.Thread.getCpuCount() catch 1, rows.len / 128);
+        if (workers > 1 and try parallel(self, b, rows, workers)) return rows;
+        try self.compileRange(b, 0, rows);
+        return rows;
+    }
+
+    fn compileRange(self: *Profiles, b: *Builder, first: usize, rows: []graph.Profile) !void {
+        for (b.shop.profiles[first..][0..rows.len], rows) |item, *p| {
             errdefer std.log.err("Cannot compile profile {s}", .{item.key});
             p.* = try self.profile(b, item.key, item.family);
         }
-        return rows;
     }
 
     pub fn profile(self: *Profiles, b: *Builder, key: Text, family: u32) !graph.Profile {
@@ -236,4 +242,169 @@ fn machine(b: *Builder, m: Node) !scrapper.Setup {
         .wind = try wind.record(b.a, @FieldType(scrapper.Setup, "wind"), .{ .tags = try b.layers.mask(wind.get("tags")) }),
         .initial = scrapper.Snapshot{ .queue = &.{}, .direction = .{ .x = 0, .y = 1 }, .scrap = 0 },
     });
+}
+
+// Attack trees assign indices recursively, including implicit variants and
+// periodic effects. Run the same builder to size independent ranges, then
+// compile into exact prefix offsets. This avoids maintaining a second tree
+// walker or relocating indices embedded in dozens of behavior types.
+const Chunk = struct {
+    first: usize,
+    rows: []graph.Profile,
+    arena: std.heap.ArenaAllocator,
+    layers: @import("layers.zig").Table,
+    shop: @import("shop.zig").Index,
+    builder: Builder,
+    models: Profiles = .{},
+    result: anyerror!void = undefined,
+
+    fn init(c: *Chunk, b: *Builder, a: std.mem.Allocator) !void {
+        c.layers = b.layers.*;
+        c.layers.a = a;
+        c.layers.tags = try b.layers.tags.clone(a);
+        c.shop = b.shop.*;
+        c.shop.a = a;
+        c.builder = .{ .a = a, .shop = &c.shop, .layers = &c.layers, .scene = b.scene };
+        c.models = .{};
+    }
+
+    fn work(c: *Chunk) void {
+        c.result = c.models.compileRange(&c.builder, c.first, c.rows);
+    }
+
+    fn run(chunks: []Chunk) !void {
+        var threads: [11]std.Thread = undefined;
+        var n: usize = 0;
+        for (chunks[1..]) |*c| {
+            threads[n] = std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, work, .{c}) catch {
+                c.work();
+                continue;
+            };
+            n += 1;
+        }
+        chunks[0].work();
+        for (threads[0..n]) |t| t.join();
+        for (chunks) |*c| try c.result;
+    }
+};
+
+fn mergeIds(a: std.mem.Allocator, dest: anytype, source: anytype, offset: usize) !bool {
+    var it = source.iterator();
+    while (it.next()) |entry| {
+        const slot = try dest.getOrPut(a, entry.key_ptr.*);
+        if (slot.found_existing) return false;
+        slot.value_ptr.* = @intCast(offset + entry.value_ptr.*);
+    }
+    return true;
+}
+
+// Local tables number keys in encounter order. Replay that order, never
+// the hash map's iteration order, and keep previously encountered IDs.
+fn mergeNames(a: std.mem.Allocator, dest: anytype, source: anytype, comptime bits: bool) !bool {
+    var ordered: [64]Text = undefined;
+    var it = source.iterator();
+    while (it.next()) |entry| {
+        const v = entry.value_ptr.*;
+        ordered[if (bits) @ctz(v) else v] = entry.key_ptr.*;
+    }
+    for (ordered[0..source.count()]) |key| {
+        if (dest.contains(key)) continue;
+        const n = dest.count();
+        if (n == 64) return false;
+        try dest.put(a, key, if (bits) @as(u64, 1) << @intCast(n) else @intCast(n));
+    }
+    return true;
+}
+
+fn prefix(list: anytype, offset: *usize, count: usize) @TypeOf(list) {
+    const start = offset.*;
+    offset.* += count;
+    var result = @TypeOf(list).initBuffer(list.items[0..offset.*]);
+    result.items.len = start;
+    return result;
+}
+
+fn parallel(self: *Profiles, b: *Builder, rows: []graph.Profile, workers: usize) !bool {
+    var storage: [12]Chunk = undefined;
+    const chunks = storage[0..workers];
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    for (chunks, 0..) |*c, i| {
+        c.first = rows.len * i / workers;
+        c.rows = rows[c.first .. rows.len * (i + 1) / workers];
+        c.arena = .init(scratch.allocator());
+        try c.init(b, c.arena.allocator());
+    }
+    try Chunk.run(chunks);
+    var attacks: usize = 0;
+    var effects: usize = 0;
+    var farms: usize = 0;
+    var saved: @TypeOf(b.saved) = .empty;
+    var mutations: @TypeOf(b.mutations) = .empty;
+    for (chunks) |*c| {
+        // A shared JSON node across ranges needs the serial builder's
+        // first-use semantics. No shared state has been published yet.
+        if (!try mergeIds(b.a, &saved, c.builder.saved, attacks) or
+            !try mergeIds(b.a, &mutations, c.builder.mutations, effects)) return false;
+        attacks += c.builder.attacks.items.len;
+        effects += c.builder.effects.items.len;
+        farms += c.models.farms.items.len;
+        if (attacks > 250000) return error.TooManyAttacks;
+    }
+    var layers = b.layers.*;
+    layers.tags = try layers.tags.clone(b.a);
+    var groups: @TypeOf(self.groups) = .{};
+    for (chunks) |*c| {
+        if (!try mergeNames(b.a, &layers.tags, c.layers.tags, true)) return false;
+        for (&groups.tables, c.models.groups.tables) |*dest, source| {
+            if (!try mergeNames(b.a, dest, source, false)) return false;
+        }
+    }
+    if (groups.tables[1].count() > 63) return false;
+    b.saved = saved;
+    b.mutations = mutations;
+    b.layers.tags = layers.tags;
+    self.groups = groups;
+    try b.attacks.resize(b.a, attacks);
+    try b.effects.resize(b.a, effects);
+    try self.farms.resize(b.a, farms);
+    attacks = 0;
+    effects = 0;
+    farms = 0;
+    for (chunks) |*c| {
+        const local = c.builder;
+        const local_farms = c.models.farms.items.len;
+        // The parent arena owns the finished graph. Each worker appends
+        // only in its assigned range and uses a private node index.
+        c.arena = .init(b.a);
+        const a = c.arena.allocator();
+        try c.init(b, a);
+        for (&c.models.groups.tables, groups.tables) |*dest, source| dest.* = try source.clone(a);
+        c.builder.attacks = prefix(b.attacks, &attacks, local.attacks.items.len);
+        c.builder.effects = prefix(b.effects, &effects, local.effects.items.len);
+        c.models.farms = prefix(self.farms, &farms, local_farms);
+    }
+    try Chunk.run(chunks);
+    for (chunks) |*c| {
+        if (c.builder.attacks.items.len != c.builder.attacks.capacity or
+            c.builder.effects.items.len != c.builder.effects.capacity or
+            c.models.farms.items.len != c.models.farms.capacity) return error.InconsistentProfileCounts;
+    }
+    return true;
+}
+
+test "parallel name merge preserves encounter order across overlapping ranges" {
+    const a = std.testing.allocator;
+    var first: std.StringHashMapUnmanaged(u64) = .empty;
+    defer first.deinit(a);
+    var second: @TypeOf(first) = .empty;
+    defer second.deinit(a);
+    try first.put(a, "existing", 1);
+    try second.put(a, "last", 4);
+    try second.put(a, "existing", 2);
+    try second.put(a, "next", 1);
+    try std.testing.expect(try mergeNames(a, &first, second, true));
+    try std.testing.expectEqual(1, first.get("existing").?);
+    try std.testing.expectEqual(2, first.get("next").?);
+    try std.testing.expectEqual(4, first.get("last").?);
 }

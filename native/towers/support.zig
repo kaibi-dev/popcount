@@ -448,12 +448,16 @@ pub fn paragonSupport(t: *const Tower, hero: bool, active: bool, out: *variants.
 }
 
 pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
+    return weaponEffects(m, t, false);
+}
+
+pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants.Effects {
     var out: variants.Effects = .{};
     const chosen = Selection.choose(m, t);
     if (chosen.failure) |err| return err;
     if (!permits(m, t, .ordinary)) {
         for (chosen.items[0..chosen.count]) |b| try out.append(.{ .kind = b.kind, .value = b.value, .additive = b.additive, .modifier = if (b.modifier) |*modifier| modifier else null });
-        try grants.effects(m, t, &out);
+        try grants.effects(m, t, &out, orbiting);
         return out;
     }
     try m.powers.effects(t, &out);
@@ -469,7 +473,7 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
         };
         if (t.magazine) |mag| try out.append(.{ .kind = .ammo, .value = 0, .additive = 1, .ammo = mag.spec });
         for (chosen.items[0..chosen.count]) |buff| try out.add(buff.kind, buff.value);
-        try grants.effects(m, t, &out);
+        try grants.effects(m, t, &out, orbiting);
         if (m.data().setup.encounters.len != 0) try t.boss.effects(&out);
         return out;
     }
@@ -523,7 +527,7 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
         const tier = @max(0, @trunc((t.range - q.base) / q.step));
         try out.add(.damage, @min(q.cap, tier * q.damage));
     };
-    try grants.effects(m, t, &out);
+    try grants.effects(m, t, &out, orbiting);
     if (t.opening_end > m.tick) try out.add(.rate, t.opening_rate);
     if (m.data().setup.encounters.len != 0) try t.boss.effects(&out);
     return out;

@@ -122,7 +122,8 @@ fn checkPhoenix(a: Allocator, m: *const sim.Match, key: i64, row: Node) !void {
         } else if (Phoenix.id(t.id) == key) t.phoenix orelse return error.MissingPhoenix else continue;
         const child = @import("observe.zig").phoenixTower(m, t, bird);
         if (!row.get("tower").is(child.tower) or !row.get("model").is(child.model)) return error.TowerModelMismatch;
-        if (row.get("targets").exists() or !row.get("target").is(if (child.target) |mode| @tagName(mode) else "None")) return error.TargetModeMismatch;
+        if (!row.get("target").is(if (child.target) |mode| @tagName(mode) else "None")) return error.TargetModeMismatch;
+        try masks.checkChildTargets(row, child.targets);
         try check("tiers", child.tiers, try row.get("tiers").decode(a, [3]u32));
         inline for (.{ "owner", "damageDealt", "pops", "range", "camo", "cashEarned", "canSell", "worth", "sellFor" }) |field| {
             const value = @field(child, field);
@@ -351,7 +352,9 @@ fn resolveAction(m: *const sim.Match, ids: *const evidence.Ids, state: Node, com
 fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Decision, after: Node) !void {
     switch (command.op) {
         .place => try recordPurchase(a, m, ids, after),
-        .sell, .upgrade, .paragon => {
+        .sell, .upgrade, .paragon, .ability => {
+            // BloodSacrifice.Activate (114aea0) removes the target immediately.
+            if (command.op == .ability and command.target == null) return;
             if (ids.count() <= m.towers.items.len and command.op == .upgrade) return;
             // Retire sacrificed IDs from the action map immediately. Only
             // the pre-process observation can still see Paragon sacrifices.
@@ -367,7 +370,7 @@ fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Deci
     }
 }
 
-test "Temple and Paragon upgrades retire multiple sacrifices and their permanent children" {
+test "upgrades and targeted abilities retire sacrificed towers and their permanent children" {
     const a = std.testing.allocator;
     var m: sim.Match = undefined;
     m.towers = .empty;
@@ -376,13 +379,13 @@ test "Temple and Paragon upgrades retire multiple sacrifices and their permanent
     temple.id = 1;
     var ids: evidence.Ids = .empty;
     defer ids.deinit(a);
-    for ([_]sim.Op{ .upgrade, .paragon }) |op| {
+    for ([_]sim.Op{ .upgrade, .paragon, .ability }) |op| {
         try ids.put(a, 10, 1);
         try ids.put(a, 11, 2);
         try ids.put(a, 12, Phoenix.id(2));
         try ids.put(a, 13, 3);
         try ids.put(a, 14, Phoenix.summon_base);
-        try trackIds(a, &m, &ids, .{ .op = op, .id = 10 }, .{});
+        try trackIds(a, &m, &ids, .{ .op = op, .id = 10, .target = if (op == .ability) 11 else null }, .{});
         try std.testing.expectEqual(2, ids.count());
         try std.testing.expect(ids.contains(10) and ids.contains(14));
     }

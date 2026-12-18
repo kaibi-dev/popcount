@@ -123,9 +123,10 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
                 continue;
             },
             .blocker => if (event != .blocker) continue,
-            // DestroyWhenCollidingWith.Process (fde5e0) observes
-            // the current hit list, including any periodic clear.
-            .cluster => if (event != .progress or self.hits.items.len < t.minimum) continue,
+            // Projectile.CollideBloon (fb0f30) records only direct layer
+            // contacts. The sibling copies in hits prevent double damage
+            // but do not count toward DestroyWhenCollidingWith (fde5e0).
+            .cluster => if (event != .progress and (event != .contact or enemy == null)) continue,
             .interval => if (event != .progress or self.elapsed < t.cooldown) continue,
             .grow => if (event != .blocker and event != .exhaust) continue,
         }
@@ -134,6 +135,14 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
             @memset(self.events, .{});
         }
         const state = &self.events[index];
+        if (t.kind == .cluster) {
+            if (event == .contact) {
+                state.count += 1;
+                continue;
+            }
+            if (state.count < t.minimum) continue;
+            state.count = 0;
+        }
         if (state.count >= t.count or self.elapsed < state.ready or
             @rem(@abs(@trunc(a.pierce) - @trunc(self.pierce)), @as(f32, @floatFromInt(t.every))) != 0) continue;
         var target = [_]u32{0};
@@ -424,7 +433,15 @@ fn checkSpecial(self: *Shot, world: *World) !void {
             var kept: usize = 0;
             for (self.hits.items) |id| {
                 const i = world.indexOf(id) orelse continue;
-                if (contact(self, world, &world.bloons.items[i], a) == null) continue;
+                const b = &world.bloons.items[i];
+                if (contact(self, world, b, a) == null) {
+                    // ClearHitBloonsWhenNoLongerColliding.Process (fc1d90)
+                    // retains layer IDs shared by any overlapping descendant.
+                    // Sibling IDs in our history are copies of that hit.
+                    for (b.ancestors) |parent| {
+                        if (std.mem.findScalar(u32, self.hits.items[0..kept], parent) != null) break;
+                    } else continue;
+                }
                 self.hits.items[kept] = id;
                 kept += 1;
             }
@@ -640,7 +657,12 @@ fn travelSpecial(self: *Shot, world: *World) !void {
     // (fc25a0) run after this tick's collisions. The new pierce
     // is already visible to the frame observer before the next scan.
     if (a.refresh > 0 and self.elapsed % a.refresh == 0) self.pierce = a.pierce;
-    if (a.clear > 0 and self.elapsed % a.clear == 0) self.hits.clearRetainingCapacity();
+    if (a.clear > 0 and self.elapsed % a.clear == 0) {
+        self.hits.clearRetainingCapacity();
+        for (self.events, 0..) |*state, i| {
+            if (a.triggers[i].kind == .cluster) state.count = 0;
+        }
+    }
     // Trojan registers TrackTarget.Process (101a570) before TravelStrait
     // (101c890). The five-frame search clock includes this turn.
     if (a.value(.trojan) != 0) if (a.get(.seek)) |seek| {

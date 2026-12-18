@@ -70,6 +70,7 @@ pub const Cycle = struct {
     last_point: ?bloon.Point = null,
     signal: ?Signal = null,
     delayed: ?@import("../../catalog/types/air.zig").Burst = null,
+    initialized_emissions: u4 = 0,
     checked: ?u32 = null,
     visible: bool = false,
     had_valid_target: bool = false,

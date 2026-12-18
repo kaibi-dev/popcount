@@ -243,7 +243,7 @@ pub fn range(m: *const Match, t: *const Tower, raw: f32) f32 {
     return r;
 }
 
-pub fn effects(m: *const Match, t: *const Tower, out: *variants.Effects) !void {
+pub fn effects(m: *const Match, t: *const Tower, out: *variants.Effects, orbiting: bool) !void {
     if (area(m, t)) |q| {
         if (village(m, t)) try out.add(.rangeScale, q.village) else try out.add(.rate, q.rate);
     }
@@ -266,7 +266,9 @@ pub fn effects(m: *const Match, t: *const Tower, out: *variants.Effects) !void {
             .bombBuff => |q| try out.add(.bombDamage, q.damage),
             .biohack => |q| if (!g.shutoff) try out.add(.damage, q.damage),
             .light => |*q| try out.append(.{ .kind = .light, .value = q.scale, .light = q }),
-            .sacrifice => |q| {
+            // AbilityCreateTower.Activate (1121710) copies only mutators
+            // with includeSubTowers. Blood Sacrifice (114aea0) is local.
+            .sacrifice => |q| if (!orbiting) {
                 const extra = q.extra(g.count);
                 try out.add(.rate, 1 - (q.rate + extra));
                 try out.add(.rangeScale, 1 + q.reach + extra);

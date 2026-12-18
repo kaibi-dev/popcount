@@ -81,12 +81,29 @@ pub fn blowGroup(world: *World, b: *Bloon, children: []Bloon, wind: Wind) !void 
     const layer = world.data.layers[b.layer];
     if (!bloon.canPush(b, world, layer) or layer.moab and !wind.moab) return;
     if (!status.pastEntrance(&world.data.paths[b.path], world.caches[b.path], b.distance)) return;
-    if (wind.match != 0 and (wind.match & layer.tags == 0) == wind.inclusive) return;
+    if (windExcludes(wind.match, wind.inclusive, layer.tags)) return;
     if (world.rng.double() > wind.chance) return;
     try attachWind(world, b, wind);
     // SpawnChildren.CreatedChildren (1362320) copies the mutator after
     // spacing siblings. Each attachment rolls its own travel distance.
     for (children) |*child| try attachWind(world, child, wind);
+}
+
+// Wind.Collide (101ddd0) stops on HasTag == tagInclusive, then
+// rejects when the loop result equals the same flag.
+fn windExcludes(filter: u64, inclusive: bool, tags: u64) bool {
+    if (filter == 0) return false;
+    const matching = filter & tags;
+    return if (inclusive) matching != 0 else matching == filter;
+}
+
+test "wind rejects any inclusive tag or every exclusive tag before rolling" {
+    const std = @import("std");
+    try std.testing.expect(!windExcludes(0, false, 3));
+    try std.testing.expect(!windExcludes(3, true, 4));
+    try std.testing.expect(windExcludes(3, true, 1));
+    try std.testing.expect(!windExcludes(3, false, 1));
+    try std.testing.expect(windExcludes(3, false, 7));
 }
 
 pub fn attachWind(world: *World, b: *Bloon, wind: Wind) !void {

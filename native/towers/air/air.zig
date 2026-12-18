@@ -315,9 +315,18 @@ pub fn advanceBurst(b: *Burst, world: *World, index: u32, wing: u32) !void {
     const payload = world.attack(b.attack);
     const pos = if (b.ground) |g| g.pos else world.aircraft[wing].pos;
     var direction = if (b.ground) |g| g.dir else Vec.forward(world.aircraft[wing].angle);
+    // Alternate emissions use the attack transform (GetDirection,
+    // f2e790) for the whole burst, including the first deferred dart.
+    var height = if (b.ground) |g| g.height else world.aircraft[wing].height;
     if (b.ground) |g| if (world.indexOf(g.target)) |i| {
-        const delta = world.bloons.items[i].pos.add(g.offset).sub(pos);
-        if (delta.len2() > 0) direction = delta.scaled(1 / @sqrt(delta.len2()));
+        const enemy = &world.bloons.items[i];
+        if (!world.attack(world.data.weapons[index].attack).has(.alternates)) {
+            const delta = enemy.pos.add(g.offset).sub(pos);
+            if (delta.len2() > 0) direction = delta.scaled(1 / @sqrt(delta.len2()));
+        }
+        // BaseEmit (f2dd80) clamps Z at each emission. A split can
+        // change the layer offset before the live position updates.
+        height = @max(height, @import("../../bloons/geometry.zig").height(enemy, world) - world.data.layers[enemy.layer].heightOffset());
     };
     try world.addShot(.{
         .weapon = index,
@@ -326,7 +335,7 @@ pub fn advanceBurst(b: *Burst, world: *World, index: u32, wing: u32) !void {
         .pos = pos,
         .origin = pos,
         .dir = direction,
-        .height = if (b.ground) |g| g.height else world.aircraft[wing].height,
+        .height = height,
         .target = if (b.ground) |g| g.target else 0,
         .ttl = payload.duration(&world.rng),
         .pierce = payload.pierce,

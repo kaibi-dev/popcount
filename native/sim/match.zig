@@ -1155,9 +1155,9 @@ pub const Match = struct {
                 child.pops += cycle.pops;
                 child.earned += cycle.earned;
             }
-            if (slot.air != none) if (Phoenix.find(m, Phoenix.weaponOwner(slot, w.data.aircraft))) |live| {
+            if (slot.air != none or slot.orbit != null) if (Phoenix.find(m, Phoenix.weaponOwner(slot, w.data.aircraft))) |live| {
                 const child = &live.phoenix.?;
-                child.pos = w.aircraft[slot.air].pos;
+                child.pos = if (slot.orbit) |o| slot.pos.add(o.offset).add(cycle.orbit.scaled(o.radius)) else w.aircraft[slot.air].pos;
                 child.damage += cycle.damage;
                 child.pops += cycle.pops;
                 child.earned += cycle.earned;

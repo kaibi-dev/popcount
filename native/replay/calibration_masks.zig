@@ -8,6 +8,15 @@ const Ids = @import("evidence.zig").Ids;
 const decisions = @import("../actions/decisions.zig");
 const num = decisions.num;
 const towerSlot = @import("../actions/candidates.zig").towerSlot;
+const Phoenix = @import("../towers/subtower.zig").Phoenix;
+
+pub fn checkChildTargets(row: Node, modes: []const @import("../catalog/model.zig").Target) !void {
+    if (row.get("targets").exists() != (modes.len != 0)) return error.TargetModesMismatch;
+    if (modes.len == 0) return;
+    const targets = try row.items("targets");
+    if (targets.len != modes.len) return error.TargetModesMismatch;
+    for (targets, modes) |actual, mode| if (!actual.is(@tagName(mode))) return error.TargetModesMismatch;
+}
 
 const Mask = struct {
     upgrades: [3]bool = @splat(false),
@@ -142,11 +151,17 @@ pub fn check(a: std.mem.Allocator, m: *const sim.Match, ids: *const Ids, state: 
                 (try row.items("upgrades")).len != 0) return error.MaskTowerMismatch;
             continue;
         }
-        if (row.get("model").is(@import("../towers/subtower.zig").Phoenix.name) or @import("../towers/subtower.zig").Phoenix.find(m, key) != null) {
-            // A permanent child is observable but has no independent
-            // purchase, sale, upgrade or targeting choices.
+        const live = Phoenix.find(m, key);
+        if (row.get("model").is(Phoenix.name) or live != null) {
+            // Ball of Light mirrors the parent modes without gaining
+            // independent purchase, sale, upgrade or targeting choices.
             if (towerSlot(m, key) != null or try row.flag("canSell") or try row.flag("canAim") or
-                row.get("targets").exists() or (try row.items("upgrades")).len != 0) return error.MaskTowerMismatch;
+                (try row.items("upgrades")).len != 0) return error.MaskTowerMismatch;
+            const modes = if (live != null and live.?.spec.orbit != null)
+                m.profile(m.tower(live.?.owner) orelse return error.MissingAbilityOwner).targets
+            else
+                &.{};
+            try checkChildTargets(row, modes);
             continue;
         }
         const slot = towerSlot(m, key) orelse return error.MissingTower;

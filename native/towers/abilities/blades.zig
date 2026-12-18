@@ -75,25 +75,38 @@ fn step(s: *Active, w: *World, slot: u32) !void {
                     const hit = Emission{ .weapon = slot, .attack = id, .pos = s.pos, .height = w.data.terrain.elevation(s.pos) };
                     try hit.release(w);
                 }
-                try w.flush();
+                // Land (116e610) emits after CollisionChecker (1271b20).
+                // Keep the new shots queued until that pass closes.
+                if (!w.active) try w.flush();
                 s.completed = 1;
             }
         }
     } else if (s.ends == none and w.tick >= s.at) {
-        if (s.completed > 0) for (w.shots.items) |shot| {
-            if (shot.weapon == slot and shot.attack == q.weapon) return;
-        };
+        if (s.completed > 0) {
+            // Process (1191e00) checks for an empty list before pruning
+            // destroyed projectiles at the end of the delegate.
+            for (w.shots.items) |shot| {
+                if (shot.weapon != slot or shot.attack != q.weapon) continue;
+                s.at = w.tick;
+                return;
+            }
+            if (w.tick == s.at + 1) return;
+        }
         if (s.completed < q.passes) {
             for (w.data.paths, 0..) |path, i| {
                 if (!path.active) continue;
-                const pos = path.point(w.caches[i], path.leak);
+                // CreateProjectile (1190900) starts on the raw path,
+                // without the four-unit sprite offset used by bloons.
+                const pos = path.pathPoint(w.caches[i], path.leak);
                 const shot = Emission{ .weapon = slot, .attack = q.weapon, .pos = pos, .height = w.caches[i].height(path.leak) };
                 const start = w.created.items.len;
                 try shot.release(w);
                 for (w.created.items[start..]) |*p| p.motion.rail = .{ .path = @intCast(i), .distance = path.leak, .offset = .{}, .dz = 0, .reverse = true };
             }
-            try w.flush();
+            // SwordCharge.Process (1191e00) uses the same ordering.
+            if (!w.active) try w.flush();
             s.completed += 1;
+            s.at = w.tick;
         } else s.ends = w.tick +| q.finish;
     }
     if (w.tick >= s.ends) {
@@ -103,6 +116,18 @@ fn step(s: *Active, w: *World, slot: u32) !void {
 }
 
 pub const Entry = @import("../../sim/state/abilities.zig").Blades.Entry;
+
+test "Sword Charge prunes the last lane before starting the finish timer" {
+    var w: World = undefined;
+    w.shots = .empty;
+    w.tick = 41;
+    var s = Active{ .spec = .{ .weapon = 2, .delay = 0, .finish = 8, .passes = 3 }, .completed = 3, .at = 40 };
+    try step(&s, &w, 0);
+    try std.testing.expectEqual(none, s.ends);
+    w.tick += 1;
+    try step(&s, &w, 0);
+    try std.testing.expectEqual(50, s.ends);
+}
 
 pub fn advance(e: *Entry, w: *World) !void {
     try step(&e.active, w, e.slot);

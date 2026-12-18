@@ -268,7 +268,7 @@ const Slots = struct {
             // AbilityCreateTower.Activate (1121710) creates a separate
             // flyer at the summoner. PermaPhoenix keeps its own circle.
         }
-        var effects = if (item == null) try support.effectsFor(s.m, t) else @import("../towers/variants.zig").Effects{};
+        var effects = if (item == null) try support.weaponEffects(s.m, t, unit.orbit != null) else @import("../towers/variants.zig").Effects{};
         if (item) |u| {
             try u.buffs.apply(&s.m.data().geraldo.?, &effects);
             if (u.kind == .BottleHotSauce and t.camo) try effects.add(.visibility, 1);
@@ -307,7 +307,9 @@ const Slots = struct {
                 .orbit = unit.orbit,
                 .not_before = if (t.paragon) |paragon| paragon.ready else 0,
                 .muted_until = s.m.abilities.shutoff(t.id),
-                .height = height + unit.height,
+                // AbilityCreateTower.Activate (1121710) places the
+                // air-based orbit at Z 250 independently of terrain.
+                .height = if (unit.orbit != null) 250 else height + unit.height,
                 .income = t.pop * s.income,
                 .ready = if (part.starting > 0) s.m.tick +| part.starting else 0,
             });
@@ -1089,7 +1091,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     // AbilityCreateTower.Activate (1121710) registers the summoned child
     // between turns, after older bloons but before the next tick starts.
     for (w.data.weapons[0..data.firing], 0..) |part, i| {
-        if (part.air == none or w.data.aircraft[part.air].circle == null or w.cycles[i].child != .absent) continue;
+        if (w.cycles[i].child != .absent or (part.orbit == null and (part.air == none or w.data.aircraft[part.air].circle == null))) continue;
         if (subtower.Phoenix.find(m, subtower.Phoenix.weaponOwner(part, w.data.aircraft)) == null) continue;
         try w.process_list.register(.{ .child_weapon = @intCast(i) });
         w.cycles[i].child = .ready;

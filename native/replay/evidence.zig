@@ -644,6 +644,20 @@ pub const Stream = struct {
             report.planeStates += 1;
             planes += 1;
         }
+        for (m.abilities.children.items) |c| {
+            if (c.pending or c.spec.orbit == null) continue;
+            const orb = c.phoenix orelse return error.MissingOrbit;
+            var found = false;
+            for (observed) |row| {
+                if (ids.get(row.id) != orb.key(c.owner)) continue;
+                if (found) return error.DuplicateEntityId;
+                if (ids.get(row.parent) != c.owner or !std.mem.eql(u8, row.model, orb.model_name)) return error.OrbitOwnerMismatch;
+                if (row.x != orb.pos.x or row.y != orb.pos.y) return error.OrbitPositionMismatch;
+                if (row.damageDealt != orb.damage or row.pops != orb.pops) return error.OrbitStatsMismatch;
+                found = true;
+            }
+            if (!found) return error.MissingOrbit;
+        }
         var pets: usize = 0;
         for (world.data.weapons[0..world.data.firing]) |*weapon| {
             const child = Leashed.get(m, weapon) orelse continue;

@@ -154,10 +154,11 @@ const Tower = struct {
 };
 
 pub fn phoenixTower(m: *const Match, t: *const @import("../sim/match.zig").Tower, child: Phoenix) Tower {
+    const ball = std.mem.eql(u8, child.model_name, Phoenix.ball);
     return .{
         .id = child.key(t.id),
         .owner = m.data().player,
-        .tower = child.model_name,
+        .tower = if (ball) "BallOfLight-Tower" else child.model_name,
         .model = child.model_name,
         .tiers = .{ 0, 0, 0 },
         .x = child.pos.x,
@@ -166,13 +167,13 @@ pub fn phoenixTower(m: *const Match, t: *const @import("../sim/match.zig").Tower
         .worth = 0,
         .sellFor = 0,
         .canSell = false,
-        .range = m.profile(t).range,
+        .range = if (ball) 9_999_999 else m.profile(t).range,
         .camo = m.canTargetCamo(t),
         .damageDealt = child.damage,
         .pops = child.pops,
         .cashEarned = child.earned,
         .target = child.target,
-        .targets = &.{},
+        .targets = if (ball) m.profile(t).targets else &.{},
         .upgrades = &.{},
     };
 }

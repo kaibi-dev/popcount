@@ -15,6 +15,7 @@ const Tower = @import("../sim/match.zig").Tower;
 // phoenix also appears independently in the tower and projectile views.
 pub const Phoenix = struct {
     pub const name = "PermaPhoenix";
+    pub const ball = "BallOfLightTower";
     pub const slot = 0x200000;
 
     pos: Vec,
@@ -44,7 +45,7 @@ pub const Phoenix = struct {
     }
 
     pub fn weaponOwner(w: model.Weapon, aircraft: anytype) i64 {
-        if (w.air >= aircraft.len or aircraft[w.air].circle == null) return w.owner;
+        if (w.orbit == null and (w.air >= aircraft.len or aircraft[w.air].circle == null)) return w.owner;
         if (owns(w)) return id(w.owner);
         if (w.slot >= 0x10000000 and w.slot < 0x80000000)
             return summon_base + @as(i64, w.slot & ~@as(u32, 63));
@@ -135,17 +136,20 @@ pub fn summon(m: *Match, t: *const Tower, spec: *const Spec) !void {
     const site = locate(spec, m, t) orelse return error.NoDeploymentSite;
     const a = &m.abilities;
     const birth = m.clock +| spec.delay;
+    // AbilityCreateTower (1121710, 1122660) owns the lifetime of both
+    // the circling phoenix and Adora's orbiting Ball of Light.
+    const tracked = spec.orbit != null or (spec.aircraft != null and spec.aircraft.?.circle != null);
     try a.children.append(m.storage.allocator(), .{
         .spec = spec,
         .owner = t.id,
         .key = a.next_child,
         .site = site,
         .birth = birth,
-        .expires = birth +| spec.duration +| @as(u32, @intFromBool(spec.aircraft == null or spec.aircraft.?.circle == null)),
+        .expires = birth +| spec.duration +| @as(u32, @intFromBool(!tracked)),
         .pending = spec.delay != 0,
-        .phoenix = if (spec.aircraft != null and spec.aircraft.?.circle != null) .{
+        .phoenix = if (tracked) .{
             .pos = site.pos,
-            .model_name = if (Phoenix.applies(m.profile(t))) "LordPhoenix" else "Phoenix",
+            .model_name = if (spec.orbit != null) Phoenix.ball else if (Phoenix.applies(m.profile(t))) "LordPhoenix" else "Phoenix",
             .target = t.mode orelse spec.mode,
             .summoned = a.next_child,
         } else null,

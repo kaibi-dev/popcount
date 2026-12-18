@@ -608,6 +608,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         }
     }
     const first_volley = self.volley;
+    // CycleAnimation.GetAnimation (f97250) samples the synced stream
+    // once per swing on Sauda's affliction weapon.
+    if (a.has(.affliction)) _ = world.rng.next();
     // AlternateProjectile.GetAnimation (f8e240) advances the counter
     // once per throw. GetProjectile (f8e680) reads it for every pellet.
     const alternate_attack = if (a.value(.alternates).len != 0) self.timing.choose(a.value(.alternates)) else if (a.value(.alternate) != model.none and (first_volley + 1) % a.value(.swap_every) == 0) a.value(.alternate) else model.none;
@@ -641,8 +644,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         selected_weapon.attack = @import("timing.zig").select(&self.timing, world, selected_weapon.attack, self.volley != first_volley);
         const payload = world.attack(selected_weapon.attack);
         if (payload.get(.delayed)) |burst| {
+            const wait = burstDelay(self, a.value(.alternates), alternate_attack, burst[2]);
             var pending = @import("air/air.zig").Burst{
-                .due = @max(burst[1], world.tick +| burst[2]),
+                .due = @max(burst[1], world.tick +| wait),
                 .remaining = burst[0],
                 .interval = burst[1],
                 .attack = selected_weapon.attack,
@@ -824,6 +828,44 @@ fn aimsFromEject(a: *const model.Attack) bool {
     return a.flags.aim_at_bloon and !a.rotates and a.has(.post_bearing);
 }
 
+// AlternateProjectile.GetEmission (f8e2f0) creates each alternate
+// lazily. The new Process delegate (f2a9f0) joins on the next tick.
+fn burstDelay(self: *Cycle, alternates: []const @import("timing.zig").Alternate, selected: u32, delay: u32) u32 {
+    for (alternates, 0..) |alt, i| {
+        if (alt.attack != selected) continue;
+        const bit = @as(u4, 1) << @as(u2, @intCast(i));
+        if (self.initialized_emissions & bit != 0) return 0;
+        self.initialized_emissions |= bit;
+        return @max(1, delay);
+    }
+    return delay;
+}
+
+test "each alternate burst waits for its own first process delegate" {
+    const options = [_]@import("timing.zig").Alternate{
+        .{ .interval = 2, .priority = 1, .attack = 8 },
+        .{ .interval = 3, .priority = 2, .attack = 9 },
+    };
+    var cycle = Cycle{ .ready = 0, .volley = 0 };
+    try std.testing.expectEqual(1, burstDelay(&cycle, &options, 8, 0));
+    try std.testing.expectEqual(0, burstDelay(&cycle, &options, 8, 0));
+    try std.testing.expectEqual(3, burstDelay(&cycle, &options, 9, 3));
+    try std.testing.expectEqual(0, burstDelay(&cycle, &options, 9, 3));
+    try std.testing.expectEqual(2, burstDelay(&cycle, &options, model.none, 2));
+}
+
+// AdoraEmission.GetDirection (f26360) finishes the centered offset
+// before adding the tower bearing, rounding each operation in f32.
+fn adoraBearing(facing: f32, step: f32, count: u32, index: u32) f32 {
+    const half = @as(f32, @floatFromInt(count - 1)) * (step * 0.5);
+    return (@as(f32, @floatFromInt(index)) * step - half) + facing;
+}
+
+test "Adora centers the fan before adding a fractional bearing" {
+    try std.testing.expectEqual(@as(f32, 23.876549), adoraBearing(-81.12345, 30, 8, 7));
+    try std.testing.expectEqual(@as(f32, -81.12345), adoraBearing(-81.12345, 30, 1, 0));
+}
+
 fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Target, offset: Vec, volley: u32, i: u32, roll: emission.Roll) Launch {
     const point = b.pos.add(offset);
     var delta = direction(world, w, point);
@@ -910,7 +952,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         // ArcEmission.GetDirection (f27180) starts from the attack's
         // transform, independently of FireFromAirUnit's eject transform.
         const facing = if (air_arc and (circular or a.flags.use_air_rotation)) world.aircraft[w.air].angle else if (air_arc and a.continuous) a.mount + a.bearing else rotation;
-        dir = emission.direction(a, roll, facing, i);
+        dir = if (!a.flags.arc_emission and a.arc_step != 0 and a.has(.seek) and a.get(.seek).?.pursuit != null)
+            Vec.forward(adoraBearing(facing, a.arc_step, a.count, i))
+        else
+            emission.direction(a, roll, facing, i);
         pos = pos.add(roll.pos);
     }
     if (fighter and !air_arc and markers.len == 0 and !a.flags.use_air_rotation)

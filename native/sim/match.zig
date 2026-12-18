@@ -12,6 +12,7 @@ const bind = @import("binding.zig");
 const support = @import("../towers/support.zig");
 const hero = @import("../towers/heroes/hero.zig");
 const redeploy = @import("../towers/air/redeploy.zig");
+const AbilityTrack = @import("../towers/supply.zig").AbilityTrack;
 const deployment = @import("../towers/deployment.zig");
 const handler = @import("../towers/handler.zig");
 const track = @import("../core/track.zig");
@@ -72,6 +73,7 @@ pub const Tower = struct {
     loss_origin: f32 = 0,
     first_bursts: []const u32 = &.{},
     crits: []const u32 = &.{},
+    ability_tracks: ?[]AbilityTrack = null,
     track_start: []const i64 = &.{},
     weapon_order: []const u32 = &.{},
     phoenix: ?Phoenix = null,
@@ -294,6 +296,10 @@ pub const Match = struct {
         for (other.towers.items) |*t| {
             t.first_bursts = try a.dupe(u32, t.first_bursts);
             t.crits = try a.dupe(u32, t.crits);
+            if (t.ability_tracks) |tracks| {
+                t.ability_tracks = try a.dupe(AbilityTrack, tracks);
+                for (t.ability_tracks.?) |*cache| cache.order = try a.dupe(u32, cache.order);
+            }
             t.track_start = try a.dupe(i64, t.track_start);
             t.weapon_order = try a.dupe(u32, t.weapon_order);
             if (t.forest) |*plant| try plant.clone(a);
@@ -438,13 +444,16 @@ pub const Match = struct {
                 }
             }
         }
+        t.ability_tracks = null;
         t.first_bursts = first_bursts;
         t.crits = crits;
         t.track_start = starts;
         t.patterns = patterns.items;
         if (p.forest) |spec| {
             if (t.forest) |*plant| {
-                plant.zones_after_growth = true;
+                if (old.forest) |prior| {
+                    plant.zones_after_growth = plant.zones_after_growth or @import("../towers/forest.zig").changed(prior, spec, &d.setup);
+                }
             } else t.forest = try @import("../towers/forest.zig").plant(spec, m, t.pos, p.range);
         }
         if (p.handler) |*cfg| try handler.State.configure(m, t, cfg);
@@ -984,10 +993,59 @@ pub const Match = struct {
         }
     }
 
+    fn bindTracks(m: *Match, world: *World) !void {
+        const a = m.storage.allocator();
+        for (m.towers.items) |*t| {
+            if (t.ability_tracks != null) continue;
+            var tracks: std.ArrayList(AbilityTrack) = .empty;
+            for (m.profile(t).abilities) |ability| {
+                for (ability.effects) |*effect| if (effect.* == .attack) {
+                    for (effect.attack.group, 0..) |part, i| {
+                        if (part.mode != .Track or !world.attack(part.attack).has(.supply)) continue;
+                        try tracks.append(a, try .create(a, world, &effect.attack, i, t.pos, t.terrain.height));
+                    }
+                };
+            }
+            t.ability_tracks = tracks.items;
+        }
+        for (m.abilities.slots.items) |slot| {
+            const run = slot.run orelse continue;
+            const t = m.tower(slot.owner) orelse continue;
+            for (t.ability_tracks orelse continue) |cache| {
+                if (!cache.shuffled or cache.spec != run.attack) continue;
+                for (world.data.weapons[0..world.data.early], 0..) |w, i| {
+                    if (w.owner != t.id or w.slot != run.key + cache.index) continue;
+                    const state = &world.cycles[i].dispenser;
+                    if (state.order == null) state.* = .{ .order = cache.order, .next = cache.next, .reach = world.attack(w.attack).reach };
+                }
+            }
+        }
+    }
+
+    pub fn prepareTracks(m: *const Match, w: *World, owner: i64) void {
+        const t = m.tower(owner) orelse return;
+        for (t.ability_tracks orelse return) |*cache| cache.process(w);
+    }
+
     fn rebuild(m: *Match, source: ?*const World) !void {
         const next = m.current ^ 1;
         _ = m.arenas[next].reset(.retain_capacity);
-        const result = try bind.build(m, m.arenas[next].allocator(), source);
+        var result = try bind.build(m, m.arenas[next].allocator(), source);
+        try m.bindTracks(&result);
+        // CritMultiplier.UpdatedModel (f96820) replaces only the model.
+        // Rebinding an upgraded weapon must keep both live counters.
+        if (source) |old| {
+            for (result.data.weapons[0..result.data.firing], result.cycles[0..result.data.firing]) |slot, *cycle| {
+                if (cycle.timing.next_critical == 0) continue;
+                for (old.data.weapons[0..old.data.firing], old.cycles[0..old.data.firing]) |prior, previous| {
+                    if (prior.owner != slot.owner or prior.slot != slot.slot or prior.generation == slot.generation) continue;
+                    if (previous.timing.next_critical == 0 or !std.mem.eql(u8, old.attack(prior.attack).weapon_name, result.attack(slot.attack).weapon_name)) continue;
+                    cycle.timing.attempts = previous.timing.attempts;
+                    cycle.timing.next_critical = previous.timing.next_critical;
+                    break;
+                }
+            }
+        }
         m.current = next;
         m.world = result;
         m.dirty = false;
@@ -1070,6 +1128,15 @@ pub const Match = struct {
         w.fire_count = 0;
         for (w.cycles, w.data.weapons) |*cycle, slot| {
             const t = m.tower(slot.owner) orelse continue;
+            if (slot.activation != null and cycle.dispenser.order != null) {
+                for (m.abilities.slots.items) |ability| {
+                    const run = ability.run orelse continue;
+                    if (ability.owner != t.id) continue;
+                    for (t.ability_tracks orelse continue) |*cache| {
+                        if (cache.spec == run.attack and slot.slot == run.key + cache.index) cache.next = cycle.dispenser.next;
+                    }
+                }
+            }
             if (Phoenix.owns(slot) and slot.air != none and Phoenix.applies(m.profile(t))) {
                 const pos = w.aircraft[slot.air].pos;
                 if (t.phoenix == null) t.phoenix = .{ .pos = pos };

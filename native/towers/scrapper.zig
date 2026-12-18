@@ -149,8 +149,18 @@ pub fn advance(self: *State, world: *World, s: *const Setup) !void {
     // Bloonscrapper.UpdateProjectile (102d200) attaches a persistent
     // projectile. Process (102c820) collides it only with held bloons.
     const owner = world.data.weapons[s.weapon];
+    // ChargeMutator.Mutate (104ec90) changes the scrapper model.
+    // UpdatedModel (102d2f0) destroys and replaces its hit projectile.
+    const replace = if (owner.air != model.none and world.data.aircraft[owner.air].hover != null)
+        @import("air/hover.zig").charge(&world.aircraft[owner.air], world, world.data.aircraft[owner.air].hover.?, owner)
+    else
+        false;
     const projectile = for (world.shots.items, 0..) |*shot, j| {
         if (shot.shred_hit and shot.weapon == s.weapon and shot.ttl != 0) {
+            if (replace) {
+                shot.ttl = 0;
+                continue;
+            }
             shot.pos = owner.pos;
             shot.height = owner.height;
             break j;

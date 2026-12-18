@@ -215,7 +215,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         // FireFromAirUnit.EmitPosition/EmitRotation (f9c9e0/f9caf0)
         // read the live transform. The controller fires before path
         // or target-facing heli movement, then sibling weapons fire.
-        const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or self.attack(w.attack).has(.rotate_air_unit));
+        const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or (w.slot == 0 and self.data.aircraft[w.air].hover != null) or self.attack(w.attack).has(.rotate_air_unit));
         defer if (path_controller) air.advance(&self.aircraft[w.air], self, w.*);
         // TowerCreateTower registers the permanent flyer during
         // the first pass, after the path has reserved its wave.
@@ -249,6 +249,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         }
         const winding = cycle.pending != null;
         try weapon.advance(cycle, self, @intCast(i), null);
+        if (w.controller and self.attack(w.attack).has(.supply)) if (bound) |match| match.prepareTracks(self, w.owner);
         if (!winding and cycle.pending != null) if (bound) |match| {
             // The dinosaur consumes a synced draw when Weapon.Process
             // (f41f80) starts its attack animation, before SpawnDart.

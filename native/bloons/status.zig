@@ -486,7 +486,7 @@ fn phaseOf(spec: Spec) Phase {
     // Slow.Collide (1004cf0) and Freeze.Collide (fe4020) both use
     // AddMutatorForNumLayers (12ee900) with the same round clock,
     // including the tick of application.
-    if (spec.maim.len != 0 or spec.kind == .SlowModel or spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.knockback != null or
+    if (spec.maim.len != 0 or spec.kind == .SlowModel or spec.kind == .SlowForBloonModel or spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.knockback != null or
         spec.event == .CarryProjectileModel) return .before_move;
     // DamageOverTime.Process (1324450) checks the surviving layer.
     return if (periodicDamage(spec) or spec.event == .ProjectileOverTimeModel) .after_move else .combat;

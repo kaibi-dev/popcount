@@ -1,6 +1,7 @@
 //! SpiritOfTheForest.Process grows concentric DamageOverTimeZones. Continue
 //! the shared random stream for each vine added to a newly reached annulus.
 const std = @import("std");
+const model = @import("../catalog/model.zig");
 const specs = @import("../catalog/types/forest.zig");
 const Match = @import("../sim/match.zig").Match;
 const Vec = @import("../core/track.zig").Vec;
@@ -115,6 +116,25 @@ pub const Plant = struct {
 };
 
 pub const Config = specs.Config;
+
+// Entity.AddBehaviorsOrUpdateModels (12735f0) skips equal models.
+// SpiritOfTheForestModel.IsEqualAfterReferenceCheck (15adfa0) compares
+// zone models, not the range of the owning tower or catalog indices.
+pub fn changed(old: Config, new: Config, data: *const model.Inputs) bool {
+    if (old.limit != new.limit or old.growth != new.growth or old.step != new.step or old.offset != new.offset or old.areas.len != new.areas.len) return true;
+    for (old.areas, new.areas) |a, b| {
+        if (a.radius != b.radius or a.on_screen != b.on_screen) return true;
+        const prev = data.effects[a.effect];
+        const next = data.effects[b.effect];
+        if (prev.interval != next.interval or prev.delay != next.delay or prev.immediate != next.immediate) return true;
+        if (prev.dot == next.dot) continue;
+        if (prev.dot == model.none or next.dot == model.none) return true;
+        const before = data.attacks[prev.dot];
+        const after = data.attacks[next.dot];
+        if (before.immune != after.immune or before.damage != after.damage) return true;
+    }
+    return false;
+}
 
 // SpiritOfTheForest.GeneratePositions (10c5270) visits alternate
 // segments. Placement consumes two offset draws regardless of clipping.

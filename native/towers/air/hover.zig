@@ -33,23 +33,34 @@ fn goal(h: Setup, world: *const World, wing: *air.State, s: air.Setup, w: model.
 
 pub const State = @import("../../catalog/types/aircraft.zig").Hover.State;
 
+// HoverMovement.Process (105ced0) asks for the closest target from
+// the owner, including MOAB hit circles (130ada0 -> 1309fb0).
+pub fn charge(wing: *air.State, world: *const World, h: Setup, w: model.Weapon) bool {
+    if (h.cooldown <= 0) return false;
+    const v = &wing.hover;
+    const expired = v.charged == 1;
+    v.charged -|= 1;
+    v.cooldown -|= 1;
+    if (v.cooldown != 0 or v.charged != 0 or wing.pos.sub(w.pos).len2() >= h.reach * h.reach) return expired;
+    var query = world.attack(w.attack).*;
+    query.reach = h.radius;
+    query.global = false;
+    query.filter = .{};
+    query.camo = true;
+    query.through = true;
+    var owner = w;
+    owner.mode = .Close;
+    if (bloon.select(world, owner, &query, null, null) == null) return expired;
+    v.charged = @intCast(h.cooldown);
+    v.cooldown = v.charged;
+    return true;
+}
+
 pub fn advance(wing: *air.State, world: *const World, s: air.Setup, h: Setup, w: model.Weapon) void {
     const v = &wing.hover;
     v.remaining -|= 1;
     if (v.remaining == 0) v.boost = 0;
     const inside = wing.pos.sub(w.pos).len2() < h.reach * h.reach;
-    v.charged -|= 1;
-    if (h.cooldown > 0) {
-        v.cooldown -|= 1;
-        if (inside and v.cooldown == 0 and v.charged == 0) {
-            for (world.bloons.items) |b| {
-                if (b.hp == 0 or b.invulnerable or wing.pos.sub(b.pos).len2() > h.radius * h.radius) continue;
-                v.charged = @intCast(h.cooldown);
-                v.cooldown = v.charged;
-                break;
-            }
-        }
-    }
     var target = goal(h, world, wing, s, w, inside);
     if (target.x == wing.pos.x and target.y == wing.pos.y) target.y -= 1;
     var scale = (1 + v.boost) * surface(h, world, wing.pos);

@@ -116,8 +116,56 @@ const Distance = struct {
 
 pub const State = specs.State;
 
+fn clipToMap(spots: *Spots) void {
+    var kept: usize = 0;
+    for (spots.items) |spot| {
+        if (@abs(spot.pos.x) > 150 or @abs(spot.pos.y) > 116) continue;
+        spots.items[kept] = spot;
+        kept += 1;
+    }
+    spots.items.len = kept;
+}
+
+// ActivateAttack.Initialise (112a410) attaches even inactive attacks.
+// TrackTargetSupplier.Process (11347d0) shuffles their points on the
+// first process pass, after the previously registered main weapon.
+pub const AbilityTrack = struct {
+    spec: *const @import("../catalog/types/powers.zig").Attack,
+    index: usize,
+    order: []u32,
+    shuffled: bool = false,
+    next: u32 = 0,
+
+    pub fn create(alloc: std.mem.Allocator, world: *World, spec: *const @import("../catalog/types/powers.zig").Attack, index: usize, pos: Vec, height: f32) !AbilityTrack {
+        const a = world.attack(spec.group[index].attack);
+        const spots = &world.scatter;
+        try segments(world, spots, pos, a.reach, if (a.through) null else height + a.eject[2]);
+        clipToMap(spots);
+        const order = try alloc.alloc(u32, spots.items.len);
+        for (order, 0..) |*v, i| v.* = @intCast(i);
+        std.mem.sort(u32, order, Distance{ .origin = pos, .spots = spots.items }, Distance.less);
+        return .{ .spec = spec, .index = index, .order = order };
+    }
+
+    pub fn process(self: *AbilityTrack, world: *World) void {
+        if (self.shuffled) return;
+        shuffleOrder(world, self.order);
+        self.shuffled = true;
+    }
+};
+
+fn shuffleOrder(world: *World, order: []u32) void {
+    for (order, 0..) |*item, i| {
+        const j = world.rng.between(@intCast(i), @intCast(order.len));
+        std.mem.swap(u32, item, &order[j]);
+    }
+}
+
 fn init(self: *State, world: *World, spots: *Spots, w: model.Weapon, a: *const model.Attack, shuffle: bool) !void {
     try segments(world, spots, w.pos, a.reach, if (a.through) null else w.height + a.eject[2]);
+    // GetVisibleInRangePathSegments.MoveNext (10e9f10) also checks
+    // Map.IsPointOnMap (129bc30), excluding entry and exit extensions.
+    if (w.activation != null) clipToMap(spots);
     const count: u32 = @intCast(spots.items.len);
     if (self.order) |order| {
         if (order.len != count) return error.InvalidTrackState;
@@ -134,10 +182,7 @@ fn init(self: *State, world: *World, spots: *Spots, w: model.Weapon, a: *const m
         // to Close. ShuffleInPlace (1c2cb10) consumes that stable
         // distance order, one draw for every point including the last.
         std.mem.sort(u32, order, Distance{ .origin = w.pos, .spots = spots.items }, Distance.less);
-        for (order, 0..) |*item, i| {
-            const j = world.rng.between(@intCast(i), count);
-            std.mem.swap(u32, item, &order[j]);
-        }
+        shuffleOrder(world, order);
     }
     self.order = order;
 }

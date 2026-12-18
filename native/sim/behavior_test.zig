@@ -911,6 +911,28 @@ test "freeplay changes recursive leak independently of scaled health" {
     try equal(2, original[3].children.len);
 }
 
+test "a filtered MOAB stun expires before movement on its last tick" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var stun = status.grow_block;
+    stun.kind = .SlowForBloonModel;
+    stun.name = "Slow:MoabPressStun";
+    stun.speed = 0;
+    stun.frames = 15;
+    stun.block_growth = false;
+    var bfb = layer;
+    bfb.moab = true;
+    bfb.kind = .Bfb;
+    var w = try setup(arena.allocator(), &.{bfb}, &.{stun});
+    w.cycles[0].ready = 1000;
+    try status.attach(&w, &w.bloons.items[0], 0, 0, 0);
+    for (0..14) |_| try rounds.advance(&w);
+    try equal(20, w.bloons.items[0].distance);
+    try rounds.advance(&w);
+    try equal(21, w.bloons.items[0].distance);
+    try equal(0, w.bloons.items[0].effects.len);
+}
+
 test "shockwave consumes the application tick before the first movement" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1798,6 +1820,53 @@ test "unique damage effects keep both timed slots but install one child callback
     try expect(child.growth_blocked and b.growth_blocked);
     try equal(4, child.effects.len);
     try equal(4, b.effects.len);
+}
+
+test "only changes in vine models re-register forest zones" {
+    const forest = @import("../towers/forest.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const effect = dot("forest", 30);
+    var other = effect;
+    other.dot = 1;
+    var w = try setup(arena.allocator(), &.{layer}, &.{ effect, other });
+    var altered = attack;
+    altered.immune = 17;
+    const old = forest.Config{ .limit = 360, .growth = 0.05, .step = 6, .offset = 1, .areas = &.{.{ .radius = 100, .on_screen = true, .effect = 0 }} };
+    var new = old;
+    new.areas = &.{.{ .radius = 100, .on_screen = true, .effect = 1 }};
+    w.data.attacks = &.{ attack, attack };
+    try expect(!forest.changed(old, new, &w.data));
+    w.data.attacks = &.{ attack, altered };
+    try expect(forest.changed(old, new, &w.data));
+}
+
+test "inactive track attacks shuffle visible segments once on their first process pass" {
+    const supply = @import("../towers/supply.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var global = attack;
+    global.reach = 2000;
+    global.through = true;
+    w.data.attacks = &.{global};
+    w.data.paths = &.{.{ .length = 28, .spawn = 0, .leak = 28, .segments = &.{.{ 136, 0, 1, 0, 28 }} }};
+    const spec = powers.Attack{
+        .duration = 60,
+        .once = false,
+        .processNow = false,
+        .require = false,
+        .replace = false,
+        .roundEnd = true,
+        .group = &.{.{ .attack = 0, .mode = .Track, .auto = false, .mainRotation = false, .spin = 0, .starting = 0 }},
+    };
+    const draws = w.rng.draws;
+    var cache = try supply.AbilityTrack.create(arena.allocator(), &w, &spec, 0, .{}, 0);
+    try equal(2, cache.order.len);
+    try equal(draws, w.rng.draws);
+    cache.process(&w);
+    cache.process(&w);
+    try equal(draws + 2, w.rng.draws);
 }
 
 test "newly generated vine bands activate on the following zone pass" {

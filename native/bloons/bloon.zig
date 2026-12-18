@@ -186,7 +186,8 @@ pub fn move(b: *Bloon, world: anytype) !bool {
     }
     b.zone_scale = if (world.dragging) @import("../towers/shark.zig").speed(world, b) else 1;
     if (b.sky.len != 0) b.zone_scale *= b.sky[0].scale(world.clock);
-    if (world.wards.items.len != 0) b.zone_scale *= @import("../towers/abilities/ward.zig").scale(world, b.pos, world.data.layers[b.layer]);
+    const wards = @import("../towers/abilities/ward.zig");
+    if (world.wards.items.len != 0) try wards.update(world, b.id, b.pos, world.data.layers[b.layer], false);
     b.revealed = false;
     if (world.data.zones.len != 0 or world.process_list.slow_zones.entries.items.len != 0 or b.zone_blocks_growth)
         try updateZones(b, world);
@@ -194,6 +195,7 @@ pub fn move(b: *Bloon, world: anytype) !bool {
     // attached Grow.Process (1350df0) can replace the active model.
     // Damage already resolved this tick still affects movement.
     if (!advancePosition(b, world)) return false;
+    if (world.wards.items.len != 0) try wards.update(world, b.id, b.pos, world.data.layers[b.layer], true);
     // Grow.Process (1350df0) records the override before checking
     // blockers. An intermediate layer skipped by a hit never runs
     // this callback. CreatedChildren (1362320) copies prior colors.
@@ -210,10 +212,14 @@ fn updateZones(b: *Bloon, world: anytype) !void {
     if (current) |entries| {
         var kept: usize = 0;
         for (entries.items) |e| {
-            for (world.data.zones) |z| {
-                if (std.meta.eql(z, e.zone)) break;
-            } else continue;
-            if (!inZone(b, world, e.zone, prior)) continue;
+            if (e.zone.group == 0) {
+                if (!@import("../towers/abilities/ward.zig").activeZone(world, e.zone)) continue;
+            } else {
+                for (world.data.zones) |z| {
+                    if (std.meta.eql(z, e.zone)) break;
+                } else continue;
+                if (!inZone(b, world, e.zone, prior)) continue;
+            }
             entries.items[kept] = e;
             kept += 1;
         }
@@ -236,9 +242,14 @@ fn updateZones(b: *Bloon, world: anytype) !void {
     // one. BloonExit (10c1050) removes that particular source.
     if (current) |entries| {
         var groups: u64 = 0;
+        var ward = false;
         var zones = std.mem.reverseIterator(entries.items);
         while (zones.next()) |e| {
             if (e.cleared or groups & e.zone.group != 0) continue;
+            if (e.zone.group == 0) {
+                if (ward) continue;
+                ward = true;
+            }
             groups |= e.zone.group;
             b.zone_scale *= e.zone.scale;
         }

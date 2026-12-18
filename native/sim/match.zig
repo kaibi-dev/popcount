@@ -1009,7 +1009,7 @@ pub const Match = struct {
             for (m.profile(t).abilities) |ability| {
                 for (ability.effects) |*effect| if (effect.* == .attack) {
                     for (effect.attack.group, 0..) |part, i| {
-                        if (part.mode != .Track or !world.attack(part.attack).has(.supply)) continue;
+                        if (part.mode != .Track or !@import("../towers/supply.zig").abilitySupplier(world.attack(part.attack))) continue;
                         try tracks.append(a, try .create(a, world, &effect.attack, i, t.pos, t.terrain.height));
                     }
                 };

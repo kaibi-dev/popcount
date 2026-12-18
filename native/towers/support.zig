@@ -19,9 +19,16 @@ pub fn permits(m: *const Match, t: *const Tower, mutation: Mutation) bool {
     return !m.profile(t).ignore_mutators or mutation.permits(m.data().shop[t.shop].name);
 }
 
-fn applies(b: *const Buff, source: *const Tower, t: *const Tower, category: u32) bool {
+fn applies(m: *const Match, b: *const Buff, source: *const Tower, t: *const Tower, category: u32) bool {
     if (b.paragon != (t.paragon != null)) return false;
-    if ((!b.own and t == source) or !included(b.bases, t.shop)) return false;
+    if (!b.own and t == source) return false;
+    if (!included(b.bases, t.shop)) {
+        // PCAT 117 originally restricted both Bomb Expert effects
+        // (10a2850) to Bomb Shooters, omitting nearby Mortars.
+        if (b.kind != .range and b.kind != .pierceScale) return false;
+        if (!std.mem.eql(u8, m.data().shop[source.shop].name, "StrikerJones") or
+            !std.mem.eql(u8, m.data().shop[t.shop].name, "MortarMonkey")) return false;
+    }
     for (b.sets) |mask| if (category & mask == 0) return false;
     // FilterHighestTowerTier.FilterTowerModel and FilterInTowerTiers.FilterTowerModel.
     if (b.highest) |bounds| if (t.tier() < bounds[0] or t.tier() > bounds[1]) return false;
@@ -149,6 +156,28 @@ pub fn processZones(m: *Match) void {
     if (changed) m.refresh();
 }
 
+fn pendingRate(source: *const Tower, target: *const Tower, group: u8) bool {
+    if (target == source or source.pending_rates & (@as(u64, 1) << @intCast(group)) == 0) return false;
+    return target.changed < source.changed or target.id < source.id;
+}
+
+test "a newly registered rate zone precedes later weapons on its first tick" {
+    var source: Tower = undefined;
+    source.id = 2;
+    source.changed = 10;
+    source.pending_rates = 1;
+    var mortar: Tower = undefined;
+    mortar.id = 3;
+    mortar.changed = 10;
+    try std.testing.expect(!pendingRate(&source, &mortar, 0));
+    mortar.id = 1;
+    try std.testing.expect(pendingRate(&source, &mortar, 0));
+    try std.testing.expect(!pendingRate(&source, &mortar, 1));
+    mortar.id = 3;
+    mortar.changed = 9;
+    try std.testing.expect(pendingRate(&source, &mortar, 0));
+}
+
 const Selection = struct {
     count: usize = 0,
     items: [@typeInfo(@FieldType(variants.Effects, "items")).array.len]*const Buff = undefined,
@@ -185,13 +214,13 @@ const Selection = struct {
         for (m.towers.items) |*source| {
             if (source.totem_rounds == 0) continue;
             for (m.profile(source).support.buffs) |*b| {
-                // A newly registered rate zone runs after weapons already
-                // in the process list. Existing zones update in place.
-                if (b.kind == .rate and t != source and source.pending_rates & (@as(u64, 1) << @intCast(b.group)) != 0) continue;
+                // Support.Initialise (10cfbc0) registers a zone in process
+                // order. Only weapons placed earlier miss its first pass.
+                if (b.kind == .rate and pendingRate(source, t, b.group)) continue;
                 if (t != source and (b.kind == .range or b.kind == .visibility)) {
                     if (t.awaiting_zones or source.pending_zones & (@as(u64, 1) << @intCast(b.group)) != 0) continue;
                 }
-                if (!applies(b, source, t, category)) continue;
+                if (!applies(m, b, source, t, category)) continue;
                 if (!permits(m, t, b.mutation)) continue;
                 providers.insert(a, insertion(providers.items, b.priority), b) catch |err| {
                     result.failure = err;
@@ -446,13 +475,7 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
     // OverrideCamoDetection.FirstUpdate (107f870) removes invisible filters
     // throughout the attack and projectile trees, including secondary shots.
     if (m.profile(t).support.detect_camo) try out.add(.visibility, 1);
-    for (chosen.items[0..chosen.count]) |b| {
-        try out.append(.{ .kind = b.kind, .value = b.value, .additive = b.additive, .modifier = if (b.modifier) |*modifier| modifier else null });
-        if (b.kind == .commander) {
-            try out.add(.pierce, b.pierce);
-            if (b.damage != 0) try out.add(.damage, b.damage);
-        }
-    }
+    const poplust_at = try appendBuffs(&out, chosen.items[0..chosen.count]);
     var shinobi_count: u32 = 0;
     var poplust: u32 = 0;
     var first: ?Allies = null;
@@ -477,11 +500,7 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
             },
         }
     }
-    if (first) |v| {
-        const n: f32 = @floatFromInt(poplust);
-        try out.add(.rateDivisor, 1 + n * v.rate);
-        try out.add(.pierceScale, 1 + n * v.pierce);
-    }
+    if (first) |v| try insertPoplust(&out, poplust_at, v, poplust);
     if (m.profile(t).support.grave) if (zombies) |z| {
         try out.append(.{ .kind = .zombies, .value = z[0], .additive = z[1] });
     };
@@ -493,4 +512,45 @@ pub fn effectsFor(m: *const Match, t: *const Tower) !variants.Effects {
     if (t.opening_end > m.tick) try out.add(.rate, t.opening_rate);
     if (m.data().setup.encounters.len != 0) try t.boss.effects(&out);
     return out;
+}
+
+fn appendBuffs(out: *variants.Effects, buffs: []const *const Buff) !usize {
+    // PoplustSupport.UpdateMutatorForTower (10aa6e0) replaces one
+    // mutator for all stacks. It shares the priority of PierceSupport
+    // (10a3ab0), represented by the default priority in the catalog.
+    const index = Selection.insertion(buffs, 0);
+    var offset: ?usize = null;
+    for (buffs, 0..) |b, i| {
+        if (i == index) offset = out.count;
+        try out.append(.{ .kind = b.kind, .value = b.value, .additive = b.additive, .modifier = if (b.modifier) |*modifier| modifier else null });
+        if (b.kind == .commander) {
+            try out.add(.pierce, b.pierce);
+            if (b.damage != 0) try out.add(.damage, b.damage);
+        }
+    }
+    return offset orelse out.count;
+}
+
+fn insertPoplust(out: *variants.Effects, offset: usize, v: Allies, stacks: u32) !void {
+    const tail = out.count - offset;
+    // PoplustMutator.Mutate (10a9630) scales the current pierce.
+    const n: f32 = @floatFromInt(stacks);
+    try out.add(.rateDivisor, 1 + n * v.rate);
+    try out.add(.pierceScale, 1 + n * v.pierce);
+    std.mem.rotate(variants.Effect, out.items[offset..out.count], tail);
+}
+
+test "Poplust scales pierce at the equal-priority insertion point" {
+    const druid = Buff{ .kind = .pierce, .value = 1, .own = false, .everywhere = false, .group = 0 };
+    const magic = Buff{ .kind = .pierce, .value = 2, .own = false, .everywhere = false, .group = 1 };
+    var effects: variants.Effects = .{};
+    const buffs = [_]*const Buff{ &druid, &magic };
+    const offset = try appendBuffs(&effects, &buffs);
+    try insertPoplust(&effects, offset, .{ .kind = .poplust, .rate = 0.15, .pierce = 0.15, .limit = 5, .targets = 1 }, 1);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var bank = variants.Bank{};
+    const base = [_]model.Attack{.{ .step = 1, .lifetime = 30, .damage = 1, .pierce = 1, .radius = 1, .period = 30, .reach = 10, .camo = false, .sees_camo = false }};
+    const id = try bank.derive(arena.allocator(), &base, 0, .{}, effects.slice());
+    try std.testing.expectEqual(@as(f32, 4.3), bank.get(&base, id).pierce);
 }

@@ -196,6 +196,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
     var pending = try reserveWave(self);
     if (self.hooks) |*hooks| try @import("../towers/grapple.zig").advanceManager(hooks, self);
     if (self.map_actor) |actor| try @import("../maps/map_actor.zig").advance(actor, self);
+    if (self.frame == 1) try @import("../towers/supply.zig").roundSet(self);
     weapons: for (self.weapon_order.slots) |i| {
         const cycle = &self.cycles[i];
         if (cycle.child != .absent) cycle.child = .paused;
@@ -270,7 +271,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         }
         const winding = cycle.pending != null;
         try weapon.advance(cycle, self, @intCast(i), null);
-        if (w.controller and self.attack(w.attack).has(.supply)) if (bound) |match| match.prepareTracks(self, w.owner);
+        if (w.controller and self.timers.len != 0) if (bound) |match| match.prepareTracks(self, w.owner);
         if (!winding and cycle.pending != null) if (bound) |match| {
             // The dinosaur consumes a synced draw when Weapon.Process
             // (f41f80) starts its attack animation, before SpawnDart.

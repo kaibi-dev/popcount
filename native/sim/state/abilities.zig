@@ -145,4 +145,14 @@ pub const Spikeageddon = struct {
 
 const WardSpec = @import("../../catalog/types/abilities.zig").Ward.Spec;
 
-pub const Ward = struct { owner: i64, pos: Vec, end: u32, spec: WardSpec };
+pub const Ward = struct {
+    pub const base = 0x500000000;
+    pub const name = "NaturesWardTotem";
+
+    key: i64,
+    owner: i64,
+    pos: Vec,
+    end: u32,
+    spec: WardSpec,
+    next_bloon: u32,
+};

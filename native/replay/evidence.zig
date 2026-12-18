@@ -7,6 +7,7 @@ const observe = @import("observe.zig");
 const carrier = @import("../towers/air/carrier.zig");
 const Leashed = @import("../sim/binding.zig").Leashed;
 const Phoenix = @import("../towers/subtower.zig").Phoenix;
+const wards = @import("../towers/abilities/ward.zig");
 const sentry = @import("../towers/sentry.zig");
 const Match = @import("../sim/match.zig").Match;
 const Allocator = std.mem.Allocator;
@@ -648,10 +649,31 @@ pub const Stream = struct {
             try bindPet(a, ids, &s.retired, observed, child);
             pets += 1;
         }
-        if (units.len == 0 and observed.len == 0 and !s.had_children) return;
+        if (units.len == 0 and observed.len == 0 and world.wards.items.len == 0 and !s.had_children) return;
+        const seen = try s.scratch.allocator().alloc(bool, world.wards.items.len);
+        @memset(seen, false);
         const matched = try s.scratch.allocator().alloc(bool, units.len);
         @memset(matched, false);
         for (observed) |child| {
+            if (std.mem.eql(u8, child.model, wards.Ward.name)) {
+                const parent = ids.get(child.parent) orelse return error.UnknownWardParent;
+                if (s.retired.contains(child.id)) return error.ReusedWardId;
+                const bound = ids.get(child.id);
+                for (world.wards.items, 0..) |unit, i| {
+                    if (unit.owner != parent or unit.pos.x != child.x or unit.pos.y != child.y) continue;
+                    if (bound) |id| {
+                        if (unit.key != id) continue;
+                    } else {
+                        if (unit.end -| unit.spec.duration != world.clock) continue;
+                        try ids.put(a, child.id, unit.key);
+                    }
+                    if (seen[i]) return error.DuplicateEntityId;
+                    if (child.damageDealt != 0 or child.pops != 0) return error.WardStatsMismatch;
+                    seen[i] = true;
+                    break;
+                } else return error.WardMismatch;
+                continue;
+            }
             if (ids.get(child.id)) |key| if (key >= carrier.Plane.base) {
                 if (planes == 0) return error.PlaneCountMismatch;
                 planes -= 1;
@@ -700,12 +722,15 @@ pub const Stream = struct {
             const name = world.attack(unit.spawner).value(.sentries)[unit.choice].name;
             if (!ok and std.mem.startsWith(u8, name, "Sentry")) return error.SentryCountMismatch;
         }
+        for (seen) |ok| if (!ok) return error.WardCountMismatch;
         if (planes != 0) return error.PlaneCountMismatch;
         var it = ids.iterator();
         while (it.next()) |entry| {
             const key = entry.value_ptr.*;
             if (key < sentry.key(0)) continue;
-            if (key >= carrier.Plane.base) {
+            if (key >= wards.Ward.base) {
+                if (wards.find(world, key) != null) continue;
+            } else if (key >= carrier.Plane.base) {
                 if (carrier.find(world, key) != null) continue;
             } else if (key >= Leashed.base and Leashed.find(m, key) != null) continue;
             for (units) |unit| {

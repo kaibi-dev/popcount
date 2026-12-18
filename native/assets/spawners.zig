@@ -169,7 +169,6 @@ pub fn ward(c: *const Compiler, attack: Record, p: Record, limit: Record, row: *
     if (scale[0] < 0 or scale[1] < 0) return;
     try out.extend(c.a, row, .{
         .atTarget = true,
-        .collidable = false,
         .ward = .{
             .duration = try expire.frames("lifespan"),
             .limit = @as(i32, @intFromFloat(try limit.number("maxNumberOfSubTowers"))),

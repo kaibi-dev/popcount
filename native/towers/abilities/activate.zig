@@ -249,12 +249,10 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
                 const id = w.data.weapons[owner.?].scrapper;
                 if (scrap.preload < 0 and id < w.scrappers.len) w.scrappers[id].scrap = 0;
             };
-            if (p.once and p.duration == 0) {
-                s.run = null;
-                m.dirty = true;
-            }
         },
         else => {},
     };
+    // Match.harvest saves the supplier cursor before State.harvest
+    // retires even an immediate, zero-duration attack.
     try m.harvest(w);
 }

@@ -216,7 +216,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
             }
         }
     }
-    if (a.has(.push)) @import("impact.zig").displace(world, b, a, points > 0);
+    if (a.has(.push) and points == 0) @import("impact.zig").displace(world, b, a, false);
     if (base == 0) for (a.value(.winds)) |wind| try @import("impact.zig").blow(world, b, wind);
     try status.clear(world, b, a.remove);
     const collector = world.data.weapons[shot.weapon].scrapper;
@@ -294,6 +294,10 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     const hit_id = b.id;
     const first_child = world.bloons.items.len;
     try degrade(world, shot, target, shot.attack, shot.weapon, points, world.after.items);
+    // PushBack.Collide (ff9d30) follows Damage.Collide (fdca20).
+    // CreatedChildren (1362320) spaces siblings before the survivor moves.
+    if (a.has(.push) and points > 0 and world.bloons.items[target].hp > 0)
+        @import("impact.zig").displace(world, &world.bloons.items[target], a, true);
     if (after_damage) try @import("projectile.zig").trigger(shot, world, .contact, world.bloons.items[target], points > 0);
     // Wind.Collide (101ddd0) checks the surviving layer. A lethal hit
     // fails IsBloonValidForPushback before consuming the chance roll.

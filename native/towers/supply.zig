@@ -240,17 +240,61 @@ fn priority(self: *State, world: *const World, spots: []const Spot, smart: bool)
     return result;
 }
 
+// TargetTrack.OnRoundSet (10db570) invokes GeneratePoints (1132470)
+// without consuming the deferred initial generatePoints flag (11325b0).
+pub fn roundSet(world: *World) !void {
+    for (world.weapon_order.slots) |i| {
+        const w = world.data.weapons[i];
+        const a = world.attack(w.attack);
+        if (!a.has(.ward)) continue;
+        const state = &world.cycles[i].dispenser;
+        const pending = state.order == null;
+        state.order = null;
+        try prepare(state, world, w, a, @intCast(i));
+        if (pending) state.order = null;
+    }
+}
+
+// Wall of Trees has only TargetSelectedPoint. Cocktail of Fire also
+// registers a TargetTrackOrDefault even when the point takes precedence.
+pub fn abilitySupplier(a: *const model.Attack) bool {
+    const rule = a.get(.supply) orelse return false;
+    return !rule.point_only or !a.has(.trap);
+}
+
 pub fn prepare(self: *State, world: *World, w: model.Weapon, a: *const model.Attack, slot: u32) !void {
     const rule = a.get(.supply) orelse return;
     if (!rule.enabled(w.mode)) return;
     const spots = &world.spots[slot];
     if (self.reach != a.reach) self.* = .{ .reach = a.reach, .next = self.next };
-    if (spots.capacity == 0 or self.order == null) try init(self, world, spots, w, a, !rule.closest or w.mode == .Track);
+    if (spots.capacity == 0 or self.order == null) {
+        const shuffle = !rule.closest or supplierMode(rule, w) == .Track;
+        try init(self, world, spots, w, a, shuffle);
+    }
+}
+
+fn supplierMode(rule: Rules, w: model.Weapon) model.Target {
+    // TargetSelectedPoint.Process (111c5b0) starts at the closest segment.
+    // An ability's generic Track mode is not a user-selected priority.
+    if (w.activation != null and rule.point_only) return .TargetSelectedPoint;
+    return rule.targeting(w.mode);
+}
+
+fn drawOffset(rule: Rules, mode: model.Target) bool {
+    return mode != .TargetSelectedPoint and (rule.offset != 0 or (mode == .Track and !rule.fallback));
+}
+
+test "zero-spread track throws draw both offsets except acid pools and selected points" {
+    var rule = Rules{ .offset = 0, .active = false, .closest = false, .select = false, .point_only = false, .fallback = false };
+    try std.testing.expect(drawOffset(rule, .Track));
+    try std.testing.expect(!drawOffset(rule, .TargetSelectedPoint));
+    rule.fallback = true;
+    try std.testing.expect(!drawOffset(rule, .Track));
 }
 
 pub fn target(self: *State, world: *World, w: model.Weapon, a: *const model.Attack, slot: u32, point: ?Vec) !?Point {
     const rule = a.get(.supply).?;
-    const mode = rule.targeting(w.mode);
+    const mode = supplierMode(rule, w);
     const spots = &world.spots[slot];
     if (mode == .TargetSelectedPoint and point != null) return .{ .pos = point.?, .rotation = 0 };
     const selected: ?Spot = switch (mode) {
@@ -272,7 +316,9 @@ pub fn target(self: *State, world: *World, w: model.Weapon, a: *const model.Atta
     };
     const spot = selected orelse return null;
     var pos = spot.pos;
-    if (rule.offset != 0 and mode != .TargetSelectedPoint) {
+    // TargetTrack and TargetTrackOrDefault (1136dc0, 1137250) draw
+    // both coordinates even at zero offset. AcidPool (1136290) does not.
+    if (drawOffset(rule, mode)) {
         pos.x += world.rng.single() * rule.offset - rule.offset * 0.5;
         pos.y += world.rng.single() * rule.offset - rule.offset * 0.5;
     }

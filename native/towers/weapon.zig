@@ -407,7 +407,10 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         target = .{ .point = .{ .pos = w.pos, .height = w.height, .rotation = self.spin } };
     } else if (w.follow_cursor) {
         const p = world.data.pointer;
-        target = .{ .point = .{ .pos = p, .height = world.data.terrain.elevation(p), .rotation = 0 } };
+        // Target Focus replaces the aim point. RandomTargetSpread.Emit
+        // (f3d0d0) still rotates the mortar marker by RotateToPointer (110b270).
+        const rotation = if (fixed) |q| q.rotation else if (a.rotates) direction(world, w, p).rotation() else 0;
+        target = .{ .point = .{ .pos = p, .height = world.data.terrain.elevation(p), .rotation = rotation } };
     } else if (fixed) |p| {
         if (!animation_done or w.mode != .TargetSelectedPoint) target = .{ .point = p };
     } else if (target == null and a.value(.trojan) != 0) {

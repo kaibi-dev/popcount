@@ -485,14 +485,16 @@ fn checkSpecial(self: *Shot, world: *World) !void {
     if (a.has(.trance)) @import("../towers/heroes/trance.zig").reposition(world, self);
     const waiting = if (a.get(.frost_tracking)) |q| self.elapsed <= q.delay else false;
     const blocked = waiting or a.value(.mine_delay) != 0 and @import("../towers/mines.zig").blocked(world, self);
-    if (self.pierce > 0 and !blocked and a.collidable and collisionEnabled(self, a, world.clock) and
+    // Older PCAT 117 exports disabled ward collisions. The single
+    // contact can exhaust a ward before its travel timer fires.
+    if (self.pierce > 0 and !blocked and (a.collidable or a.has(.ward)) and collisionEnabled(self, a, world.clock) and
         self.collisionDue(world.tick, a.collision_interval))
         try collide(self, world, a);
     // CollideBloon (fb0f30) calls Exhausted (fb1b00) before returning
     // from collision. Children start at the impact point, before the
     // parent's next TravelStrait.Process or the target's next move.
     if (self.ttl == 0 or (self.pierce == 0 and !a.value(.keep_empty))) {
-        if (a.get(.ward)) |ward| try @import("../towers/abilities/ward.zig").place(ward, world, world.data.weapons[self.weapon].owner, self.pos);
+        if (a.get(.ward)) |ward| try @import("../towers/abilities/ward.zig").place(ward, world, world.data.weapons[self.weapon].owner, self.pos, self.id);
         return finishStep(self, world, a);
     }
     self.travel_due = true;
@@ -642,7 +644,7 @@ fn travelSpecial(self: *Shot, world: *World) !void {
             ally.receive(a.get(.mixture).?, world.data.weapons[self.weapon].owner);
     }
     if (a.get(.ward)) |ward| {
-        if (self.ttl == 0 or self.pierce == 0) try @import("../towers/abilities/ward.zig").place(ward, world, world.data.weapons[self.weapon].owner, self.pos);
+        if (self.ttl == 0 or self.pierce == 0) try @import("../towers/abilities/ward.zig").place(ward, world, world.data.weapons[self.weapon].owner, self.pos, self.id);
     }
     if (self.ttl == 0 and a.has(.carrier)) try @import("../towers/air/carrier.zig").create(world, self);
     if (self.ttl == 0 and a.value(.sentries).len != 0) try @import("../towers/sentry.zig").create(world, self);

@@ -3,6 +3,7 @@
 const std = @import("std");
 const carrier = @import("../towers/air/carrier.zig");
 const Leashed = @import("../sim/binding.zig").Leashed;
+const wards = @import("../towers/abilities/ward.zig");
 const sentry = @import("../towers/sentry.zig");
 const Phoenix = @import("../towers/subtower.zig").Phoenix;
 const sim = @import("../sim/match.zig");
@@ -184,6 +185,21 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         if ((try seen.getOrPut(a, key)).found_existing) return error.DuplicateRecordedTower;
         if (row.get("model").is(Phoenix.name) or Phoenix.find(m, key) != null) {
             try checkPhoenix(a, m, key, row);
+            continue;
+        }
+        if (key >= wards.Ward.base) {
+            const w = if (m.world) |*w| w else return error.MissingWorld;
+            const unit = wards.find(w, key) orelse return error.MissingWard;
+            if (!row.get("model").is(wards.Ward.name) or !row.get("tower").is(wards.Ward.name)) return error.TowerModelMismatch;
+            if (row.get("targets").exists() or !row.get("target").is("None")) return error.TargetModeMismatch;
+            try check("owner", m.data().player, try row.read(i64, "owner"));
+            try check("tiers", [3]u32{ 0, 0, 0 }, try row.get("tiers").decode(a, [3]u32));
+            try check("x", unit.pos.x, try row.read(f32, "x"));
+            try check("y", unit.pos.y, try row.read(f32, "y"));
+            try check("range", unit.spec.radius, try row.read(f32, "range"));
+            try check("camo", false, try row.flag("camo"));
+            try check("canSell", false, try row.flag("canSell"));
+            for ([_]Text{ "damageDealt", "pops", "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
             continue;
         }
         if (key >= carrier.Plane.base) {

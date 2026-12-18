@@ -288,7 +288,7 @@ pub fn apply(c: *const Compiler, t: Record, b: Record, traits: *Node) !bool {
                 .kind = kind,
                 .value = value,
                 .name = try std.mem.concat(a, u8, &.{ b.kind(), kind }),
-                .bases = .{.{"BombShooter"}},
+                .bases = .{.{ "BombShooter", "MortarMonkey" }},
                 .sets = out.array(a),
                 .own = false,
                 .radius = null,

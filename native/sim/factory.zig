@@ -45,6 +45,7 @@ pub const Factory = struct {
     pool_size: u32 = 0,
     remap: std.ArrayList(u32) = .empty,
     carriers: std.ArrayList(Carrier) = .empty,
+    instant_pending: bool = false,
 
     const Carrier = struct { owner: i64, slot: u32, generation: u32, projectile: u32 };
 
@@ -58,13 +59,14 @@ pub const Factory = struct {
     }
 
     pub fn clone(f: *const Factory, a: std.mem.Allocator) !Factory {
-        return .{ .slots = try f.slots.clone(a), .live = f.live, .epoch = f.epoch, .previous_live = f.previous_live, .pool_size = f.pool_size, .carriers = try f.carriers.clone(a) };
+        return .{ .slots = try f.slots.clone(a), .live = f.live, .epoch = f.epoch, .previous_live = f.previous_live, .pool_size = f.pool_size, .carriers = try f.carriers.clone(a), .instant_pending = f.instant_pending };
     }
 
     // An instant emission can be created and destroyed between visits.
     // Commit the preceding, still implicit tail first. The new slot stays
     // vacant until Flush unless the projectile survives (e.g. a bounce).
     pub fn instant(f: *Factory, a: std.mem.Allocator, items: anytype) !u32 {
+        f.instant_pending = true;
         var first = items.len;
         while (first > 0 and items[first - 1].factory_slot == none) first -= 1;
         try f.slots.ensureUnusedCapacity(a, items.len - first + 1);
@@ -80,14 +82,23 @@ pub const Factory = struct {
     // Traps, storm pulses and round transitions can remove shots outside
     // the regular pass. Rebuild their dense indices from surviving slots.
     pub fn shots(f: *Factory, a: std.mem.Allocator, items: anytype, tick: u32, round_end: bool) !void {
-        @memset(f.slots.items, none);
-        for (items, 0..) |*shot, i| {
+        // Shot removal is stable and ordinary emissions append unassigned
+        // slots. If the last old shot still occupies its dense position,
+        // the entire prefix survived. Instant emissions can preassign slots.
+        var first: usize = 0;
+        if (!f.instant_pending and f.live != 0 and f.live <= items.len) {
+            const slot = items[f.live - 1].factory_slot;
+            if (slot != none and f.slots.items[slot] == f.live - 1) first = f.live;
+        }
+        if (first == 0 and (f.live != 0 or f.instant_pending)) @memset(f.slots.items, none);
+        for (items[first..], first..) |*shot, i| {
             if (shot.factory_slot == none) {
                 shot.factory_slot = @intCast(f.slots.items.len);
                 try f.slots.append(a, @intCast(i));
             } else f.slots.items[shot.factory_slot] = @intCast(i);
         }
         f.live = @intCast(items.len);
+        f.instant_pending = false;
         if (round_end or f.epoch != tick / 60) {
             // SubTowerFilter (fb8950) retains the actual projectile object.
             // A later emission can reuse it before the next filter check.
@@ -179,6 +190,28 @@ pub const Factory = struct {
         return result;
     }
 };
+
+test "shot factory preserves holes across append, replacement and instant emission" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = Factory{};
+    const Shot = struct { factory_slot: u32 = none };
+    var shots: [4]Shot = @splat(.{});
+    try f.shots(a, shots[0..2], 1, false);
+    try f.shots(a, shots[0..3], 2, false);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, f.slots.items);
+    shots[1] = shots[2];
+    shots[2] = .{};
+    try f.shots(a, shots[0..3], 3, false);
+    try std.testing.expectEqualSlices(u32, &.{ 0, none, 1, 2 }, f.slots.items);
+    // A removal and a preassigned tail can leave the same dense length.
+    shots[2] = .{};
+    shots[3].factory_slot = try f.instant(a, shots[0..3]);
+    var fork = try f.clone(a);
+    try fork.shots(a, &shots, 4, false);
+    try std.testing.expectEqualSlices(u32, &.{ 0, none, 1, none, 2, 3 }, fork.slots.items);
+}
 
 test "subtower filter follows a recycled projectile into the inactive suffix" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

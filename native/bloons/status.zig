@@ -137,11 +137,10 @@ fn matches(value: []const u8, key: []const u8) bool {
 
 fn intrinsic(b: *const Bloon, world: *const World, name: []const u8) bool {
     if (b.sky.len != 0 and b.sky[0].has(world.clock, name)) return true;
-    if (std.mem.eql(u8, name, "StripChildren")) return b.trojan != 0;
-    if (std.mem.eql(u8, name, "Trance")) return b.trance != null;
-    if (std.mem.eql(u8, name, "Wind")) return b.wind_step != 0;
-    if (std.mem.eql(u8, name, "chipping_mutator")) return b.held_by != model.none;
-    return false;
+    return (b.trojan != 0 and std.mem.eql(u8, name, "StripChildren")) or
+        (b.trance != null and std.mem.eql(u8, name, "Trance")) or
+        (b.wind_step != 0 and std.mem.eql(u8, name, "Wind")) or
+        (b.held_by != model.none and std.mem.eql(u8, name, "chipping_mutator"));
 }
 
 pub fn has(b: *const Bloon, world: *const World, name: []const u8) bool {
@@ -472,6 +471,13 @@ pub fn popped(world: *World, b: *const Bloon) !void {
 
 pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
     if (b.effects.len == 0) return;
+    // The outgoing state may still reference this slice during finishSplit.
+    // Dropping a single exhausted mutation needs no replacement allocation.
+    if (b.effects.len == 1 and b.effects[0].layers == 1) {
+        b.effects = &.{};
+        refresh(b, world);
+        return;
+    }
     const effects = try world.alloc.alloc(Active, b.effects.len);
     var len: usize = 0;
     for (b.effects) |e| {
@@ -565,11 +571,13 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
     const b = &world.bloons.items[index];
     if (b.hp == 0 or b.effects.len == 0) return;
     const previous = b.effects;
-    for (previous) |e| {
-        const spec = world.data.effects[e.spec];
-        if (phaseOf(spec) != phase) continue;
+    for (previous) |*e| {
+        const spec = &world.data.effects[e.spec];
         const now = if (spec.hex > 0) world.clock else elapsed;
-        if (e.expires <= now or (!after_move and e.due != null and e.due.? <= now)) break;
+        // Most timers are neither due nor expiring. Classify by phase
+        // only when this tick can actually change the mutation list.
+        if (e.expires > now and (after_move or e.due == null or e.due.? > now)) continue;
+        if (phaseOf(spec.*) == phase) break;
     } else return;
     var count: usize = 0;
     const next = try world.alloc.alloc(Active, previous.len);
@@ -667,15 +675,21 @@ fn deal(world: *World, index: usize, e: Active) !void {
 
 pub fn clear(world: *World, b: *Bloon, keys: []const []const u8) !void {
     if (keys.len == 0 or b.effects.len == 0) return;
-    const kept = try world.alloc.alloc(Active, b.effects.len);
+    var kept: ?[]Active = null;
     var count: usize = 0;
-    effects: for (b.effects) |e| {
+    effects: for (b.effects, 0..) |e, i| {
         const spec = &world.data.effects[e.spec];
-        for (keys) |name| if (matches(spec.name, name)) continue :effects;
-        kept[count] = e;
+        for (keys) |name| if (matches(spec.name, name)) {
+            if (kept == null) {
+                kept = try world.alloc.alloc(Active, b.effects.len - 1);
+                @memcpy(kept.?[0..i], b.effects[0..i]);
+            }
+            continue :effects;
+        };
+        if (kept) |items| items[count] = e;
         count += 1;
     }
-    b.effects = kept[0..count];
+    if (kept) |items| b.effects = items[0..count];
     refresh(b, world);
 }
 

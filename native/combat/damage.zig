@@ -91,6 +91,33 @@ fn morph(world: *World, shot: *const Shot, b: *bloon.Bloon, to: u32) !void {
 
 pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void {
     const a = world.attack(shot.attack);
+    const b = &world.bloons.items[target];
+    if (a.behaviors.len == 0 and a.triggers.len == 0 and a.effects.len == 0 and
+        b.effects.len == 0 and b.encounter == model.none and world.resistance == null and
+        b.sky.len == 0 and world.rods.items.len == 0 and world.data.weapons[shot.weapon].sky == null)
+    {
+        if (shot.pierce < 1) return;
+        try shot.remember(world.alloc, b.id);
+        shot.motion.allow_first = false;
+        const properties = b.properties(world.data.layers[b.layer]);
+        if (properties & a.immune != 0) {
+            if (!a.pass_immune and depletes(properties, a.immune)) shot.pierce = 0 else shot.consume(1);
+            return;
+        }
+        shot.consume(1);
+        if (a.contact_delay != 0) shot.motion.last_contact = world.tick;
+        world.after.clearRetainingCapacity();
+        const base = a.damage +| shot.motion.bonus_damage;
+        if (base == 0) return;
+        var points = eval.damageAt(a, b, world, base, shot.elapsed + 1, shot.motion.damage_base, shot.motion.bounces > 0);
+        if (points != 0) points = (points + b.bonus) +| shot.motion.winter_bonus;
+        return degrade(world, shot, target, shot.attack, shot.weapon, points, &.{});
+    }
+    return strikeSpecial(world, shot, target, spawning);
+}
+
+noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: bool) !void {
+    const a = world.attack(shot.attack);
     var b = &world.bloons.items[target];
     var layer = world.data.layers[b.layer];
     const age = shot.elapsed + 1;
@@ -358,13 +385,50 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     const a = world.attack(payload);
     const initial = &world.bloons.items[target];
     if (initial.hp == 0) return;
+    const source = &world.data.layers[initial.layer];
+    if (initial.properties(source.*) & a.immune != 0) return;
+    const weapon = &world.data.weapons[slot];
+    // A hit that cannot branch needs neither a Bloon snapshot nor the
+    // damage worklist. Exclude every owner with an independent credit sink.
+    if (amount <= initial.hp and initial.encounter == model.none and initial.effects.len == 0 and
+        initial.shield_hits == 0 and !initial.revived and initial.revive_as == model.none and
+        initial.psi == null and after.len == 0 and world.corvus == null and
+        (shot == null or shot.?.sentry == model.none) and weapon.momentum == model.none and
+        !world.process_list.track_splits and (amount < initial.hp or
+        (source.children.len <= 1 and !source.bad and initial.trojan == 0 and
+            !weapon.marks and a.behaviors.len == 0 and world.aircraft.len == 0 and
+            world.map_counters.len == 0 and world.data.graves.len == 0 and
+            (shot == null or shot.?.motion.hook == null))))
+    {
+        const cycle = &world.cycles[slot];
+        const repeated = initial.restored != 0;
+        if (!repeated and !initial.unpaid) cycle.damage += amount;
+        initial.hp -= amount;
+        if (initial.hp != 0) return;
+        if (world.holds != 0) world.check_psi = true;
+        cycle.pops += 1;
+        if (repeated) initial.restored -= 1;
+        const cash: f32 = if (!repeated and !initial.unpaid and initial.wave != model.none) source.cash else 0;
+        const multiplier = initial.payout;
+        if (source.children.len != 0) {
+            try bloon.degrade(initial, world, source.children[0], false);
+            if (initial.hp != 0 and world.data.layers[initial.layer].circles.len != 0)
+                world.collisionAxis(initial.layer).* = initial.axis;
+        }
+        return world.economy.creditPop(world, slot, false, model.none, cash * weapon.income * multiplier);
+    }
+    return degradeBranches(world, shot, target, payload, slot, amount, after);
+}
+
+noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u32, amount: u32, after: []const u32) !void {
+    const a = world.attack(payload);
+    const initial = &world.bloons.items[target];
     const source_layer = initial.layer;
     const multiplier = initial.payout;
     // ExecuteDamageTask (12f1020) tests the incoming model once.
     // RecieveDamage (12f43d0) passes one distribution flag to the
     // stepper, which never rechecks immunity on intermediate children.
     const source = world.data.layers[source_layer];
-    if (initial.properties(source) & a.immune != 0) return;
     const distribute = a.distribute and (a.has(.trap) or a.has(.shark) or a.override_distribution or
         source.distribute or a.value(.force_carry) & source.tags != 0);
     const birth = initial.revive_as;

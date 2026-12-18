@@ -583,14 +583,36 @@ pub const Match = struct {
         return if (m.world) |*w| m.recipes.range(w, t, m.profile(t).range) else t.range;
     }
 
+    pub const Footprint = struct { shape: place.Shape, pos: Vec };
+
+    fn footprint(m: *const Match, t: *const Tower, exclude: i64) ?Footprint {
+        const shape = m.data().shop[t.shop].shape;
+        if (t.id == exclude or shape.nonblocking or (t.lifted and t.resume_at == 0)) return null;
+        return .{ .shape = shape.scaled(t.terrain.scale), .pos = t.pos };
+    }
+
+    // A static shop grid can test one compact list for the entire view.
+    // Moving airlifts, pending map powers and subtowers need live queries.
+    pub fn gridFootprints(m: *const Match, alloc: std.mem.Allocator) !?[]const Footprint {
+        if (m.maps.power.due != none or m.geraldo.units.items.len != 0 or m.abilities.children.items.len != 0) return null;
+        const items = try alloc.alloc(Footprint, m.towers.items.len);
+        var n: usize = 0;
+        for (m.towers.items) |*t| {
+            if (t.trip != null) return null;
+            items[n] = m.footprint(t, -1) orelse continue;
+            n += 1;
+        }
+        return items[0..n];
+    }
+
     pub fn occupied(m: *const Match, shop: u32, pos: Vec, exclude: i64) bool {
         const items = m.data().shop;
         if (redeploy.reserved(m, items[shop].shape, pos, exclude)) return true;
         if (m.maps.power.due != none and @import("../maps/map_towers.zig").reserves(&m.maps.power, m, items[shop].shape, pos)) return true;
         if (@import("../towers/subtower.zig").occupied(m, items[shop].shape, pos)) return true;
         for (m.towers.items) |*t| {
-            const other = items[t.shop].shape;
-            if (t.id != exclude and !other.nonblocking and (!t.lifted or t.resume_at != 0) and items[shop].shape.overlaps(pos, other.scaled(t.terrain.scale), t.pos)) return true;
+            const other = m.footprint(t, exclude) orelse continue;
+            if (items[shop].shape.overlaps(pos, other.shape, other.pos)) return true;
         }
         return false;
     }
@@ -1205,8 +1227,12 @@ pub const Match = struct {
         m.next_shot = w.next_shot;
         m.frames_fired += w.fire_count;
         w.fire_count = 0;
+        // Binding groups weapon slots by owner. A secondary can reuse the
+        // previous lookup; sold owners still have credit-only slots.
+        var owner: ?*Tower = null;
         for (w.cycles, w.data.weapons) |*cycle, slot| {
-            const t = m.tower(slot.owner) orelse continue;
+            if (owner == null or owner.?.id != slot.owner) owner = m.tower(slot.owner);
+            const t = owner orelse continue;
             if (slot.activation != null and cycle.dispenser.order != null) {
                 for (m.abilities.slots.items) |ability| {
                     const run = ability.run orelse continue;

@@ -140,7 +140,8 @@ pub const View = extern struct {
         }
         const towers = try a.alloc(Tower, m.towers.items.len);
         const shop = try a.alloc(Shop, d.shop.len);
-        var capacity: usize = if (decide) 1 + 6 * towers.len + extra.len else 0;
+        const base_capacity = if (decide) 1 + 6 * towers.len + extra.len else 0;
+        var capacity = base_capacity;
         for (shop, d.shop, m.stock, m.catalog.grid, 0..) |*row, *s, stock, grid, i| {
             const p = &d.profiles[s.base];
             const available = s.available and stock.remaining != 0 and towers.len < graph.max_towers;
@@ -183,21 +184,31 @@ pub const View = extern struct {
         const upgrade = out.count > 0;
         var best: f32 = -1;
         if (!m.active) out.greedy = 0;
+        const dynamic = m.dynamicTerrain();
+        const footprints = if (dynamic or capacity == base_capacity) null else try m.gridFootprints(a);
         for (shop, m.catalog.grid, 0..) |item, grid, i| {
             if (item.available == 0 or (!site_prices and item.price > m.cash)) continue;
             const id: u32 = @intCast(i);
-            for (grid) |site| {
-                if (m.dynamicTerrain()) {
+            sites: for (grid) |site| {
+                if (dynamic) {
                     if (m.location(id, site.pos, -1) == null) continue;
-                } else if (!site.valid or m.occupied(id, site.pos, -1)) continue;
+                } else {
+                    if (!site.valid) continue;
+                    if (footprints) |obstacles| {
+                        const shape = d.shop[i].shape;
+                        for (obstacles) |other| if (shape.overlaps(site.pos, other.shape, other.pos)) continue :sites;
+                    } else if (m.occupied(id, site.pos, -1)) continue;
+                }
                 const cost = if (site_prices) m.price(id, site.pos) else item.price;
                 if (cost > m.cash) continue;
                 actions[out.count] = .{ .op = @backingInt(sim.Op.place), .shop = id, .pos = site.pos, .points = 1 };
                 choices[out.count] = .{ .op = num(sim.Op.place), .shop = num(i), .x = site.pos.x, .y = site.pos.y, .cost = cost, .coverage = site.coverage };
-                const score = site.coverage / @max(1, cost);
-                if (!m.active and !upgrade and score > best) {
-                    best = score;
-                    out.greedy = out.count;
+                if (!m.active and !upgrade) {
+                    const score = site.coverage / @max(1, cost);
+                    if (score > best) {
+                        best = score;
+                        out.greedy = out.count;
+                    }
                 }
                 out.count += 1;
             }
@@ -360,7 +371,8 @@ pub const Batch = struct {
         indices: []const u32,
         ticks: ?[]const u32,
         until_idle: bool,
-        next: std.atomic.Value(usize) = .init(0),
+        // Keep claims off the cache line shared by every reader of Work.
+        next: std.atomic.Value(usize) align(64) = .init(0),
 
         fn lane(w: *Work, i: usize) void {
             const index = w.indices[i];

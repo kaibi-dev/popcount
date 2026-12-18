@@ -91,9 +91,11 @@ pub const List = struct {
     preview: ?*Match = null,
 
     pub fn build(m: *Match, config: Config, a: Allocator) !struct { choices: []const base.Candidate, args: []Arguments } {
+        if (m.phase != .playing or m.number - m.data().start >= m.data().rounds.len)
+            return .{ .choices = &.{}, .args = &.{} };
         var list = List{ .a = a, .m = m, .config = config, .samples = samplesFor(m, config.anchors) };
         defer if (list.preview) |branch| branch.destroy();
-        if (m.phase == .playing and m.number - m.data().start < m.data().rounds.len) try list.gather();
+        try list.gather();
         return .{ .choices = list.choices.items, .args = list.args.items };
     }
 

@@ -67,7 +67,8 @@ pub const Entry = union(enum) {
     fighter_movement: u32,
     suction: u32,
     wind: u32,
-    timed_effect: struct { bloon: u32, order: u64 },
+    // Keep every entry at 16 bytes, including the uncommon timer payload.
+    timed_effect: struct { bloon: u32, order: u64 align(4) },
 };
 
 const SlowZone = struct { zone: @import("../catalog/model.zig").Zone, cleared: bool = false };
@@ -92,13 +93,14 @@ pub const ProcessList = struct {
     bloons: Index = .{},
     shots: Index = .{},
 
-    // Keep the full ID beside its dense position. Multiplying by an odd
-    // constant spreads consecutive IDs across the ring. Sparse imports probe adjacent slots.
+    // Keep sequential IDs scattered: long clusters also slow down deletion.
+    // With no displaced keys, even stale process handles take one slot read.
     const Index = struct {
         const Slot = struct { id: u32 = 0, pos: u32 = none };
         slots: []Slot = &.{},
         count: usize = 0,
         duplicates: bool = false,
+        displaced: usize = 0,
 
         inline fn home(id: u32, mask: usize) usize {
             return ((id ^ (id >> 16)) *% 0x9e3779b9) & mask;
@@ -113,24 +115,34 @@ pub const ProcessList = struct {
 
         pub inline fn get(self: *const Index, id: u32) ?u32 {
             if (self.count == 0) return null;
+            const cell = self.slots[home(id, self.slots.len - 1)];
+            if (cell.id == id) return if (cell.pos == none) null else cell.pos;
+            if (self.displaced == 0 or cell.pos == none) return null;
             const pos = self.slots[self.locate(id)].pos;
-            return if (pos != none) pos else null;
+            return if (pos == none) null else pos;
         }
 
         fn grow(self: *Index, a: Allocator) !void {
             const old = self.slots;
             self.slots = try a.alloc(Slot, @max(32, old.len * 2));
             @memset(self.slots, .{});
+            self.displaced = 0;
             for (old) |cell| if (cell.pos != none) {
-                self.slots[self.locate(cell.id)] = cell;
+                const i = self.locate(cell.id);
+                self.displaced += @intFromBool(i != home(cell.id, self.slots.len - 1));
+                self.slots[i] = cell;
             };
             a.free(old);
         }
 
         pub fn put(self: *Index, a: Allocator, id: u32, pos: usize) !void {
             if (self.count >= self.slots.len / 2) try self.grow(a);
-            const cell = &self.slots[self.locate(id)];
-            if (cell.pos == none) self.count += 1 else self.duplicates = true;
+            const i = self.locate(id);
+            const cell = &self.slots[i];
+            if (cell.pos == none) {
+                self.count += 1;
+                self.displaced += @intFromBool(i != home(id, self.slots.len - 1));
+            } else self.duplicates = true;
             cell.* = .{ .id = id, .pos = @intCast(pos) };
         }
 
@@ -146,12 +158,18 @@ pub const ProcessList = struct {
             var hole = self.locate(id);
             if (self.slots[hole].pos == none) return;
             self.count -= 1;
+            if (self.displaced == 0) {
+                self.slots[hole].pos = none;
+                return;
+            }
+            self.displaced -= @intFromBool(hole != home(id, mask));
             // Shift only keys whose probe crossed the hole. Bounded load
             // ensures we find an empty cell even after repeated turnover.
             var i = (hole + 1) & mask;
             while (self.slots[i].pos != none) : (i = (i + 1) & mask) {
                 const start = home(self.slots[i].id, mask);
                 if (((hole -% start) & mask) >= ((i -% start) & mask)) continue;
+                self.displaced -= @intFromBool(hole == start);
                 self.slots[hole] = self.slots[i];
                 hole = i;
             }
@@ -161,6 +179,7 @@ pub const ProcessList = struct {
         pub fn reset(self: *Index, a: Allocator, items: anytype) !void {
             @memset(self.slots, .{});
             self.count = 0;
+            self.displaced = 0;
             self.duplicates = false;
             for (items, 0..) |*item, i| try self.put(a, item.id, i);
         }
@@ -245,10 +264,12 @@ pub const ProcessList = struct {
         try entries.append(list.alloc, entry);
     }
 
-    pub fn unlock(list: *ProcessList) !void {
+    pub inline fn unlock(list: *ProcessList) !void {
         std.debug.assert(list.locked);
-        try list.active.appendSlice(list.alloc, list.pending.items);
-        list.pending.clearRetainingCapacity();
+        if (list.pending.items.len != 0) {
+            try list.active.appendSlice(list.alloc, list.pending.items);
+            list.pending.clearRetainingCapacity();
+        }
         list.locked = false;
     }
 
@@ -302,7 +323,7 @@ pub const ProcessList = struct {
         try list.syncShots(world.shots.items);
         var kept: usize = 0;
         var sentry: usize = 0;
-        for (list.active.items) |entry| {
+        for (list.active.items, 0..) |entry, read| {
             switch (entry) {
                 .bloon => |id| if (list.bloons.get(id) == null) {
                     _ = list.split_start.remove(id);
@@ -340,7 +361,7 @@ pub const ProcessList = struct {
                     } else continue;
                 },
             }
-            list.active.items[kept] = entry;
+            if (kept != read) list.active.items[kept] = entry;
             kept += 1;
         }
         list.active.items.len = kept;

@@ -208,9 +208,16 @@ pub fn ordinary(world: *const World, i: usize) bool {
     if (i < world.data.early or w.air != model.none or w.variants != null or w.nest != null or
         w.scrapper != model.none or w.shove != null or w.sky != null or w.momentum != model.none or
         w.activation != null or w.orbit != null or w.grave != model.none or w.follow_cursor or
-        w.gate != model.none or w.peels != 0 or w.marks or a.behaviors.len != 0 or
+        w.gate != model.none or w.peels != 0 or w.marks or
         a.global or a.shared or a.airborne or a.continuous or a.reach < 0 or
         std.mem.eql(u8, a.attack_name, off_hand)) return false;
+    // These extensions only affect launch, flight or impact. None changes
+    // target acquisition, the reload clock, or the number of emissions.
+    for (a.behaviors) |*behavior| switch (behavior.*) {
+        .seek, .curve, .acceleration, .deceleration, .border, .screen_edge, .post_bearing, .aim_height, .zero_rotation, .moab_damage, .costs, .damage_growth, .size_growth, .push, .force_carry, .inner_ring, .clear_on_exit, .keep_empty, .cant_be_reflected => {},
+        else => return false,
+    };
+    for (a.triggers) |rule| if (rule.kind == .scatter_exhaust) return false;
     if (w.controller and i + 1 < world.data.firing) {
         const next = &world.data.weapons[i + 1];
         if (next.owner == w.owner and std.mem.eql(u8, world.attack(next.attack).attack_name, off_hand)) return false;
@@ -278,6 +285,11 @@ test "Churchill turns toward a fixed bearing and carries a turret that lost its 
 pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !void {
     const w = &world.data.weapons[index];
     const attack = world.attack(w.attack);
+    if (self.ordinary and forced == null and self.delayed == null and self.sentry == model.none and
+        self.plane == null and world.rabbit == null and world.corvus == null and world.streak == null and
+        world.magus == null and w.controller and w.ammo == 0 and w.fragments.len == 0 and
+        attack.burst == 1 and !attack.instant)
+        return fireOrdinary(self, world, index, w, attack);
     if (self.chassis != null) {
         turnChassis(self, world.clock, world.targets.preferred(.{ .last = false, .exclude_camo = false, .exclude_moab = false }) != model.none);
     }
@@ -311,6 +323,58 @@ pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !voi
         if (base.value(.spin) == 0 and base.value(.turn) == 0 and !base.has(.line) and !base.has(.supply)) return;
     }
     try fireAs(self, world, index, forced, w.*);
+}
+
+fn windup(self: *Cycle, world: *World, w: model.Weapon, selected: bloon.Aim, target: Target, frames: i32) void {
+    self.pending = selected;
+    self.pending_camo = target.camo;
+    if (target.index) |i| self.pending_target = flight.capture(&world.bloons.items[i], world);
+    trackThrow(self, world, w, selected);
+    self.due = world.tick +| @as(u32, @intCast(frames));
+}
+
+// Keep the large special-weapon frame off both the miss and emission paths.
+// A lost windup target still needs fireAs's retained-position semantics.
+fn fireOrdinary(self: *Cycle, world: *World, index: u32, w: *const model.Weapon, a: *const model.Attack) !void {
+    if (self.pending) |aim| {
+        if (!aimsFromEject(a)) trackThrow(self, world, w.*, aim);
+    }
+    if (world.tick < (if (self.pending != null) self.due else self.ready) or
+        world.tick < w.not_before or world.tick < self.psi_ready) return;
+    self.initialized = true;
+    var selected: bloon.Aim = undefined;
+    var target: Target = undefined;
+    if (self.pending) |aim| {
+        target = Target.resolve(world, aim) orelse return fireAs(self, world, index, null, w.*);
+        if (target.index == null or world.bloons.items[target.index.?].invulnerable)
+            return fireAs(self, world, index, null, w.*);
+        selected = aim;
+        self.pending = null;
+        self.pending_target = .{};
+    } else {
+        self.pending_target = .{};
+        const aim = bloon.select(world, w.*, a, null, null);
+        self.had_valid_target = aim != null;
+        selected = aim orelse return;
+        target = Target.resolve(world, selected) orelse return;
+        self.last_emission = world.clock;
+        self.ready = world.tick +| a.period;
+        self.last_period = a.period;
+        if (a.animation > 0) return windup(self, world, w.*, selected, target, a.animation);
+    }
+    try world.fires.append(world.alloc, .{ .owner = w.owner, .attack = w.attack, .rate = a.period, .offset = a.animation, .last = self.last_emission });
+    self.clip = 0;
+    self.fraction += a.missed_rate;
+    while (true) {
+        for (0..a.count) |i| {
+            var shot = emit(world, w.*, index, a, target, selected.offset, self.volley, @intCast(i), .{});
+            shot.pierce = self.timing.emittedPierce(shot.pierce);
+            try world.addShot(shot);
+        }
+        self.volley += 1;
+        if (self.fraction <= 1) break;
+        self.fraction -= 1;
+    }
 }
 
 // The first Weapon.Process (f41f80) runs before ParagonTower.Process
@@ -618,14 +682,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         self.last_period = if ((a.burst == 1 or w.momentum != model.none) and a.value(.random_rate) == 0 and
             (a.period == rate.period or dynamicReload(w, a))) rate.period else 0;
         if (a.value(.enables) != 0) self.signal = .{ .tick = world.tick, .aim = selected };
-        if (a.animation > 0) {
-            self.pending = selected;
-            self.pending_camo = b.camo;
-            if (b.index) |i| self.pending_target = flight.capture(&world.bloons.items[i], world);
-            trackThrow(self, world, w, selected);
-            self.due = world.tick +| @as(u32, @intCast(a.animation));
-            return;
-        }
+        if (a.animation > 0) return windup(self, world, w, selected, b, a.animation);
     }
     if (world.rabbit) |*rabbit| if (rabbit.slot == index) {
         rabbit.strike(world, b.pos, rate.period);

@@ -1017,7 +1017,9 @@ pub const Match = struct {
             if (t.ability_tracks != null) continue;
             var tracks: std.ArrayList(AbilityTrack) = .empty;
             for (m.profile(t).abilities) |ability| {
-                for (ability.effects) |*effect| if (effect.* == .attack) {
+                for (ability.effects) |*effect| if (effect.* == .totem) {
+                    try tracks.append(a, try .totem(a, world, t.pos, t.range));
+                } else if (effect.* == .attack) {
                     for (effect.attack.group, 0..) |part, i| {
                         if (part.mode != .Track or !@import("../towers/supply.zig").abilitySupplier(world.attack(part.attack))) continue;
                         try tracks.append(a, try .create(a, world, &effect.attack, i, t.pos, t.terrain.height));

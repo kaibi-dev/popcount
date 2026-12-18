@@ -370,7 +370,12 @@ fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
             if (i >= world.bloons.items.len) continue;
             const b = &world.bloons.items[i];
             const layer = &world.data.layers[b.layer];
-            const reason: ?Rejection = if (b.hp == 0) .dead else if (b.invulnerable) .invulnerable else if (!contacts.matches(b.pos, layer.radius, layer.circles, world.collisionAxis(b.layer).*)) .distance else rejectContact(self, world, a, b);
+            const reason: ?Rejection = if (b.hp == 0) .dead else if (b.invulnerable) .invulnerable else if (!contacts.matches(b.pos, layer.radius, layer.circles, world.collisionAxis(b.layer).*)) .distance else contact_check: {
+                // CollideBloon (fb0f30) calls PreCollision before
+                // IsCollisionValid (fb2dc0) tests the damage filter.
+                if (world.resistance != null) try @import("../bloons/bloon.zig").preCollision(b, world, self.id);
+                break :contact_check rejectContact(self, world, a, b);
+            };
             if (world.events != null) world.record(.candidate, self, null, i, contacts.bucket, reason);
             if (reason != null) continue;
             const more = try hit(self, world, a, i);
@@ -520,8 +525,7 @@ fn checkSpecial(self: *Shot, world: *World) !void {
         }
     };
     if (a.has(.trance)) @import("../towers/heroes/trance.zig").reposition(world, self);
-    const waiting = if (a.get(.frost_tracking)) |q| self.elapsed <= q.delay else false;
-    const blocked = waiting or a.value(.mine_delay) != 0 and @import("../towers/mines.zig").blocked(world, self);
+    const blocked = a.value(.mine_delay) != 0 and @import("../towers/mines.zig").blocked(world, self);
     // Older PCAT 117 exports disabled ward collisions. The single
     // contact can exhaust a ward before its travel timer fires.
     if (self.pierce > 0 and !blocked and (a.collidable or a.has(.ward)) and collisionEnabled(self, a, world.clock) and

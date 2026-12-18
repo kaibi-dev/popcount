@@ -253,7 +253,7 @@ fn advanceArrival(self: Arrival, world: *const World, shot: *Shot) void {
     }
     // HeightOffsetProjectile.Process (fe6af0) samples the original
     // arrival fraction and adds to the interpolated elevation.
-    if (self.heights.len != 0) shot.height += Arrival.interpolate(self.heights, fraction);
+    if (self.heights.len != 0 and !(fraction == 1 and self.expire)) shot.height += Arrival.interpolate(self.heights, fraction);
     m.landed = fraction == 1;
     if (m.landed and self.expire) shot.ttl = 1;
 }
@@ -300,7 +300,9 @@ pub fn select(self: Bounce, shot: *Shot, world: *const World, instant: bool) ?us
     }
     shot.motion.offset = .{};
     const d = @sqrt(diff.len2());
-    if (d > 0) shot.dir = .{ .x = diff.x / d, .y = diff.y / d };
+    // SilasTrackTarget.UpdateRotation (10036d0) keeps the last XYZ
+    // direction if this target dies before the next travel turn.
+    if (d > 0 and !world.attack(shot.attack).has(.frost_tracking)) shot.dir = .{ .x = diff.x / d, .y = diff.y / d };
     return i;
 }
 

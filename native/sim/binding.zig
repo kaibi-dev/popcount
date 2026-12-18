@@ -523,7 +523,7 @@ const Slots = struct {
             }
             try s.allies.append(a, ally);
         }
-        try s.providers.append(a, .{ .base = @as(u64, 1) << @intCast(t.shop), .owner = t.id, .pos = t.pos, .reach = p.provider, .height = t.terrain.height + p.height, .camo = t.camo, .supplies = p.supplies, .through = p.through });
+        try s.providers.append(a, .{ .base = @as(u64, 1) << @intCast(t.shop), .owner = t.id, .pos = t.pos, .reach = if (p.provider == p.range) t.range else p.provider, .height = t.terrain.height + p.height, .camo = t.camo, .supplies = p.supplies, .through = p.through });
         var mom: u32 = none;
         if (p.momentum) |spec| {
             mom = @intCast(s.momentum.items.len);
@@ -864,6 +864,8 @@ const Slots = struct {
             // the weapon. Keep the last emission and any pending windup.
             const weapon = world.data.weapons[index];
             if (weapon.variants == null) @import("../towers/weapon.zig").refreshRate(c, world, weapon);
+            // EmissionCamoIfTargetIsCamo.UpdatedModel (f29780).
+            if (source.data.weapons[id].attack != weapon.attack) c.camo_clone = false;
             c.spent_ammo = 0;
             c.bird = bird;
             const a = s.alloc;
@@ -871,7 +873,14 @@ const Slots = struct {
                 // Attack.UpdatedModel (10da040) refreshes the path cache.
                 // TrackTargetSupplier.ThrowCacheUpdated (1134800) retains
                 // currentPoint while requesting a new shuffled order.
-                c.dispenser.order = if (source.data.weapons[id].attack != weapon.attack)
+                // Frostbite (1156320, 1177c10) changes the projectile
+                // variant without rebuilding the Icewall track supplier.
+                const prior = source.data.weapons[id];
+                const same_track = if (world.attack(weapon.attack).get(.supply)) |rule|
+                    rule.active and prior.generation == weapon.generation
+                else
+                    false;
+                c.dispenser.order = if (prior.attack != weapon.attack and !same_track)
                     null
                 else
                     try a.dupe(u32, order);
@@ -1153,8 +1162,12 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         const part = &w.data.weapons[i];
         if (part.controller and part.slot == 0 and cycle.chassis == null) {
             if (m.tower(part.owner)) |t| {
-                if (std.mem.eql(u8, d.shop[t.shop].name, "CaptainChurchill")) cycle.chassis = .{};
-                if (t.paragon != null and std.mem.eql(u8, d.shop[t.shop].name, "DartMonkey")) {
+                const name = d.shop[t.shop].name;
+                if (std.mem.eql(u8, name, "CaptainChurchill")) cycle.chassis = .{};
+                // PCAT stores the XY offset. Brickell's gun transform
+                // also carries AttackModel.offsetZ above the water.
+                if (std.mem.eql(u8, name, "AdmiralBrickell")) cycle.chassis = .{ .height = 18.2 };
+                if (t.paragon != null and std.mem.eql(u8, name, "DartMonkey")) {
                     // ChurchillBaseRotation.Process (1032f00) is also on
                     // the Apex Plasma Master. Start from the prior display.
                     const angle = if (slots.previous(t, 0, false)) |j| old.?.cycles[j].heading else 0;

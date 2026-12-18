@@ -221,12 +221,16 @@ pub fn attach(world: *World, b: *Bloon, id: u32, slot: u32, age: u32) !void {
 }
 
 pub fn attachFromShot(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, a: *const model.Attack) !void {
+    return attachAfterShot(world, b, id, slot, age, a, false);
+}
+
+pub fn attachAfterShot(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, a: *const model.Attack, sibling: bool) !void {
     const spec = &world.data.effects[id];
     if (spec.kind == .FreezeModel) {
         // Freeze.Collide (fe4020) checks the damage mask again after
         // Damage.Collide. A rainbow can have split into immune zebras.
         if (b.properties(world.data.layers[b.layer]) & a.immune != 0) return;
-        if (a.value(.freeze_scale) != 1) return attachFor(world, b, id, slot, scaled(spec.frames, a.value(.freeze_scale)));
+        return applyFor(world, b, id, slot, scaled(spec.frames, a.value(.freeze_scale)), sibling);
     }
     return attachWithBonus(world, b, id, slot, age, a.value(.knockback_bonus));
 }
@@ -295,6 +299,12 @@ pub fn pastEntrance(path: *const track.Path, cache: track.Cache, distance: f32) 
 }
 
 pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !void {
+    return applyFor(world, b, id, slot, duration, false);
+}
+
+// AddMutator (12eec30) forwards the timer to freshly split children.
+// AddMutatorForNumLayers (12ee900) charges only the original host.
+fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forwarded: bool) !void {
     const spec = &world.data.effects[id];
     const layer = world.data.layers[b.layer];
     if (spec.knockback != null) {
@@ -309,8 +319,9 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
     if (!eval.allows(spec.filter, layer, b, world)) return;
     if (duration == 0) return;
     const resolved = resolve(spec, layer, duration) orelse return;
-    // Hex.Initialise (1352d90) timestamps against simulation time.
-    const start = if (spec.hex > 0) world.clock else b.elapsed;
+    // Hex.Initialise (1352d90) registers on the first simulation
+    // tick after the cast. Process (1353270) measures from that tick.
+    const start = if (spec.hex > 0) world.clock +| 1 else b.elapsed;
     // Mutable.AddMutator (1275420) resets the first matching timer to
     // its original length. A cascading hit does not replace the payload,
     // add a slot or restart the periodic damage clock.
@@ -322,7 +333,7 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
             if (!std.mem.eql(u8, world.data.effects[old.spec].name, spec.name)) continue;
             // Bloon.AddMutator (12eec30) restores the original layer
             // charge (12f49a0) even if the timer needs no extension.
-            const layers = world.data.effects[old.spec].layers;
+            const layers = if (forwarded and old.layers == 0) 0 else world.data.effects[old.spec].layers;
             const extend = old.expires -| start < resolved.frames;
             if (extend or old.layers != layers) {
                 const updated = try world.alloc.dupe(Active, b.effects);
@@ -386,7 +397,7 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
     if (scheduled and registration.order == 0) registration = .{ .order = try world.process_list.registerEffect(b.id) };
     // BloonSlap.Collide (fae230) and RemoveDamageTypeModifier.Collide
     // (ffc3d0) call AddMutator, without a layer charge to deplete.
-    const charges = if (spec.kind == .RemoveDamageTypeModifierModel or spec.kind == .BloonSlapModel) 0 else spec.layers;
+    const charges = if (forwarded or spec.kind == .RemoveDamageTypeModifierModel or spec.kind == .BloonSlapModel) 0 else spec.layers;
     insertMutation(world.data.effects, effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = charges, .due = due, .start = start });
     if (periodic) {
         for (effects[0 .. len + 1], 0..) |*e, i| {
@@ -399,17 +410,21 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
     b.effects = effects[0 .. len + 1];
     if (spec.haunt) |rule| if (world.corvus) |*manager| manager.attach(layer, rule);
     refresh(b, world);
-    if (spec.event == .CarryProjectileModel) {
-        const request = Emission{
-            .attack = spec.payload,
-            .weapon = slot,
-            .pos = b.pos,
-            .height = geometry.height(b, world),
-            .previous = &.{b.id},
-            .carrier = .{ .host = b.id, .spec = id, .start = b.elapsed },
-        };
-        try request.release(world);
-    }
+    if (spec.event == .CarryProjectileModel) try emitCarry(world, b, id, slot, b.elapsed);
+}
+
+// CarryProjectile.Attatched (13203a0) emits once per host, including
+// newly published siblings after SpawnChildren positions them.
+pub fn emitCarry(world: *World, b: *const Bloon, id: u32, slot: u32, start: u32) !void {
+    const request = Emission{
+        .attack = world.data.effects[id].payload,
+        .weapon = slot,
+        .pos = b.pos,
+        .height = geometry.height(b, world),
+        .previous = &.{b.id},
+        .carrier = .{ .host = b.id, .spec = id, .start = start },
+    };
+    try request.release(world);
 }
 
 // ProjectileOverTime.Process (135e720) samples the host at callback time.
@@ -457,7 +472,15 @@ pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
     for (b.effects) |e| {
         const spec = &world.data.effects[e.spec];
         if (e.layers == 1 or moab and !spec.retain or sibling and spec.dont_copy) continue;
+        // The forwarded timer survives intervening layers. On the
+        // terminal layer the captured Rainbow-to-Red split resumes
+        // movement immediately, even with time left on the freeze.
+        if (spec.kind == .FreezeModel and spec.layers > 0 and e.layers == 0 and world.data.layers[b.layer].children.len == 0) continue;
         effects[len] = e;
+        // Mutable.CopyMutatorsFrom (1275fb0) passes the remaining
+        // timer to AddMutator. This becomes the sibling's own reset
+        // duration on a later cascading freeze (1275420).
+        if (sibling and spec.kind == .FreezeModel) effects[len].start = b.elapsed;
         effects[len].layers -|= 1;
         len += 1;
     }
@@ -667,6 +690,89 @@ fn mutationWorld(alloc: std.mem.Allocator) !World {
 }
 
 const mutation_shot = @import("../combat/projectile.zig").Shot{ .id = 1, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{ .x = 1 }, .ttl = 1, .pierce = 1, .height = 0, .step = 1, .radius = 1, .origin = .{} };
+
+test "Hex counts its first interval from the first process tick after casting" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var hex = grow_block;
+    hex.name = "Hex";
+    hex.hex = 0.05;
+    hex.interval = 57;
+    w.data.effects = &.{hex};
+    const b = &w.bloons.items[0];
+    b.elapsed = 20;
+    try attachFor(&w, b, 0, 0, 600);
+    try std.testing.expectEqual(w.clock + 58, b.effects[0].due.?);
+    try std.testing.expectEqual(w.clock + 601, b.effects[0].expires);
+}
+
+test "a sibling resets a cascading freeze to the time left when it split" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var ice = grow_block;
+    ice.kind = .FreezeModel;
+    ice.name = "CryoIce:Regular:Freeze";
+    ice.speed = 0;
+    ice.cascade = true;
+    ice.layers = 4;
+    w.data.effects = &.{ice};
+    const b = &w.bloons.items[0];
+    try attachFor(&w, b, 0, 0, 100);
+    b.elapsed = 35;
+    try degrade(&w, b, false, true);
+    b.elapsed = 40;
+    try attachFor(&w, b, 0, 0, 100);
+    try std.testing.expectEqual(105, b.effects[0].expires);
+    try std.testing.expectEqual(4, b.effects[0].layers);
+}
+
+test "a forwarded freeze charges only the original host" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var ice = grow_block;
+    ice.kind = .FreezeModel;
+    ice.name = "CryoIce:Regular:Freeze";
+    ice.frames = 132;
+    ice.layers = 4;
+    ice.speed = 0;
+    w.data.effects = &.{ice};
+    try damage.degrade(&w, null, 0, 0, 0, 1, &.{0});
+    try std.testing.expectEqual(2, w.bloons.items.len);
+    const main = w.bloons.items[0].effects[0];
+    const other = w.bloons.items[1].effects[0];
+    try std.testing.expectEqual(main.expires, other.expires);
+    try std.testing.expectEqual(4, main.layers);
+    try std.testing.expectEqual(0, other.layers);
+    const sibling = &w.bloons.items[1];
+    sibling.layer = 0;
+    try degrade(&w, sibling, false, false);
+    try std.testing.expect(sibling.frozen);
+    sibling.layer = 1;
+    try degrade(&w, sibling, false, false);
+    try std.testing.expect(!sibling.frozen);
+}
+
+test "each sibling emits its own icicle at the final split position" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var ice = grow_block;
+    ice.name = "Ice:Icicles";
+    ice.event = .CarryProjectileModel;
+    ice.payload = 0;
+    ice.layers = 4;
+    w.data.effects = &.{ice};
+    try attachFor(&w, &w.bloons.items[0], 0, 0, 132);
+    try damage.degrade(&w, null, 0, 0, 0, 1, &.{});
+    try std.testing.expectEqual(2, w.created.items.len);
+    for (w.created.items, w.bloons.items) |shot, b| {
+        try std.testing.expectEqual(b.id, shot.carrier.?.host);
+        try std.testing.expectEqual(b.pos, shot.pos);
+    }
+}
 
 test "slap keeps its knockback on both branches of a split" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

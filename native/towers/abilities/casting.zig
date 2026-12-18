@@ -43,6 +43,7 @@ pub const Slot = struct {
     incoming: ?@import("../engineer.zig").Incoming = null,
     sequence: u32 = 0,
     supply_due: ?u32 = null,
+    naval_due: ?u32 = null,
     toggled: bool = true,
     blade: ?@import("blades.zig").Active = null,
     pause: u32 = 0,
@@ -549,6 +550,7 @@ pub const State = struct {
                 // DelayedShutoff.Process (1047900) starts a distinct
                 // no-fire interval when the temporary damage buff ends.
                 const g = &self.grants.items[i];
+                if (g.kind() == .frostbite) @import("../frost.zig").resetFragments(m, m.clock);
                 if (g.kind() == .overcharge and g.count > g.effect.overcharge.decay) {
                     g.count -= g.effect.overcharge.decay;
                     g.until +|= g.effect.overcharge.step;
@@ -579,6 +581,14 @@ pub const State = struct {
             if (s.mine) |mine| if (mine.due <= tick) {
                 try mine.emit(m, s.owner);
                 s.mine = null;
+            };
+            if (s.naval_due) |due| if (due <= tick) {
+                s.naval_due = null;
+                const source = m.tower(s.owner) orelse continue;
+                for (s.spec.effects) |*e| if (e.* == .zone and e.zone.water) {
+                    try grant.apply(m, source, null, e);
+                };
+                needs_refresh = true;
             };
             if (s.supply_due) |due| if (due <= tick) {
                 s.supply_due = null;
@@ -629,6 +639,7 @@ pub const State = struct {
             if (s.mine) |q| stop = @min(stop, q.due - 1);
             if (s.warcry) |q| stop = @min(stop, q.due -| 1);
             if (s.shift) |q| stop = @min(stop, q.due - 1);
+            if (s.naval_due) |due| stop = @min(stop, due - 1);
             if (s.supply_due) |due| stop = @min(stop, due - 1);
         }
         return stop;

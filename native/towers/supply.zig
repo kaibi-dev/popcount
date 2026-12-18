@@ -130,7 +130,7 @@ fn clipToMap(spots: *Spots) void {
 // TrackTargetSupplier.Process (11347d0) shuffles their points on the
 // first process pass, after the previously registered main weapon.
 pub const AbilityTrack = struct {
-    spec: *const @import("../catalog/types/powers.zig").Attack,
+    spec: ?*const @import("../catalog/types/powers.zig").Attack,
     index: usize,
     order: []u32,
     shuffled: bool = false,
@@ -138,13 +138,24 @@ pub const AbilityTrack = struct {
 
     pub fn create(alloc: std.mem.Allocator, world: *World, spec: *const @import("../catalog/types/powers.zig").Attack, index: usize, pos: Vec, height: f32) !AbilityTrack {
         const a = world.attack(spec.group[index].attack);
+        const order = try pointOrder(alloc, world, pos, a.reach, if (a.through) null else height + a.eject[2]);
+        return .{ .spec = spec, .index = index, .order = order };
+    }
+
+    fn pointOrder(alloc: std.mem.Allocator, world: *World, pos: Vec, reach: f32, height: ?f32) ![]u32 {
         const spots = &world.scatter;
-        try segments(world, spots, pos, a.reach, if (a.through) null else height + a.eject[2]);
+        try segments(world, spots, pos, reach, height);
         clipToMap(spots);
         const order = try alloc.alloc(u32, spots.items.len);
         for (order, 0..) |*v, i| v.* = @intCast(i);
         @import("../core/stable_sort.zig").sort(u32, order, Distance{ .origin = pos, .spots = spots.items }, Distance.less);
-        return .{ .spec = spec, .index = index, .order = order };
+        return order;
+    }
+
+    // Sacrificial Totem retains its track supplier even while inactive.
+    // Its placement effect has no live attack to rebind to this order.
+    pub fn totem(alloc: std.mem.Allocator, world: *World, pos: Vec, reach: f32) !AbilityTrack {
+        return .{ .spec = null, .index = 0, .order = try pointOrder(alloc, world, pos, reach, null) };
     }
 
     pub fn process(self: *AbilityTrack, world: *World) void {
@@ -246,7 +257,7 @@ pub fn roundSet(world: *World) !void {
     for (world.weapon_order.slots) |i| {
         const w = world.data.weapons[i];
         const a = world.attack(w.attack);
-        if (!a.has(.ward)) continue;
+        if (!a.has(.ward) and !(a.has(.supply) and a.get(.supply).?.active)) continue;
         const state = &world.cycles[i].dispenser;
         const pending = state.order == null;
         state.order = null;

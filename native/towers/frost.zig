@@ -14,7 +14,7 @@ pub fn hit(q: Rime, w: *World, shot: *projectiles.Shot, b: *Bloon) !void {
     const status = @import("../bloons/status.zig");
     const name = w.data.effects[q.slow].name;
     if (status.has(b, w, name)) {
-        if (b.frozen) {
+        if (status.hasKey(b, w, "Freeze")) {
             const order = projectiles.Emission{
                 .attack = q.burst,
                 .weapon = shot.weapon,
@@ -42,11 +42,30 @@ pub fn origin(w: *const World, caster: Vec, target: Vec, mask: u64) ?model.Provi
         best = d;
         result = t;
     }
+    // The shared grid stores the sight height, but emission uses the
+    // supplying tower's transform without its weapon eject offset.
+    if (result) |*provider| {
+        for (w.data.weapons[0..w.data.firing]) |weapon| {
+            if (weapon.owner == provider.owner and weapon.controller) {
+                provider.height = weapon.height;
+                break;
+            }
+        }
+    }
     return result;
 }
 
 // SilasTrackTarget.Process and UpdateVelocity (1003150, 10039f0).
 pub fn advance(q: Tracking, w: *World, p: *projectiles.Shot, a: *const model.Attack) void {
+    // On entry to the waiting state, snapshot a planar heading. The
+    // target can disappear before the first acceleration step (1003150).
+    if (p.elapsed == 1) {
+        if (w.indexOf(p.target)) |i| {
+            const d = w.bloons.items[i].pos.add(p.motion.offset).sub(p.pos);
+            const length = @sqrt(d.len2());
+            if (length > 0) p.dir = .{ .x = d.x / length, .y = d.y / length };
+        }
+    }
     if (p.elapsed <= q.delay + 1) return;
     p.step = @min(a.step, p.step + q.acceleration);
     if (w.indexOf(p.target)) |index| {
@@ -54,10 +73,18 @@ pub fn advance(q: Tracking, w: *World, p: *projectiles.Shot, a: *const model.Att
         const point = b.pos.add(p.motion.offset);
         if (projectiles.allows(p, w, b, a) and (a.ignore_blockers or w.data.terrain.clear(p.pos, p.height, point))) {
             const diff = point.sub(p.pos);
-            if (diff.len2() > 0) p.dir = diff.scaled(1 / @sqrt(diff.len2()));
+            // UpdateRotation (10036d0) normalizes the entire XYZ vector.
+            // Retain its last vertical component if the target disappears.
+            const dz = @import("../bloons/geometry.zig").height(b, w) - p.height;
+            const length = @sqrt(diff.len2() + dz * dz);
+            if (length > 0) {
+                p.dir = .{ .x = diff.x / length, .y = diff.y / length };
+                p.motion.velocity = dz / length;
+            }
         } else p.target = 0;
     }
     p.pos = p.pos.add(p.dir.scaled(p.step));
+    p.height += p.motion.velocity * p.step;
 }
 
 const Match = @import("../sim/match.zig").Match;
@@ -78,6 +105,19 @@ pub fn refresh(s: Winter, m: *Match, source: *Tower) void {
     if (s.xp) |q| source.round_xp = 1 + @min(q.cap, q.rate * count);
 }
 
+// Replacing Silas's support removes the old rings (10bfe60,
+// 10bf7f0) and initializes the new angles to zero (10bfa50).
+pub fn resetFragments(m: *Match, start: u32) void {
+    for (m.towers.items) |*t| {
+        if (t.fragments.len != 0) t.fragment_start = start;
+    }
+    if (m.world) |*w| {
+        for (w.shots.items) |*shot| {
+            if (shot.motion.shard != null) shot.pierce = 0;
+        }
+    }
+}
+
 pub const Fragments = specs.Frost.Fragments;
 
 // OnProjectilesCreated (10bff90) fills one vacancy per volley,
@@ -86,6 +126,7 @@ pub fn create(q: *const Fragments, w: *World, slot: u32) !void {
     const owner = &w.data.weapons[slot];
     var occupied: u64 = 0;
     for (w.shots.items) |shot| {
+        if (shot.pierce == 0) continue;
         const key = shot.motion.shard orelse continue;
         if (w.data.weapons[shot.weapon].owner == owner.owner)
             occupied |= @as(u64, 1) << key;
@@ -105,16 +146,27 @@ pub fn create(q: *const Fragments, w: *World, slot: u32) !void {
                 .dir = .{ .y = 1 },
                 .height = owner.height,
                 .pierce = a.pierce,
-                .step = q.minimum,
+                .step = 0,
                 .ttl = a.lifetime,
                 .radius = a.radius,
-                .motion = .{ .shard = key },
+                .motion = .{ .shard = key, .deployment_rotation = ringAngle(w.clock -| owner.fragment_start, ring.speed) },
                 .inherit_camo = owner.detects,
             });
             w.next_shot += 1;
             return;
         }
     }
+}
+
+// SilasIceFragments.Process (10c0140) increments even empty rings.
+fn nextAngle(angle: f32, speed: f32) f32 {
+    const next = angle + speed;
+    return if (speed < 0 and next <= 0) next + 360 else if (next > 360) next - 360 else next;
+}
+fn ringAngle(frames: u32, speed: f32) f32 {
+    var angle: f32 = 0;
+    for (0..frames) |_| angle = nextAngle(angle, speed);
+    return angle;
 }
 
 pub fn orbit(w: *World, p: *projectiles.Shot, key: u6) void {
@@ -125,13 +177,17 @@ pub fn orbit(w: *World, p: *projectiles.Shot, key: u6) void {
     }
     const q = &source.fragments[0];
     const ring = q.rings[key / 16];
-    const elapsed: f32 = @floatFromInt(w.clock -| source.fragment_start);
-    const angle = @mod(elapsed * ring.speed, 360) + @as(f32, @floatFromInt(key % 16)) * 360 / @as(f32, @floatFromInt(ring.limit));
+    const angle = p.motion.deployment_rotation + @as(f32, @floatFromInt(key % 16)) * (360 / @as(f32, @floatFromInt(ring.limit)));
+    p.motion.deployment_rotation = nextAngle(p.motion.deployment_rotation, ring.speed);
     const target = source.pos.add(Vec.forward(angle).scaled(ring.radius));
     const delta = target.sub(p.pos);
-    if (delta.len2() > 0) p.dir = delta.scaled(1 / @sqrt(delta.len2()));
-    p.step = @min(w.attack(p.attack).step, p.step + q.acceleration);
-    p.pos = p.pos.add(p.dir.scaled(p.step));
+    const distance = @sqrt(delta.len2());
+    if (distance == 0) return;
+    p.dir = .{ .x = delta.x / distance, .y = delta.y / distance };
+    // TrackManuallyGivenTarget.SetTargetSpeed, Process and CalculateDirection
+    // (1015550, 1015290, 1014e60) ease the last four units of travel.
+    p.step = @min(@abs(ring.speed), @max(q.minimum, p.step + q.acceleration));
+    p.pos = p.pos.add(p.dir.scaled(@min(distance * 0.25, 1) * p.step));
 }
 
 // DetonateEffect.Collide (fdec30) consumes the remaining freeze duration.
@@ -141,9 +197,26 @@ pub fn detonate(world: *World, b: *Bloon, damage: f32) !u32 {
         if (spec.kind != .FreezeModel) continue;
         const remaining: f32 = @floatFromInt(entry.expires -| b.elapsed);
         try @import("../bloons/status.zig").clear(world, b, &.{spec.name});
-        return @intFromFloat(model.roundEven(damage * (remaining / 60)));
+        return fractionalDamage(&world.rng, damage * (remaining / 60));
     }
     return 0;
+}
+
+// Bloon.ApplyFractionalDamage (12ef170) only advances the shared
+// random stream if the remaining freeze time gives fractional damage.
+fn fractionalDamage(rng: *@import("../core/random.zig").Stream, amount: f32) u32 {
+    const whole = @trunc(amount);
+    const fraction = amount - whole;
+    const extra = fraction > std.math.floatTrueMin(f32) and rng.double() <= fraction;
+    return @as(u32, @intFromFloat(whole)) + @intFromBool(extra);
+}
+
+test "detonation draws only for fractional damage" {
+    var rng = @import("../core/random.zig").Stream.init(424242);
+    try std.testing.expectEqual(50, fractionalDamage(&rng, 50));
+    try std.testing.expectEqual(0, rng.draws);
+    _ = fractionalDamage(&rng, 50.25);
+    try std.testing.expectEqual(1, rng.draws);
 }
 
 pub const Cascade = specs.Frost.Cascade;
@@ -216,7 +289,9 @@ pub const Wave = struct {
                 try self.sites.append(m.storage.allocator(), .{
                     .distance = @sqrt(pos.sub(source.pos).len2()),
                     .point = pos,
-                    .height = cache.height(mid),
+                    // GeneratePositions reads the segment center,
+                    // two units above the cached path surface.
+                    .height = cache.height(mid) + 2,
                 });
             }
         }
@@ -256,7 +331,9 @@ pub const Wave = struct {
                 break;
             }
         }
-        try w.flush();
+        // FrozenBurial.Process (1168820) and FrozenCascade.Process
+        // (1169350) enqueue after collision. The new projectiles first
+        // process on the next tick.
         m.next_shot = w.next_shot;
         m.rng = w.rng;
     }

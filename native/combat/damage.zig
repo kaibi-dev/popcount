@@ -113,7 +113,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     const instant_scrap = if (a.get(.scrap)) |s| s.kill > 0 and @as(f32, @floatFromInt(b.hp)) <= s.kill and
         (s.exclude & layer.tags) == 0 else false;
     base +|= shot.motion.bonus_damage;
-    if (a.value(.cold) and b.cold_bonus != 0) base +|= b.cold_bonus;
+    const cold_bonus = if (a.value(.cold)) b.cold_bonus else 0;
     if (instant_scrap) base = 1_000_000_000;
     if (a.get(.health)) |health| {
         if ((spawning or !health.spawn_only) and (health.tags == 0 or layer.tags & health.tags != 0)) {
@@ -197,11 +197,6 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     const after_damage = points != 0 and a.triggers.len != 0 and
         std.mem.eql(u8, a.attack_name, "AttackModel_Attack Fireball_");
     if (a.triggers.len > 0 and !after_damage) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
-    if (a.get(.rime)) |rime| try @import("../towers/frost.zig").hit(rime, world, shot, b);
-    if (a.value(.detonate) > 0 and b.frozen) {
-        base +|= try @import("../towers/frost.zig").detonate(world, b, a.value(.detonate));
-        points = eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
-    }
     if (a.get(.psi)) |psi| return @import("../towers/heroes/psi.zig").apply(psi, world, shot, b);
     if (a.contact_delay != 0) shot.motion.last_contact = world.tick;
     if (a.get(.bounce)) |bounce| {
@@ -252,7 +247,8 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
             try world.after.append(world.alloc, id);
         } else try status.attachFromShot(world, b, id, shot.weapon, shot.elapsed, a);
     }
-    if (base == 0 or b.properties(layer) & a.immune != 0) return;
+    if (b.properties(layer) & a.immune != 0) return;
+    if (base == 0 and cold_bonus == 0 and !a.has(.rime)) return;
     if (a.get(.rules)) |rules| if (rules.crit_roll) |crit| {
         if (shot.motion.rolled == null) shot.motion.rolled = world.rng.double() <= shot.motion.crit_chance;
         if (shot.motion.rolled.?) {
@@ -269,6 +265,9 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
             }
         }
     }
+    // IncreaseDamageFromType.GetModifiedDamage (1353b10) runs on
+    // the host after Damage.Collide (fdca20) caps projectile damage.
+    points +|= cold_bonus;
     if (points != 0) {
         points += b.bonus;
         // Haunt.GetModifiedDamage (1351870) checks the current Purple
@@ -299,6 +298,25 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     const hit_id = b.id;
     const first_child = world.bloons.items.len;
     try degrade(world, shot, target, shot.attack, shot.weapon, points, world.after.items);
+    // DetonateEffect.Collide (fdec30) is a separate damage task.
+    // A lethal first hit has already removed the freeze and its roll.
+    if (a.value(.detonate) > 0) {
+        const host = &world.bloons.items[target];
+        if (host.hp != 0 and host.frozen) {
+            const extra = try @import("../towers/frost.zig").detonate(world, host, a.value(.detonate));
+            if (extra > 0) try degrade(world, shot, target, shot.attack, shot.weapon, extra, &.{});
+        }
+    }
+    // SilasApplyRime.Collide (10020b0) runs on pass 1 after Damage
+    // on pass 0. A lethal hit leaves no frozen host for the blast.
+    if (a.get(.rime)) |rime| {
+        var i = target;
+        while (i < world.bloons.items.len) : (i = if (i == target) first_child else i + 1) {
+            const survivor = &world.bloons.items[i];
+            if (survivor.hp > 0 and survivor.properties(world.data.layers[survivor.layer]) & a.immune == 0)
+                try @import("../towers/frost.zig").hit(rime, world, shot, survivor);
+        }
+    }
     // PushBack.Collide (ff9d30) follows Damage.Collide (fdca20).
     // CreatedChildren (1362320) spaces siblings before the survivor moves.
     if (a.has(.push) and points > 0 and world.bloons.items[target].hp > 0)
@@ -539,7 +557,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
                     // X and Y. The reused entity keeps the blimp height.
                     b.pos = world.data.weapons[slot].pos;
                 }
-                for (after) |id| try status.attachFromShot(world, b, id, slot, if (shot) |p| p.elapsed else 0, a);
+                for (after) |id| try status.attachAfterShot(world, b, id, slot, if (shot) |p| p.elapsed else 0, a, i != target);
             }
         }
     }

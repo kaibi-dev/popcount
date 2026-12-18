@@ -169,6 +169,10 @@ fn inZone(b: *const Bloon, world: anytype, zone: model.Zone, prior: Layer) bool 
 // A shot can hit it before the next movement pass.
 pub fn enterZones(b: *Bloon, world: anytype) !void {
     if (world.data.graves.len != 0) try @import("../towers/necro.zig").updateZone(world, b.id, b.pos);
+    for (b.effects) |e| {
+        if (world.data.effects[e.spec].event == .CarryProjectileModel)
+            try status.emitCarry(world, b, e.spec, e.weapon, e.start);
+    }
     const prior = world.data.layers[b.layer];
     if (prior.grow_frames == 0) return;
     for (world.data.zones) |zone| {
@@ -406,7 +410,9 @@ fn targetOffset(b: *const Bloon, layer: Layer, w: model.Weapon, a: *const model.
         break :blk world.data.terrain.clear(from, height, center);
     };
     if (visible and (unlimited or distance2 <= limit * limit)) return .{};
-    if (layer.circles.len == 0) return null;
+    // TargetSupplierSharedRange.GetTargets (1130850) only presents
+    // segments in the merged tower grid to the shared emitter.
+    if (layer.circles.len == 0 or (a.shared and a.has(.emitters))) return null;
     for (layer.circles) |circle| {
         const shift = b.offset(world.collisionAxis(b.layer).*, circle);
         const p = b.pos.add(shift);

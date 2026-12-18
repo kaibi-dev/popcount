@@ -47,8 +47,15 @@ fn localOrigin(world: *const World, w: model.Weapon, a: *const model.Attack) Vec
     const origin = a.get(.attack_origin) orelse return w.pos;
     var offset = Vec{ .x = origin.offset[0], .y = origin.offset[1] };
     if (!origin.independent) {
-        if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main|
-            offset = offset.rotated(world.cycles[main].heading);
+        if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main| {
+            const cycle = &world.cycles[main];
+            // TransformBehavior.UpdatePositionFromParent (1378d80)
+            // projects the mount height before rotating the XY offset.
+            if (cycle.chassis) |base| {
+                offset = offset.rotated(base.angle + base.offset);
+                offset.y -= base.height / track.camera;
+            } else offset = offset.rotated(cycle.heading);
+        }
     }
     return w.pos.add(offset);
 }
@@ -213,6 +220,10 @@ pub fn ordinary(world: *const World, i: usize) bool {
 // main turret's bearing, then pauses for MAX_PAUSE_TIME (1033460).
 fn turnChassis(self: *Cycle, clock: u32, active: bool) void {
     const base = &self.chassis.?;
+    // RotateToTargetAttackOffset.SetRotation/Process (110cba0,
+    // 110ca30) keeps the gun aimed for two seconds after firing.
+    const fixed = base.height != 0 and clock <= self.last_emission + 120;
+    if (base.height != 0 and !fixed) self.heading = base.angle;
     if (base.paused) |start| {
         if (clock -| start > 240 and active) base.paused = null;
         return;
@@ -224,12 +235,24 @@ fn turnChassis(self: *Cycle, clock: u32, active: bool) void {
     if (delta > 180) delta -= 360;
     const angle = if (@abs(delta) < 0.5) target else base.angle + std.math.clamp(delta, -0.5, 0.5);
     base.angle = angle;
-    self.heading = angle + base.offset;
+    if (!fixed) self.heading = angle + base.offset;
     base.target = target;
     if (angle == target or !active) {
         base.target = null;
         base.paused = clock;
     }
+}
+
+test "Brickell gun holds its bearing for two seconds before following the hull" {
+    var cycle = Cycle{ .ready = 0, .volley = 0, .heading = 25, .chassis = .{ .height = 18.2 }, .last_emission = 100 };
+    turnChassis(&cycle, 101, true);
+    try std.testing.expectEqual(0.5, cycle.chassis.?.angle);
+    try std.testing.expectEqual(25, cycle.heading);
+    cycle.chassis.?.paused = 102;
+    turnChassis(&cycle, 220, true);
+    try std.testing.expectEqual(25, cycle.heading);
+    turnChassis(&cycle, 221, true);
+    try std.testing.expectEqual(0.5, cycle.heading);
 }
 
 test "Churchill turns toward a fixed bearing and carries a turret that lost its target" {
@@ -520,7 +543,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     if (self.sentry != model.none and a.rotates and b.index != null) parent_rotation = self.sentry_rotation;
     b.lost_during_windup = lost_during_windup;
     if (self.chassis) |base| {
-        if (!lost_during_windup) parent_rotation = base.angle;
+        // RotateToTargetAttackOffset.SetRotation (110cba0) writes
+        // the world bearing directly while ignoring parent rotation.
+        if (!lost_during_windup and !a.has(.attack_origin)) parent_rotation = base.angle;
     } else if (!w.controller and a.rotates) {
         if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main| {
             if (world.cycles[main].chassis) |base| parent_rotation = base.angle;
@@ -538,6 +563,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     // can replace the invalid target with a fixed point (facb50).
     if (lost_during_windup) {
         b.retained = pending_target;
+        // ProjectileModelMod (f294d0) reads the retained model even
+        // if the target died during the firing animation.
+        b.camo = self.pending_camo;
         if (a.has(.arrival)) {
             if (flight.live(pending_target, world)) |i| b.id = world.bloons.items[i].id;
         }
@@ -567,6 +595,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         if (a.value(.enables) != 0) self.signal = .{ .tick = world.tick, .aim = selected };
         if (a.animation > 0) {
             self.pending = selected;
+            self.pending_camo = b.camo;
             if (b.index) |i| self.pending_target = flight.capture(&world.bloons.items[i], world);
             trackThrow(self, world, w, selected);
             self.due = world.tick +| @as(u32, @intCast(a.animation));
@@ -689,7 +718,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         const random_angle = payload.value(.random_angle);
         for (0..payload.count) |i| {
             const roll = if (rolls.len > 0) rolls[i] else emission.Roll{};
-            var shot = emit(world, selected_weapon, index, payload, b, selected.offset, marker_volley, @intCast(i), roll);
+            // A double shot does not advance the marker counter (f2d230).
+            const marker = if (payload.value(.spread_markers) and self.volley != first_volley) payload.count - 1 else i;
+            var shot = emit(world, selected_weapon, index, payload, b, selected.offset, marker_volley, @intCast(marker), roll);
             shot.sentry = self.sentry;
             if (w.sky != null) @import("sky.zig").modify(world, index, &shot);
             if (payload.value(.random_rotation)) rotations += 1;
@@ -717,12 +748,12 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                 // Process (f33bc0) collides only if the target still has a bloon.
                 shot.factory_slot = try world.shot_factory.instant(world.alloc, world.shots.items);
                 shot.pos = b.pos;
+                shot.height = b.height;
                 // SpawnDart (f42d40) emits the entire fractional volley
                 // before InstantDamageEmission.Process (f33bc0). Each
                 // Emit (f33870) overwrites the single pending projectile.
                 // Earlier projectiles remain in the collision factory.
                 if (self.fraction > 1) {
-                    shot.height = b.height;
                     try world.addShot(shot);
                     continue;
                 }
@@ -914,7 +945,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     if (closest_marker) {
         // EmissionClosestOffset.Emit (f29820) rotates each marker by
         // the source heading, then minimizes planar target distance.
-        rotation = if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main| world.cycles[main].heading else 0;
+        rotation = if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main|
+            if (world.cycles[main].chassis) |base| base.angle else world.cycles[main].heading
+        else
+            0;
         dir = Vec.forward(rotation);
         var nearest = std.math.inf(f32);
         for (markers) |m| {
@@ -931,7 +965,9 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // emitted projectile from the resulting position.
     const circular = a.airborne and world.data.aircraft[w.air].circle != null;
     const fixed_display = w.grave != model.none and world.data.graves[w.grave].prince;
-    const side = ejectOffset(if (fixed_display) .{ .y = 1 } else if (circular) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
+    // EmissionClosestOffset.Emit (f29820) adds the rotated XYZ marker
+    // directly, without projecting its height onto the camera plane.
+    const side = if (closest_marker) (Vec{ .x = eject[0], .y = eject[1] }).rotated(rotation) else ejectOffset(if (fixed_display) .{ .y = 1 } else if (circular) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
     // RandomTargetSpread.Emit (f3d0d0) passes its rotated marker to
     // BaseEmit directly. Without markers it uses the world eject point.
     const origin = if (a.get(.attack_origin)) |q| (if (q.eject) localOrigin(world, w, a) else w.pos) else w.pos;
@@ -981,6 +1017,19 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         dir = dir.rotated(delta_angle);
     }
     return .{ .pos = pos, .dir = dir, .height = w.height + eject[2] };
+}
+
+// ProjectileModelMod (f294d0) builds the clone on the first camo
+// target, returning the original model until the next camo emission.
+fn useCamoClone(cached: *bool) bool {
+    defer cached.* = true;
+    return cached.*;
+}
+
+test "the first camo projectile prepares the clone used on subsequent shots" {
+    var cached = false;
+    try std.testing.expect(!useCamoClone(&cached));
+    try std.testing.expect(useCamoClone(&cached));
 }
 
 fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Target, offset: Vec, volley: u32, i: u32, roll: emission.Roll) Shot {
@@ -1034,7 +1083,7 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
         .height = height,
         .target = b.id,
         .motion = .{ .offset = offset, .turn_sign = roll.turn, .ally = b.ally },
-        .inherit_camo = a.inherit_camo and b.camo,
+        .inherit_camo = a.inherit_camo and b.camo and useCamoClone(&world.cycles[slot].camo_clone),
     };
     if (a.triggers.len > 0) {
         const ref: EmissionTarget = if (b.index) |idx| flight.capture(&world.bloons.items[idx], world) else b.retained;

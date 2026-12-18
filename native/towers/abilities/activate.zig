@@ -172,7 +172,10 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
                 },
                 .overcharge => |q| s.timer.until = m.clock +| ((q.max - 1) / q.decay + 1) *| q.step,
                 .light => |p| s.timer.until = m.clock +| p.duration,
-                .frostbite => |p| s.timer.until = m.clock +| p.duration,
+                .frostbite => |p| {
+                    s.timer.until = m.clock +| p.duration;
+                    @import("../frost.zig").resetFragments(m, m.clock -| 1);
+                },
                 .shells => |p| s.timer.until = m.clock +| p.duration,
                 .pointer => |p| s.timer.until = m.clock +| p.duration,
                 .arms => |p| s.timer.until = m.clock +| p.duration,
@@ -180,6 +183,12 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
                     s.timer.until = @max(s.timer.until, m.clock +| p.duration);
                 },
                 else => {},
+            }
+            // Naval Tactics reaches existing carrier weapons after their
+            // first process pass (ActivateTowerSupportZone.Activate 1145400).
+            if (e.* == .zone and e.zone.water) {
+                s.naval_due = m.tick +| 2;
+                continue;
             }
             try grant.apply(m, t, target, e);
             if (e.* == .zone) {

@@ -49,6 +49,7 @@ pub const Change = struct {
     local: ?f32 = null,
     inherit: ?[3]f32 = null,
     weapon: bool = true,
+    payload_range: bool = false,
     critical: bool = false,
     reach: ?f32 = null,
     radius: ?f32 = null,
@@ -126,6 +127,15 @@ pub const Bank = struct {
         var boost: u32 = 0;
         var extra: std.ArrayList(model.Modifier) = .empty;
         if (change.weapon) applyWeapon(&v, &slots, effects);
+        // RangeMutator.ApplyToChildProjectiles (1152e20) walks the
+        // TravelStrait descendants, including EmitOnPop's projectile.
+        if (change.payload_range and v.lifespan > 0) {
+            var duration = v.lifespan;
+            for (effects) |effect| if (effect.kind == .range) {
+                duration += extraLifespan(v, effect);
+            };
+            if (duration != v.lifespan) v.lifetime = frames(duration * 60 + 0.5);
+        }
         if (change.reach) |reach| v.reach = reach;
         if (change.radius) |r| v.radius = r;
         v.damage +|= change.bonus;
@@ -374,7 +384,7 @@ pub const Bank = struct {
                 // EmitOnDestroy and other projectile-bearing behaviors
                 // retain the projectile model from the original emission.
                 if (spec.payload != none)
-                    spec.payload = try bank.derive(alloc, base, spec.payload, child, effects);
+                    spec.payload = try bank.derive(alloc, base, spec.payload, .{ .weapon = false, .payload_range = !v.fixed_range }, effects);
                 if (ids == null) ids = try alloc.dupe(u32, v.effects);
                 if (bank.specs.items.len == 0) try bank.specs.appendSlice(alloc, bank.base_specs);
                 ids.?[i] = @intCast(bank.specs.items.len);
@@ -490,6 +500,28 @@ test "Shinobi stacks use the first same-name projectile for base pierce" {
     try std.testing.expectEqual(6, base[1].pierce);
 }
 
+test "range support extends an on-pop shard without changing its firing rate" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var spec = @import("../bloons/status.zig").grow_block;
+    spec.event = .EmitOnPopModel;
+    spec.payload = 1;
+    var bank = Bank{ .base_specs = &.{spec} };
+    const shard = Attack{ .step = 250.0 / 60.0, .lifetime = 10, .lifespan = 0.162, .damage = 5, .pierce = 3, .radius = 2, .period = 60, .reach = 0, .camo = false, .sees_camo = false };
+    var main = shard;
+    main.effects = &.{0};
+    const base = [_]Attack{ main, shard };
+    const id = try bank.derive(arena.allocator(), &base, 0, .{}, &.{
+        .{ .kind = .range, .value = 0, .additive = 5 },
+        .{ .kind = .rate, .value = 0.5 },
+    });
+    const resolved = bank.statuses()[bank.get(&base, id).effects[0]];
+    const child = bank.get(&base, resolved.payload);
+    try std.testing.expectEqual(11, child.lifetime);
+    try std.testing.expectEqual(shard.period, child.period);
+    try std.testing.expectEqual(10, base[1].lifetime);
+}
+
 test "critical payload inherits range and pierce but replaces damage" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -534,6 +566,11 @@ fn addDamage(damage: u32, amount: f32) u32 {
 fn frames(x: f32) u32 {
     return @intFromFloat(std.math.clamp(x, 1, 2147483520));
 }
+fn extraLifespan(v: Attack, effect: Effect) f32 {
+    if (effect.value != 0) return v.lifespan * effect.value;
+    return if (v.step != 0) effect.additive / (60 * v.step) else 0;
+}
+
 fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect) void {
     const original = v.*;
     var duration = v.lifespan;
@@ -585,9 +622,7 @@ fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect) vo
             .range, .brewRange => if (!v.fixed_range) {
                 v.reach += if (n == 0) effect.additive else original.reach * n;
                 if (effect.kind == .range and duration > 0) {
-                    if (n != 0) duration += original.lifespan * n else if (v.step != 0) {
-                        duration += effect.additive / (60 * v.step);
-                    }
+                    duration += extraLifespan(original, effect);
                 }
             },
             .rangeAdd => if (!v.fixed_range) {

@@ -54,9 +54,21 @@ public sealed class Observer : BloonsTD6Mod
         headless = File.Exists(Path.Combine(Root, "arm-headless"));
         var arm = Path.Combine(Root, headless ? "arm-headless" : "arm");
         if (!File.Exists(arm)) return;
-        // An explicitly armed headless launch may store its recordings and
-        // mailbox alongside the Zig run. Keep the default one-shot marker.
-        var output = headless ? Environment.GetEnvironmentVariable("POPCOUNT_CAPTURE_DIR") : null;
+        var rawChoice = headless ? File.ReadAllText(arm) : "";
+        string choice = "";
+        string? output = headless ? Environment.GetEnvironmentVariable("POPCOUNT_CAPTURE_DIR") : null;
+        if (headless)
+        {
+            foreach (var raw in rawChoice.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0) continue;
+                if (line.StartsWith("dir=", StringComparison.Ordinal))
+                    output = line["dir=".Length..].Trim();
+                else if (choice.Length == 0)
+                    choice = line;
+            }
+        }
         if (string.IsNullOrEmpty(output)) output = Root;
         if (!Path.IsPathFullyQualified(output) || !Directory.Exists(output) ||
             new DriveInfo(Path.GetPathRoot(output)!).DriveType != DriveType.Fixed)
@@ -68,7 +80,6 @@ public sealed class Observer : BloonsTD6Mod
         if (headless)
         {
             HeadlessHost.InstallIsolation(HarmonyInstance);
-            string choice = File.ReadAllText(Path.Combine(session, "armed")).Trim();
             offlineTests = choice == "offline-tests";
             if (offlineTests || choice == "continue-online")
             {

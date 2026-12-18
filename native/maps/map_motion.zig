@@ -18,10 +18,13 @@ const Transform = struct {
     cos: f32,
 
     fn init(pivot: Vec, angle: f32, delta: Vec) Transform {
-        return .{ .pivot = pivot, .delta = delta, .sin = @sin(-angle), .cos = @cos(-angle) };
+        const pair = @import("../core/trig.zig").sincos(-angle);
+        return .{ .pivot = pivot, .delta = delta, .sin = pair.sin, .cos = pair.cos };
     }
     // Vector2.RotateAroundPoint (12857c0) negates the supplied angle.
     fn point(t: Transform, p: Vec) Vec {
+        // MoveSimAreas skips the pivot subtraction entirely for translation.
+        if (t.sin == 0 and t.cos == 1) return p.add(t.delta);
         const v = p.sub(t.pivot);
         return (Vec{ .x = v.x * t.cos - v.y * t.sin, .y = v.y * t.cos + v.x * t.sin }).add(t.pivot).add(t.delta);
     }

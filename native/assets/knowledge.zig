@@ -57,7 +57,6 @@ pub const Selection = struct {
             var it = try mod.children("mutatorMods");
             while (try it.next()) |m| try s.apply(a, r, name, m, hero);
         }
-        try s.powers.prep(a, &s.prep);
         s.source = try modifiers.apply(a, g, s.tower_mods.items, s.beams);
         return s;
     }
@@ -79,6 +78,9 @@ pub const Selection = struct {
                 s.recharge = try m.number("shieldPerRound");
             }
         } else if (m.is("PreGamePrepModModel")) {
+            // Build 27219645: PreGamePrepModModel.Mutate (1454ad0) installs
+            // a PreGamePrepModel. RoadSpikesPierceModModel.Mutate (1457f50)
+            // visits mod descriptors, not that installed simulation behavior.
             const p = try m.child("projectileModel") orelse return error.MissingPrep;
             const damage = try p.behavior("DamageModel") orelse return error.MissingPrep;
             s.prep = try out.node(a, .{ .fromExit = m.value("distFromEdgeOfMap"), .radius = p.value("radius"), .pierce = @as(i32, @intFromFloat(try p.number("pierce"))), .damage = @as(i32, @intFromFloat(try damage.number("damage"))), .immune = damage.value("immuneBloonProperties") });
@@ -157,3 +159,52 @@ pub const Selection = struct {
         return rules.shopPrice((raw - flat) * (1 - discount));
     }
 };
+
+test "JustOneMore retains its power modifier without adding pierce to PreGamePrep" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Fixture = struct {
+        fn record(alloc: Allocator, kind: Text, fields: anytype) !graph.Slot {
+            const names = @typeInfo(@TypeOf(fields)).@"struct".field_names;
+            const class = try alloc.create(graph.Class);
+            const keys = try alloc.alloc(Text, names.len);
+            class.* = .{ .name = kind, .names = keys, .links = &.{} };
+            const values = try alloc.alloc(graph.Value, names.len);
+            inline for (names, 0..) |name, i| {
+                keys[i] = name;
+                try class.offsets.put(alloc, name, i);
+                const value = @field(fields, name);
+                values[i] = if (@TypeOf(value) == comptime_int) .{ .int = value } else .{ .string = value };
+            }
+            return .{ .class = class, .kind = .record, .values = values };
+        }
+        fn refs(alloc: Allocator, ids: []const i32) !graph.Slot {
+            const values = try alloc.alloc(graph.Value, ids.len);
+            for (values, ids) |*value, id| value.* = .{ .int = id };
+            return .{ .kind = .array, .refs = true, .values = values };
+        }
+    };
+    const nodes = [_]graph.Slot{
+        .{},
+        try Fixture.record(a, "GameModel", .{ .allKnowledge = 2 }),
+        try Fixture.refs(a, &.{ 3, 4 }),
+        try Fixture.record(a, "KnowledgeModel", .{ ._name = "JustOneMore", .mod = 5 }),
+        try Fixture.record(a, "KnowledgeModel", .{ ._name = "PreGamePrep", .mod = 6 }),
+        try Fixture.record(a, "ModModel", .{ .mutatorMods = 7 }),
+        try Fixture.record(a, "ModModel", .{ .mutatorMods = 8 }),
+        try Fixture.refs(a, &.{9}),
+        try Fixture.refs(a, &.{10}),
+        try Fixture.record(a, "RoadSpikesPierceModModel", .{ .addition = 1 }),
+        try Fixture.record(a, "PreGamePrepModModel", .{ .projectileModel = 11 }),
+        try Fixture.record(a, "ProjectileModel", .{ .pierce = 20, .behaviors = 12 }),
+        try Fixture.refs(a, &.{13}),
+        try Fixture.record(a, "DamageModel", .{ .damage = 1 }),
+    };
+    const g = graph.Graph{ .nodes = &nodes, .root_id = 1, .records = 9, .types = 7 };
+    var r = rules.Rules{ .difficulty = "Medium", .mode = "Reverse", .overrides = .{} };
+    const selected = try Selection.load(a, &g, &r, &.{ "PreGamePrep", "JustOneMore" }, null);
+    try std.testing.expectEqual(@as(i32, 20), try selected.prep.read(i32, "pierce"));
+    try std.testing.expectEqual(1, selected.powers.mods.items.len);
+    try std.testing.expectEqual(@as(f32, 1), try selected.powers.mods.items[0].number("addition"));
+}

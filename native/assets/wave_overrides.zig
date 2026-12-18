@@ -5,8 +5,7 @@ const out = @import("output.zig");
 const Waves = @import("rules.zig").Waves;
 const limit = @import("../catalog/model.zig").max_entities;
 
-const Group = struct { bloon: out.Text, count: u32, start: f32, end: f32 };
-const Round = struct { round: u32, groups: []const Group };
+const Round = struct { round: u32, groups: []const Waves.Group };
 
 pub fn apply(a: std.mem.Allocator, waves: *Waves, overrides: out.Node) !void {
     const rows = try std.json.parseFromValueLeaky([]const Round, a, overrides.v, .{});

@@ -167,8 +167,21 @@ pub const Waves = struct {
     rounds: Node,
     cash: Node,
     income: Node,
-
     freeplay: Node = .{},
+
+    pub const Group = struct { bloon: Text, count: u32, start: f32, end: f32 };
+
+    // ReverseModel.Mutate (27219645, 1490380) mirrors each interval
+    // about the round's last end frame, preserving group order for ties.
+    fn reverseGroups(groups: []Group) void {
+        var last: f32 = 0;
+        for (groups) |g| last = @max(last, g.end);
+        for (groups) |*g| {
+            const start = g.start;
+            g.start = last - g.end;
+            g.end = last - start;
+        }
+    }
 
     fn program(a: Allocator, graph_data: *const graph.Graph, first: usize) !Node {
         var entries = out.array(a);
@@ -191,14 +204,20 @@ pub const Waves = struct {
         if (r.last > authored) w.freeplay = try program(a, base, authored + 1);
         for (r.first..r.last + 1) |i| {
             const n: u32 = @intCast(i);
-            var groups = out.array(a);
             const rows = if (i <= authored) try set.rows[i - 1].items("bloonGroups") else &.{};
-            for (rows) |q| {
+            const groups = try a.alloc(Group, rows.len);
+            for (rows, groups) |q, *group| {
                 const start = try q.read(f32, "start");
                 const duration = try q.read(f32, "duration");
                 if (duration < 0) return error.InvalidGroupDuration;
-                try out.add(a, &groups, .{ .bloon = try q.str("bloon"), .count = try q.read(u32, "count"), .start = set.scale * start * 60, .end = set.scale * (start + duration) * 60 });
+                group.* = .{
+                    .bloon = try q.str("bloon"),
+                    .count = try q.read(u32, "count"),
+                    .start = set.scale * start * 60,
+                    .end = set.scale * (start + duration) * 60,
+                };
             }
+            if (r.reverse) reverseGroups(groups);
             const key = try std.fmt.allocPrint(a, "{d}", .{n});
             try out.add(a, &w.rounds, .{ .round = n, .groups = groups });
             try out.put(a, &w.income, key, try set.income(n) * r.income);
@@ -207,3 +226,18 @@ pub const Waves = struct {
         return w;
     }
 };
+
+test "Reverse mirrors authored frame intervals without changing emission order" {
+    var groups = [_]Waves.Group{
+        .{ .bloon = "ZebraRegrow", .count = 150, .start = 0, .end = 1200 },
+        .{ .bloon = "Moab", .count = 5, .start = 114.999596, .end = 956.9996 },
+        .{ .bloon = "Red", .count = 1, .start = 114.999596, .end = 956.9996 },
+    };
+    Waves.reverseGroups(&groups);
+    try std.testing.expectEqual(@as(f32, 0), groups[0].start);
+    try std.testing.expectEqual(@as(f32, 1200), groups[0].end);
+    try std.testing.expectEqualStrings("Moab", groups[1].bloon);
+    try std.testing.expectEqual(@as(f32, 243.00043), groups[1].start);
+    try std.testing.expectEqual(@as(f32, 1085.0004), groups[1].end);
+    try std.testing.expectEqual(groups[1].start, groups[2].start);
+}

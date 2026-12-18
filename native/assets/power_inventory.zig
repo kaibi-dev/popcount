@@ -16,15 +16,6 @@ const Kind = inventory.Kind;
 pub const Selection = struct {
     mods: std.ArrayList(Record) = .empty,
 
-    pub fn prep(s: Selection, a: Allocator, spec: *Node) !void {
-        if (!spec.exists()) return;
-        // The GameModel overload of RoadSpikesPierceModModel.Mutate
-        // (1457f50) also mutates PreGamePrepModModel.projectileModel.
-        for (s.mods.items) |mod| if (mod.is("RoadSpikesPierceModModel")) {
-            try out.put(a, spec, "pierce", out.integral(try spec.read(f32, "pierce") + try mod.number("addition")));
-        };
-    }
-
     pub fn apply(s: *Selection, a: Allocator, m: Record) !bool {
         if (!m.any(&.{
             "SuperMonkeyStormModModel", "MonkeyBoostModModel", "ThriveModModel",

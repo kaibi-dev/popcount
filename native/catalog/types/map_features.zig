@@ -172,7 +172,10 @@ pub const Motion = struct {
         }
     };
 
-    // The stock platform clips contain unweighted cubic Hermite keys.
+    // MovingPlatformAction.MoveSimAreas (27219645, 12c7840) samples
+    // AnimationCurve.Evaluate twice per step. Match the Sanctuary capture
+    // with a cubic in elapsed seconds. Normalizing time or combining the
+    // reciprocal factors changes f32 rounding across successive rotations.
     pub fn evaluate(keys: []const Key, t: f32) f32 {
         if (keys.len == 0) return 0;
         if (t <= keys[0].time) return keys[0].value;
@@ -180,12 +183,28 @@ pub const Motion = struct {
             if (t > b.time) continue;
             if (t == b.time) return b.value;
             const span = b.time - a.time;
-            const u = (t - a.time) / span;
-            const v = 1 - u;
-            return (1 + 2 * u) * v * v * a.value + u * v * v * span * a.outSlope + (1 + 2 * v) * u * u * b.value - v * u * u * span * b.inSlope;
+            const dt = t - a.time;
+            const dy = b.value - a.value;
+            const left = a.outSlope * span;
+            const right = b.inSlope * span;
+            const inv = 1 / span;
+            const cubic = (left + right - dy - dy) * (1 / (span * span)) * inv;
+            const quadratic = (3 * dy - left - left - right) * inv * inv;
+            return ((cubic * dt + quadratic) * dt + a.outSlope) * dt + a.value;
         }
         return keys[keys.len - 1].value;
     }
 
     pub const Pose = struct { pivot: Vec, angle: f32 };
 };
+
+test "Sanctuary platform samples keep single precision across uneven key spans" {
+    const keys = [_]Motion.Key{
+        .{ .time = 2.0166667, .value = -79.25008, .inSlope = -28.810858, .outSlope = -28.810858 },
+        .{ .time = 3, .value = -101.7598, .inSlope = -22.541311, .outSlope = -22.541311 },
+        .{ .time = 4.016667, .value = -124.3327, .inSlope = 0, .outSlope = 0 },
+    };
+    try @import("std").testing.expectEqual(@as(f32, -100.64529), Motion.evaluate(&keys, 2.95));
+    try @import("std").testing.expectEqual(keys[1].value, Motion.evaluate(&keys, 3));
+    try @import("std").testing.expectEqual(@as(f32, -124.320755), Motion.evaluate(&keys, 4));
+}

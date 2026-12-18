@@ -10,6 +10,9 @@ test {
     _ = @import("core/probe.zig");
     _ = @import("assets/resolve.zig");
     _ = @import("assets/modifiers.zig");
+    _ = @import("assets/rules.zig");
+    _ = @import("assets/knowledge.zig");
+    _ = @import("catalog/types/map_features.zig");
     _ = @import("ingest/abilities.zig");
     _ = @import("replay/calibration.zig");
     _ = @import("towers/temple.zig");

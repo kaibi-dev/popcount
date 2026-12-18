@@ -303,7 +303,7 @@ pub const Slot = struct {
         const resume_at = m.abilities.paused(slot.owner, true);
         const key = m.abilities.serial;
         m.abilities.serial = (key +% 512) | 0x80000000;
-        const end = if (q.phases.len != 0) none else if (q.once) @max(m.clock + 1, resume_at) +| 1 else @max(m.clock +| q.duration, resume_at);
+        const end = if (q.phases.len != 0) none else if (q.once) @max(m.clock +| q.duration, resume_at) +| 1 else @max(m.clock +| q.duration, resume_at);
         slot.run = .{ .attack = q, .start = m.clock, .created = m.tick, .key = key, .end = end };
         if (m.world) |*w| if (primary(w.data.weapons[0..w.data.firing], slot.owner)) |index| {
             const machine = w.data.weapons[index].scrapper;
@@ -321,6 +321,7 @@ pub const State = struct {
     grants: std.ArrayList(grant.Grant) = .empty,
     next: i64 = 1,
     serial: u32 = 0x80000000,
+    pending_zone: bool = false,
 
     pub fn clone(self: *const State, a: Allocator) !State {
         var result = self.*;
@@ -516,7 +517,8 @@ pub const State = struct {
     // absolute ticks and can complete while active round time is stopped.
     pub fn before(self: *State, m: *Match, tick: u32, clock: u32) !void {
         @import("../subtower.zig").before(m, clock);
-        var needs_refresh = false;
+        var needs_refresh = self.pending_zone;
+        self.pending_zone = false;
         if (self.overclock) |z| if (z.until <= clock) {
             self.overclock = null;
             needs_refresh = true;

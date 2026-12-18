@@ -505,10 +505,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         self.last_emission +|= delay;
     }
     // SpawnDart observes animationStartedAt after Process clears it.
-    const owner = if (self.plane) |plane| plane.key else if (self.sentry != model.none) @import("sentry.zig").key(self.sentry) else if (w.air != model.none and world.data.aircraft[w.air].circle != null and @import("subtower.zig").Phoenix.owns(w))
-        @import("subtower.zig").Phoenix.id(w.owner)
-    else
-        w.owner;
+    const owner = if (self.plane) |plane| plane.key else if (self.sentry != model.none) @import("sentry.zig").key(self.sentry) else @import("subtower.zig").Phoenix.weaponOwner(w, world.data.aircraft);
     try world.fires.append(world.alloc, .{ .owner = owner, .attack = w.attack, .rate = rate.period, .offset = a.animation, .last = self.last_emission });
     if (w.ammo != 0) {
         self.spent_ammo += 1;
@@ -540,6 +537,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         self.last_emission = @as(i64, world.clock) + a.interval - rate.period;
         world.fires.items[fire_index].last = self.last_emission;
     }
+    var rotations: usize = 0;
     self.fraction += rate.missed;
     while (true) {
         if (a.value(.other) != model.none) {
@@ -604,7 +602,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             var shot = emit(world, selected_weapon, index, payload, b, selected.offset, marker_volley, @intCast(i), roll);
             shot.sentry = self.sentry;
             if (w.sky != null) @import("sky.zig").modify(world, index, &shot);
-            if (payload.value(.random_rotation)) _ = world.rng.next();
+            if (payload.value(.random_rotation)) rotations += 1;
             if (random_angle != 0) shot.dir = shot.dir.rotated(world.rng.single() * random_angle - random_angle * 0.5);
             shot.pierce = self.timing.emittedPierce(shot.pierce);
             if (payload.get(.rules)) |rules| if (rules.life_pierce) |life| {
@@ -705,6 +703,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     // SpawnDart (f42d40) dispatches ProjectilesCreated once after
     // all extra emissions from the fractional rate accumulator.
+    // AgeRandom.Initialise (fabac0) rolls every lifespan before
+    // RandomRotationWeaponBehavior.ProjectilesCreated (fb5840).
+    for (0..rotations) |_| _ = world.rng.next();
     if (coating) |state| {
         const previous_level = state.level;
         state.use();
@@ -814,7 +815,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     if (a.has(.spread) or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.flags.use_air_rotation)) {
         // ArcEmission.GetDirection (f27180) starts from the attack's
         // transform, independently of FireFromAirUnit's eject transform.
-        const facing = if (air_arc and a.flags.use_air_rotation) world.aircraft[w.air].angle else if (air_arc and a.continuous) a.mount + a.bearing else rotation;
+        const facing = if (air_arc and (circular or a.flags.use_air_rotation)) world.aircraft[w.air].angle else if (air_arc and a.continuous) a.mount + a.bearing else rotation;
         dir = emission.direction(a, roll, facing, i);
         pos = pos.add(roll.pos);
     }

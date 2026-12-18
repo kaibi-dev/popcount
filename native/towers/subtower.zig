@@ -18,6 +18,9 @@ pub const Phoenix = struct {
     pub const slot = 0x200000;
 
     pos: Vec,
+    model_name: []const u8 = name,
+    target: ?model.Target = null,
+    summoned: ?u32 = null,
     damage: u64 = 0,
     pops: u64 = 0,
     earned: f64 = 0,
@@ -33,9 +36,34 @@ pub const Phoenix = struct {
         return 0x100000000 + parent;
     }
 
+    pub const summon_base = 0x180000000;
+
+    pub fn key(child: Phoenix, parent: i64) i64 {
+        if (child.summoned) |serial| return summon_base + @as(i64, serial);
+        return id(parent);
+    }
+
+    pub fn weaponOwner(w: model.Weapon, aircraft: anytype) i64 {
+        if (w.air >= aircraft.len or aircraft[w.air].circle == null) return w.owner;
+        if (owns(w)) return id(w.owner);
+        if (w.slot >= 0x10000000 and w.slot < 0x80000000)
+            return summon_base + @as(i64, w.slot & ~@as(u32, 63));
+        return w.owner;
+    }
+
+    pub fn find(m: *const Match, actor: i64) ?*Live {
+        for (m.abilities.children.items) |*c| {
+            if (!c.pending and c.phoenix != null and c.phoenix.?.key(c.owner) == actor) return c;
+        }
+        return null;
+    }
+
     pub fn count(m: *const Match) usize {
         var n: usize = 0;
         for (m.towers.items) |t| if (t.phoenix != null) {
+            n += 1;
+        };
+        for (m.abilities.children.items) |c| if (!c.pending and c.phoenix != null) {
             n += 1;
         };
         return n;
@@ -99,6 +127,7 @@ pub const Live = struct {
     birth: u32,
     expires: u32,
     pending: bool,
+    phoenix: ?Phoenix = null,
     patterns: []const @import("deployment.zig").Pattern = &.{},
 };
 
@@ -112,8 +141,14 @@ pub fn summon(m: *Match, t: *const Tower, spec: *const Spec) !void {
         .key = a.next_child,
         .site = site,
         .birth = birth,
-        .expires = birth +| spec.duration +| 1,
+        .expires = birth +| spec.duration +| @as(u32, @intFromBool(spec.aircraft == null or spec.aircraft.?.circle == null)),
         .pending = spec.delay != 0,
+        .phoenix = if (spec.aircraft != null and spec.aircraft.?.circle != null) .{
+            .pos = site.pos,
+            .model_name = if (Phoenix.applies(m.profile(t))) "LordPhoenix" else "Phoenix",
+            .target = t.mode orelse spec.mode,
+            .summoned = a.next_child,
+        } else null,
     });
     a.next_child +%= 64;
     if (a.next_child >= 0x80000000) a.next_child = 0x10000000;

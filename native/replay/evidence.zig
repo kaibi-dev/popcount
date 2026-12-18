@@ -6,6 +6,7 @@ const Io = std.Io;
 const observe = @import("observe.zig");
 const carrier = @import("../towers/air/carrier.zig");
 const Leashed = @import("../sim/binding.zig").Leashed;
+const Phoenix = @import("../towers/subtower.zig").Phoenix;
 const sentry = @import("../towers/sentry.zig");
 const Match = @import("../sim/match.zig").Match;
 const Allocator = std.mem.Allocator;
@@ -391,7 +392,7 @@ fn rows(s: *Stream, a: Allocator, m: *const Match, ids: *const Ids, view: observ
             if (std.mem.eql(u8, q.name, "ProjectileModel_PreGamePrep")) break :blk @as(i64, -1);
             break :blk try s.sentry_shots.resolve(&s.retired, q.id);
         } else ids.get(q.tower) orelse s.retired.get(q.tower) orelse return error.UnknownProjectileOwner;
-        if (q.tower != 0xffffffff and owner >= sentry.key(0)) {
+        if (q.tower != 0xffffffff and owner >= Phoenix.summon_base) {
             if (q.id) |id| try History.record(&s.sentry_shots.current, id, q.tower);
         }
         observed[count] = .{ .id = if (track) q.id orelse return error.MissingEntityId else 0, .name = if (models) q.name else "", .tower = owner, .pierce = q.pierce, .x = q.x, .y = q.y, .z = q.z orelse 0 };
@@ -631,6 +632,18 @@ pub const Stream = struct {
     fn children(s: *Stream, a: Allocator, m: *const Match, ids: *Ids, e: Event, report: *Report) !void {
         if (s.child_evidence == null) s.child_evidence = e.children != null;
         if (s.child_evidence.? != (e.children != null)) return error.PartialChildEvidence;
+        // Projectile.OnTowerDestroyed (fb3260) clears the emitter. Only
+        // projectiles observed continuously can retain that child's key.
+        if (m.abilities.next_child != 0x10000000) {
+            var bindings = ids.iterator();
+            while (bindings.next()) |entry| {
+                const key = entry.value_ptr.*;
+                if (key < Phoenix.summon_base or key >= sentry.key(0) or Phoenix.find(m, key) != null) continue;
+                const raw = entry.key_ptr.*;
+                try s.retired.put(std.heap.smp_allocator, raw, key);
+                _ = ids.remove(raw);
+            }
+        }
         const observed = e.children orelse return;
         const world = if (m.world) |*w| w else return error.MissingWorld;
         const units = world.sentries.items;
@@ -756,6 +769,10 @@ pub const Stream = struct {
                 if (sentry.key(unit.id) == owner and w.data.weapons[unit.slot].owner == parent) return owner;
             }
             return error.SentryParentMismatch;
+        } else if (owner >= Phoenix.summon_base) {
+            const parent = ids.get(e.parent orelse return error.MissingPhoenixParent) orelse return error.UnknownPhoenixParent;
+            const child = Phoenix.find(m, owner) orelse return error.UnknownFireOwner;
+            if (child.owner != parent) return error.PhoenixParentMismatch;
         }
         return owner;
     }

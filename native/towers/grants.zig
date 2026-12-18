@@ -291,7 +291,11 @@ pub fn effects(m: *const Match, t: *const Tower, out: *variants.Effects) !void {
                 try out.add(.pierceScale, q.factor);
             },
             .zone => |*q| {
-                try out.append(.{ .kind = q.buff.kind, .value = q.buff.value, .bounce = if (q.buff.bounce) |*p| p else null, .modifier = if (q.buff.modifier) |*p| p else null });
+                // RangeSupport.MutatorTower.Mutate (10a3210) extends straight
+                // projectile lifetime by the extra range divided by speed.
+                if (q.buff.kind == .rangeAdd) {
+                    try out.append(.{ .kind = .range, .value = 0, .additive = q.buff.value });
+                } else try out.append(.{ .kind = q.buff.kind, .value = q.buff.value, .bounce = if (q.buff.bounce) |*p| p else null, .modifier = if (q.buff.modifier) |*p| p else null });
                 if (q.normal) try out.add(.damageType, 0);
             },
             .increaseRange => |q| {

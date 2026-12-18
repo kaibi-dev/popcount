@@ -265,15 +265,8 @@ const Slots = struct {
                     setup.initial.angle = pos.scaled(-1).rotation();
                 }
             }
-            // A lord phoenix takes over the regular phoenix's circle.
-            // Only the flight transform transfers between the two models.
-            if (old == null and motion.circle != null) if (s.source) |w| {
-                for (w.data.weapons[0..w.data.firing]) |prior| {
-                    if (prior.owner != t.id or prior.air == none or w.data.aircraft[prior.air].circle == null) continue;
-                    setup.initial = w.aircraft[prior.air];
-                    break;
-                }
-            };
+            // AbilityCreateTower.Activate (1121710) creates a separate
+            // flyer at the summoner. PermaPhoenix keeps its own circle.
         }
         var effects = if (item == null) try support.effectsFor(s.m, t) else @import("../towers/variants.zig").Effects{};
         if (item) |u| {
@@ -365,7 +358,7 @@ const Slots = struct {
         for (s.m.abilities.children.items) |c| {
             if (c.owner != t.id or c.pending) continue;
             _ = try s.child(t, c.spec, c.key, c.site.pos, c.site.height, null);
-            if (c.spec.aircraft != null) hidden = true;
+            if (c.spec.aircraft != null and c.phoenix == null) hidden = true;
         }
         if (!hidden) if (p.permanent) |*unit| {
             _ = try s.child(t, unit, subtower.Phoenix.slot, t.pos, t.terrain.height, null);
@@ -741,6 +734,15 @@ const Slots = struct {
         const old = if (s.source) |w| w.data.weapons[index] else s.m.data().setup.weapons[index];
         const t = s.m.tower(old.owner);
         var item = model.Weapon{ .owner = old.owner, .attack = old.attack, .pos = old.pos, .mode = old.mode, .income = s.income, .ready = 0, .sold = t == null, .marks = old.marks };
+        item.activation = old.activation;
+        if (s.source) |w| {
+            const Phoenix = subtower.Phoenix;
+            const key = Phoenix.weaponOwner(old, w.data.aircraft);
+            if (key >= Phoenix.summon_base and key != old.owner) {
+                item.owner = key;
+                item.sold = true;
+            }
+        }
         if (t) |current| {
             item.income *= current.pop;
             item.mode = current.mode orelse item.mode;
@@ -1061,7 +1063,16 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     w.data.economy.pickups = &.{};
     w.data.economy.loans = &.{};
     w.active = m.active;
+    try w.weapon_order.includeActivated(a, w.data.weapons, data.early);
     try slots.cycles(&w);
+    // AbilityCreateTower.Activate (1121710) registers the summoned child
+    // between turns, after older bloons but before the next tick starts.
+    for (w.data.weapons[0..data.firing], 0..) |part, i| {
+        if (part.air == none or w.data.aircraft[part.air].circle == null or w.cycles[i].child != .absent) continue;
+        if (subtower.Phoenix.find(m, subtower.Phoenix.weaponOwner(part, w.data.aircraft)) == null) continue;
+        try w.process_list.register(.{ .child_weapon = @intCast(i) });
+        w.cycles[i].child = .ready;
+    }
     for (m.towers.items) |*t| if (m.profile(t).streak) |rule| {
         w.streak = .{ .id = t.id, .rule = rule };
         if (old) |source| if (source.streak) |prev| if (prev.id == t.id) {

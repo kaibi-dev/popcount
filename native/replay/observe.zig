@@ -94,8 +94,7 @@ pub const Frame = extern struct {
                 }
                 for (w.shots.items, shots[0..w.shots.items.len]) |*p, *out| {
                     const slot = w.data.weapons[p.weapon];
-                    const child = Phoenix.owns(slot) and slot.air != model.none and w.data.aircraft[slot.air].circle != null;
-                    out.* = .{ .id = p.id, .owner = if (w.cycles[p.weapon].plane) |plane| plane.key else if (child) Phoenix.id(slot.owner) else slot.owner, .pos = p.pos, .pierce = p.pierce };
+                    out.* = .{ .id = p.id, .owner = if (w.cycles[p.weapon].plane) |plane| plane.key else Phoenix.weaponOwner(slot, w.data.aircraft), .pos = p.pos, .pierce = p.pierce };
                 }
                 // An EatBloon pickup remains a live projectile while its
                 // lifetime, collection and salvage run in the economy.
@@ -154,10 +153,10 @@ const Tower = struct {
 
 pub fn phoenixTower(m: *const Match, t: *const @import("../sim/match.zig").Tower, child: Phoenix) Tower {
     return .{
-        .id = Phoenix.id(t.id),
+        .id = child.key(t.id),
         .owner = m.data().player,
-        .tower = Phoenix.name,
-        .model = Phoenix.name,
+        .tower = child.model_name,
+        .model = child.model_name,
         .tiers = .{ 0, 0, 0 },
         .x = child.pos.x,
         .y = child.pos.y,
@@ -170,7 +169,7 @@ pub fn phoenixTower(m: *const Match, t: *const @import("../sim/match.zig").Tower
         .damageDealt = child.damage,
         .pops = child.pops,
         .cashEarned = child.earned,
-        .target = null,
+        .target = child.target,
         .targets = &.{},
         .upgrades = &.{},
     };
@@ -234,6 +233,13 @@ pub fn state(m: *Match) ![]const u8 {
         };
         if (t.phoenix) |child| {
             list[child_index] = phoenixTower(m, t, child);
+            child_index += 1;
+        }
+    }
+    for (m.abilities.children.items) |c| {
+        if (c.pending) continue;
+        if (c.phoenix) |child| {
+            list[child_index] = phoenixTower(m, m.tower(c.owner) orelse return error.MissingAbilityOwner, child);
             child_index += 1;
         }
     }

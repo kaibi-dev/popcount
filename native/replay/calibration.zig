@@ -77,7 +77,25 @@ fn check(field: Text, actual: anytype, expected: @TypeOf(actual)) !void {
 // counters, positions or timing from the recording enter the simulation.
 fn bindPhoenix(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: Node) !void {
     for (try after.items("towers")) |row| {
-        if (!row.get("model").is(Phoenix.name)) continue;
+        if (!row.get("model").is(Phoenix.name)) {
+            const raw = try row.read(i64, "id");
+            if (ids.contains(raw)) continue;
+            var match: ?i64 = null;
+            for (m.abilities.children.items) |c| {
+                const bird = c.phoenix orelse continue;
+                if (c.pending or !row.get("model").is(bird.model_name)) continue;
+                const key = bird.key(c.owner);
+                var bound = ids.valueIterator();
+                while (bound.next()) |other| {
+                    if (other.* == key) break;
+                } else {
+                    if (match != null) return error.AmbiguousPhoenix;
+                    match = key;
+                }
+            }
+            if (match) |key| try ids.put(a, raw, key);
+            continue;
+        }
         const id = try row.read(i64, "id");
         if (ids.contains(id)) continue;
         var child: ?i64 = null;
@@ -92,10 +110,13 @@ fn bindPhoenix(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: Nod
 
 fn checkPhoenix(a: Allocator, m: *const sim.Match, key: i64, row: Node) !void {
     for (m.towers.items) |*t| {
-        if (Phoenix.id(t.id) != key) continue;
-        const child = @import("observe.zig").phoenixTower(m, t, t.phoenix orelse return error.MissingPhoenix);
+        const bird = if (Phoenix.find(m, key)) |live| blk: {
+            if (live.owner != t.id) continue;
+            break :blk live.phoenix.?;
+        } else if (Phoenix.id(t.id) == key) t.phoenix orelse return error.MissingPhoenix else continue;
+        const child = @import("observe.zig").phoenixTower(m, t, bird);
         if (!row.get("tower").is(child.tower) or !row.get("model").is(child.model)) return error.TowerModelMismatch;
-        if (row.get("targets").exists() or !row.get("target").is("None")) return error.TargetModeMismatch;
+        if (row.get("targets").exists() or !row.get("target").is(if (child.target) |mode| @tagName(mode) else "None")) return error.TargetModeMismatch;
         try check("tiers", child.tiers, try row.get("tiers").decode(a, [3]u32));
         inline for (.{ "owner", "damageDealt", "pops", "range", "camo", "cashEarned", "canSell", "worth", "sellFor" }) |field| {
             const value = @field(child, field);
@@ -161,7 +182,7 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         const id = try row.read(i64, "id");
         const key = ids.get(id) orelse return error.UnknownRecordedTower;
         if ((try seen.getOrPut(a, key)).found_existing) return error.DuplicateRecordedTower;
-        if (row.get("model").is(Phoenix.name)) {
+        if (row.get("model").is(Phoenix.name) or Phoenix.find(m, key) != null) {
             try checkPhoenix(a, m, key, row);
             continue;
         }

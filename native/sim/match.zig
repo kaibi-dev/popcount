@@ -521,6 +521,11 @@ pub const Match = struct {
             // Tower.CanTargetCamo (d09410) examines filters on every
             // dependent attack. Reporting a secondary attack's visibility
             // here must not give the primary weapon the same detection.
+            for (m.abilities.slots.items) |s| {
+                if (s.owner != t.id) continue;
+                const run = s.run orelse continue;
+                for (run.attack.group) |part| if (run.attack.once and m.data().setup.attacks[part.attack].sees_camo) return true;
+            }
             return t.camo or (t.morph == null and m.profile(t).secondary_camo);
         }
         for (m.profile(t).support.buffs) |buff| if (buff.kind == .visibility) return true;
@@ -1149,6 +1154,13 @@ pub const Match = struct {
                 child.pops += cycle.pops;
                 child.earned += cycle.earned;
             }
+            if (slot.air != none) if (Phoenix.find(m, Phoenix.weaponOwner(slot, w.data.aircraft))) |live| {
+                const child = &live.phoenix.?;
+                child.pos = w.aircraft[slot.air].pos;
+                child.damage += cycle.damage;
+                child.pops += cycle.pops;
+                child.earned += cycle.earned;
+            };
             if (cycle.plane) |plane| {
                 plane.damage += cycle.damage;
                 plane.pops += cycle.pops;

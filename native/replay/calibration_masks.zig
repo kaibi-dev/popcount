@@ -142,7 +142,7 @@ pub fn check(a: std.mem.Allocator, m: *const sim.Match, ids: *const Ids, state: 
                 (try row.items("upgrades")).len != 0) return error.MaskTowerMismatch;
             continue;
         }
-        if (row.get("model").is(@import("../towers/subtower.zig").Phoenix.name)) {
+        if (row.get("model").is(@import("../towers/subtower.zig").Phoenix.name) or @import("../towers/subtower.zig").Phoenix.find(m, key) != null) {
             // A permanent child is observable but has no independent
             // purchase, sale, upgrade or targeting choices.
             if (towerSlot(m, key) != null or try row.flag("canSell") or try row.flag("canAim") or

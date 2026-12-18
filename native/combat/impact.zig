@@ -100,7 +100,7 @@ pub fn attachWind(world: *World, b: *Bloon, wind: Wind) !void {
     move(world, b, layer.radius, distance);
     // MoveWithWind.Attatched (135a3e0) changes distance now. Its
     // process delegate joins the next pass, after the bloon's Grow.
-    b.wind_step = if (wind.constant != 0) wind.constant else layer.step * wind.speed;
+    b.wind_step = if (wind.constant != 0) wind.constant else bloon.speedFrames(b, layer) * wind.speed;
     try world.process_list.winds.put(world.alloc, b.id, wind);
     try world.process_list.register(.{ .wind = b.id });
 }
@@ -109,7 +109,7 @@ pub fn attachWind(world: *World, b: *Bloon, wind: Wind) !void {
 // layer, including a regrowth or split since the wind was attached.
 pub fn advanceWind(world: *World, b: *Bloon, wind: Wind) bool {
     if (b.hp == 0 or b.wind_step == 0) return false;
-    b.wind_step = if (wind.constant != 0) wind.constant else world.data.layers[b.layer].step * wind.speed;
+    b.wind_step = if (wind.constant != 0) wind.constant else bloon.speedFrames(b, world.data.layers[b.layer]) * wind.speed;
     const target = world.data.paths[b.path].point(world.caches[b.path], b.distance);
     if (!bloon.approach(b, world, target, @import("../bloons/geometry.zig").trackHeight(b, world), b.wind_step, true)) return true;
     b.wind_step = 0;

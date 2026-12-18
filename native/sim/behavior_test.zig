@@ -2405,3 +2405,156 @@ test "child audit traverses nested attacks and reports unknown behavior names" {
     try equal(1, audit.gaps.count());
     try equal(1, audit.gaps.get("UnmodeledChild").?);
 }
+
+test "activated attacks follow their owner's weapons before the next tower" {
+    const Order = @import("process.zig").Order;
+    const Slot = struct { owner: i64 };
+    const slots = [_]Slot{ .{ .owner = 1 }, .{ .owner = 1 }, .{ .owner = 2 }, .{ .owner = 1 }, .{ .owner = 1 }, .{ .owner = 2 } };
+    var order = try Order.init(std.testing.allocator, 3, slots.len);
+    defer std.testing.allocator.free(order.slots);
+    try order.includeActivated(std.testing.allocator, &slots, 3);
+    try std.testing.expectEqualSlices(u32, &.{ 3, 4, 0, 1, 5, 2 }, order.slots);
+}
+
+test "a late sabotage hit expires relative to the original cast" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var slow = status.grow_block;
+    slow.kind = .SlowMinusAbilityDurationModel;
+    slow.name = "Sabotage";
+    slow.frames = 60;
+    slow.speed = 0.5;
+    var w = try setup(arena.allocator(), &.{layer}, &.{slow});
+    var weapon = w.data.weapons[0];
+    weapon.activation = .{ .start = 50, .end = 51, .automatic = false, .main_rotation = false, .spin = 0 };
+    w.data.weapons = &.{weapon};
+    const b = &w.bloons.items[0];
+    try status.attach(&w, b, 0, 0, 3);
+    try equal(b.elapsed + 10, b.effects[0].expires);
+    try equal(@as(?f32, 0.5), b.speed);
+    try status.update(&w, 0, b.elapsed + 10, .before_move);
+    try expect(b.speed == null);
+}
+
+test "phoenix pop cash widens independently of its parent's subtotal" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    const config = @import("../catalog/types/air.zig").Config{ .speed = 1, .turn = 1, .circle = 60 };
+    w.data.aircraft = &.{try config.setup(.First, .{}, 0, &.{}, 0)};
+    const parent = w.data.weapons[0];
+    var child = parent;
+    child.air = 0;
+    child.slot = @import("../towers/subtower.zig").Phoenix.slot;
+    w.data.weapons = &.{ parent, child };
+    w.economy.staging = true;
+    try w.economy.pop(&w, 0, 2);
+    try w.economy.pop(&w, 1, 0.1);
+    w.economy.settle(&w);
+    try equal(@as(f64, 2) + @as(f32, 0.1), w.cash);
+}
+
+test "a fresh zone entry wins until exit and a MOAB split clears only the continuing actor" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var moab = layer;
+    moab.moab = true;
+    moab.kind = .Moab;
+    var w = try setup(arena.allocator(), &.{ moab, layer }, &.{});
+    var inner = w.data.zones[0];
+    inner.grow = false;
+    inner.scale = 0.6;
+    var outer = inner;
+    outer.radius = 40;
+    outer.scale = 0.4;
+    w.data.zones = &.{ inner, outer };
+    var b = host;
+    b.pos.x = 20;
+    _ = try bloon.move(&b, &w);
+    try equal(0.4, b.zone_scale);
+    b.pos.x = 5;
+    _ = try bloon.move(&b, &w);
+    try equal(0.6, b.zone_scale);
+    w.process_list = try w.process_list.clone(w.alloc);
+    b.pos.x = 20;
+    _ = try bloon.move(&b, &w);
+    try equal(0.4, b.zone_scale);
+    var sibling = b;
+    sibling.id += 1;
+    try bloon.degrade(&b, &w, 1, false);
+    try bloon.degrade(&sibling, &w, 1, true);
+    _ = try bloon.move(&b, &w);
+    _ = try bloon.move(&sibling, &w);
+    try equal(1, b.zone_scale);
+    try equal(0.4, sibling.zone_scale);
+    b.pos.x = 50;
+    _ = try bloon.move(&b, &w);
+    b.pos.x = 20;
+    _ = try bloon.move(&b, &w);
+    try equal(0.4, b.zone_scale);
+}
+
+test "a cascading freeze restores the original charges even when its timer is longer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var freeze = status.grow_block;
+    freeze.kind = .FreezeModel;
+    freeze.name = "Ice:Regular:Freeze";
+    freeze.speed = 0;
+    freeze.frames = 180;
+    freeze.layers = 3;
+    freeze.cascade = true;
+    var brief = freeze;
+    brief.frames = 36;
+    brief.layers = 1;
+    var w = try setup(arena.allocator(), &.{layer}, &.{ freeze, brief });
+    const b = &w.bloons.items[0];
+    try status.attach(&w, b, 0, 0, 0);
+    try status.degrade(&w, b, false, false);
+    try equal(2, b.effects[0].layers);
+    b.elapsed = 10;
+    try status.attach(&w, b, 1, 0, 0);
+    try equal(1, b.effects.len);
+    try equal(3, b.effects[0].layers);
+    try equal(180, b.effects[0].expires);
+}
+
+test "repeated glue buffs retain sorted timers without multiplying damage" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var boost = status.grow_block;
+    boost.kind = .AddBonusDamagePerHitToBloonModel;
+    boost.name = "DamageBoost";
+    boost.bonus = 2;
+    boost.frames = 120;
+    var strip = status.grow_block;
+    strip.kind = .RemoveDamageTypeModifierModel;
+    strip.name = "DamageTypeModifier";
+    strip.strip = 2;
+    strip.layers = 1;
+    strip.frames = 120;
+    var glue = status.grow_block;
+    glue.name = "Glue";
+    glue.kind = .SlowModel;
+    glue.frames = 240;
+    glue.glue = 1;
+    glue.unique = true;
+    glue.cascade = true;
+    var w = try setup(arena.allocator(), &.{layer}, &.{ boost, strip, glue });
+    const b = &w.bloons.items[0];
+    try status.attach(&w, b, 2, 0, 0);
+    for (0..2) |_| {
+        try status.attach(&w, b, 0, 0, 0);
+        try status.attach(&w, b, 1, 0, 0);
+        b.elapsed += 60;
+    }
+    try status.degrade(&w, b, false, false);
+    try equal(4, b.effects.len);
+    try equal(0, b.effects[3].spec);
+    try equal(2, b.bonus);
+    try equal(2, b.strip);
+    try status.update(&w, 0, 120, .combat);
+    try equal(3, b.effects.len);
+    try equal(2, b.bonus);
+    try equal(2, b.strip);
+}

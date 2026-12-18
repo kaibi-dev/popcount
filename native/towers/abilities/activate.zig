@@ -140,7 +140,9 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
         .scrapCash => scrapCash(m, t),
         .pause => |p| {
             s.timer.until = m.clock +| p.duration;
-            s.pause = s.timer.until;
+            // AbilityCreateTower.Process (1122660) resumes the summoner
+            // after its weapons have already skipped the expiry tick.
+            s.pause = s.timer.until +| @as(u32, @intFromBool(s.effect(.summon) != null));
             s.pause_abilities = !p.excludeAbilities;
         },
         .shift => |p| s.shift = .{ .due = m.tick +| p.duration, .point = point, .attack = p.attack },
@@ -150,7 +152,7 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
         .immunity => |p| s.timer.until = m.clock +| p.duration,
         .attack => |*p| {
             s.launch(m, p);
-            immediate = immediate or p.processNow;
+            immediate = immediate or p.processNow or p.once;
         },
         .ammo => |p| s.supply_due = m.tick +| @max(1, p.delay),
         .transform => |p| t.transform_at = m.tick +| p.delay,
@@ -174,7 +176,9 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
                 else => {},
             }
             try grant.apply(m, t, target, e);
-            refresh = true;
+            if (e.* == .zone) {
+                m.abilities.pending_zone = true;
+            } else refresh = true;
         },
     };
     if (refresh) m.refresh();
@@ -229,7 +233,7 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
             ability.pay(spec, w, owner orelse return error.MissingAbilityWeapon);
         },
         .damageAll => |p| try ability.firePulse(p, w, owner orelse return error.MissingAbilityWeapon),
-        .attack => |p| if (p.processNow) {
+        .attack => |p| if (p.processNow or p.once) {
             const count = w.fires.items.len;
             const next_shot = w.next_shot;
             try ability.fire(w, s.run.?.key);
@@ -239,7 +243,7 @@ pub fn apply(m: *Match, t: *Tower, s: *Slot, target: ?*const Tower, point: @impo
                 const id = w.data.weapons[owner.?].scrapper;
                 if (scrap.preload < 0 and id < w.scrappers.len) w.scrappers[id].scrap = 0;
             };
-            if (p.once) {
+            if (p.once and p.duration == 0) {
                 s.run = null;
                 m.dirty = true;
             }

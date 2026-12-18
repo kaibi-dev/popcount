@@ -474,7 +474,7 @@ pub fn checkCollisions(self: *Shot, world: *World) !void {
     // CollideBloon (fb0f30) calls Exhausted (fb1b00) before returning
     // from collision. Children start at the impact point, before the
     // parent's next TravelStrait.Process or the target's next move.
-    if (self.pierce == 0 and !a.value(.keep_empty)) {
+    if (self.ttl == 0 or (self.pierce == 0 and !a.value(.keep_empty))) {
         if (a.get(.ward)) |ward| try @import("../towers/abilities/ward.zig").place(ward, world, world.data.weapons[self.weapon].owner, self.pos);
         return finishStep(self, world, a);
     }

@@ -126,6 +126,14 @@ pub fn degrade(b: *Bloon, world: anytype, child: u32, sibling: bool) !void {
     // observing destruction (facb50) reads its last published XYZ,
     // including the old elevation until Bloon.Process (12f42b0).
     if (!sibling and old.moab != next.moab) b.altitude = geometry.height(b, world);
+    // SpawnChildren.CreatedChildren (1362320) clears the MOAB's mutators.
+    // Zoned.Process (29ab3a0) still considers this actor inside. Only new
+    // siblings get BloonEnter (10c0f80) without first leaving the zone.
+    if (old.moab and !sibling) {
+        if (world.process_list.slow_zones.get(b.id)) |entries| {
+            for (entries.items) |*e| e.cleared = true;
+        }
+    }
     b.changeLayer(world.data.layers, child, sibling);
     b.hp = next.hp;
     b.revived = false;
@@ -181,14 +189,41 @@ pub fn move(b: *Bloon, world: anytype) !bool {
     if (world.wards.items.len != 0) b.zone_scale *= @import("../towers/abilities/ward.zig").scale(world, b.pos, world.data.layers[b.layer]);
     b.revealed = false;
     var grow_zone = false;
-    var groups: u64 = 0;
+    const prior = world.data.layers[b.layer];
+    const active = &world.process_list.slow_zones;
+    if (active.getPtr(b.id)) |entries| {
+        var kept: usize = 0;
+        for (entries.items) |e| {
+            for (world.data.zones) |z| {
+                if (std.meta.eql(z, e.zone)) break;
+            } else continue;
+            if (!inZone(b, world, e.zone, prior)) continue;
+            entries.items[kept] = e;
+            kept += 1;
+        }
+        entries.items.len = kept;
+    }
     for (world.data.zones) |zone| {
-        const prior = world.data.layers[b.layer];
-        if (groups & zone.group != 0 or !inZone(b, world, zone, prior)) continue;
+        if (!inZone(b, world, zone, prior)) continue;
         if (zone.camo_block) b.revealed = true;
-        groups |= zone.group;
-        b.zone_scale *= zone.scale;
         grow_zone = grow_zone or (zone.grow and prior.grow_frames != 0);
+        if (zone.scale == 1) continue;
+        const state = try active.getOrPut(world.alloc, b.id);
+        if (!state.found_existing) state.value_ptr.* = .empty;
+        for (state.value_ptr.items) |e| {
+            if (std.meta.eql(e.zone, zone)) break;
+        } else try state.value_ptr.append(world.alloc, .{ .zone = zone });
+    }
+    // BloonEnter (10c0f80) inserts a new mutator ahead of the older
+    // one. BloonExit (10c1050) removes that particular source.
+    if (active.get(b.id)) |entries| {
+        var groups: u64 = 0;
+        var zones = std.mem.reverseIterator(entries.items);
+        while (zones.next()) |e| {
+            if (e.cleared or groups & e.zone.group != 0) continue;
+            groups |= e.zone.group;
+            b.zone_scale *= e.zone.scale;
+        }
     }
     try status.growthZone(world, b, grow_zone);
     // Bloon.Process (12f42b0) moves and checks leaks before the
@@ -213,6 +248,10 @@ fn grow(b: *Bloon, world: anytype) void {
     b.restored += 1;
     if (b.effects.len > 0) status.refresh(b, world);
     if (b.lost.len != 0) b.regrow_in = world.data.layers[b.layer].grow_frames;
+}
+
+pub fn speedFrames(b: *const Bloon, layer: Layer) f32 {
+    return if (b.zone_scale != 1 or b.speed != null) (b.speed orelse layer.speed) * b.zone_scale * @as(f32, 1.0 / 60.0) else layer.step;
 }
 
 fn advancePosition(b: *Bloon, world: anytype) bool {
@@ -259,7 +298,7 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     if (world.clock < b.idol_stun) b.zone_scale = 0;
     if (world.clock < b.shove_until) b.zone_scale *= b.shove_factor;
     if (world.boss.actors.items.len != 0) b.zone_scale *= @import("../boss/runtime.zig").motion(world, b);
-    const speed = if (b.zone_scale != 1 or b.speed != null) (b.speed orelse layer.speed) * b.zone_scale * @as(f32, 1.0 / 60.0) else layer.step;
+    const speed = speedFrames(b, layer);
     const step = speed * b.track_speed * world.map_speed;
     b.distance += step;
     if (b.distance < 0 and path.previous.len == 0) b.distance = 0;

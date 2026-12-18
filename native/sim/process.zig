@@ -18,6 +18,8 @@ pub const Entry = union(enum) {
     timed_effect: struct { bloon: u32, order: u64 },
 };
 
+const SlowZone = struct { zone: @import("../catalog/model.zig").Zone, cleared: bool = false };
+
 pub const ProcessList = struct {
     alloc: Allocator,
     active: std.ArrayList(Entry) = .empty,
@@ -25,6 +27,7 @@ pub const ProcessList = struct {
     locked: bool = false,
     effect_order: u64 = 0,
     winds: std.AutoHashMapUnmanaged(u32, @import("../catalog/types/impact.zig").Wind) = .empty,
+    slow_zones: std.AutoHashMapUnmanaged(u32, std.ArrayList(SlowZone)) = .empty,
     // These are derived from each world's storage, including after a clone.
     bloons: Index = .{},
     shots: Index = .{},
@@ -108,6 +111,9 @@ pub const ProcessList = struct {
     };
 
     pub fn clone(list: *const ProcessList, a: Allocator) !ProcessList {
+        var zones = try list.slow_zones.clone(a);
+        var it = zones.valueIterator();
+        while (it.next()) |state| state.* = try state.clone(a);
         return .{
             .alloc = a,
             .active = try list.active.clone(a),
@@ -115,6 +121,7 @@ pub const ProcessList = struct {
             .locked = list.locked,
             .effect_order = list.effect_order,
             .winds = try list.winds.clone(a),
+            .slow_zones = zones,
         };
     }
 
@@ -187,7 +194,13 @@ pub const ProcessList = struct {
         var sentry: usize = 0;
         for (list.active.items) |entry| {
             switch (entry) {
-                .bloon => |id| if (list.bloons.get(id) == null) continue,
+                .bloon => |id| if (list.bloons.get(id) == null) {
+                    if (list.slow_zones.fetchRemove(id)) |removed| {
+                        var zones = removed.value;
+                        zones.deinit(list.alloc);
+                    }
+                    continue;
+                },
                 .shot => |id| if (list.shots.get(id) == null) {
                     for (world.created.items) |*shot| {
                         if (shot.id == id) break;
@@ -323,6 +336,25 @@ pub const Order = struct {
         const slots = try a.alloc(u32, end - first);
         for (slots, first..) |*slot, i| slot.* = @intCast(i);
         return .{ .slots = slots };
+    }
+
+    // ActivateAttack.Initialise (112a410) attaches weapons with the tower.
+    // AddProcess (1129860) unpauses those attacks in their original order.
+    pub fn includeActivated(order: *Order, a: Allocator, weapons: anytype, early: u32) !void {
+        if (early == 0) return;
+        var len = order.slots.len;
+        const slots = try a.alloc(u32, len + early);
+        @memcpy(slots[0..len], order.slots);
+        for (weapons[0..early], 0..) |w, i| {
+            var at = len;
+            while (at > 0 and weapons[slots[at - 1]].owner != w.owner) at -= 1;
+            if (at == 0) at = len;
+            std.mem.copyBackwards(u32, slots[at + 1 .. len + 1], slots[at..len]);
+            slots[at] = @intCast(i);
+            len += 1;
+        }
+        a.free(order.slots);
+        order.slots = slots;
     }
 
     // Keep surviving registrations in the same relative order. Move only

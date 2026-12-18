@@ -198,6 +198,10 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         const cycle = &self.cycles[i];
         if (cycle.child != .absent) cycle.child = .paused;
         const w = &self.data.weapons[i];
+        if (i < self.data.early) {
+            try ability.fireSlot(self, i);
+            continue;
+        }
         if (w.muted_until > self.clock or self.tick < w.not_before) continue;
         if (self.boss.actors.items.len != 0 and self.boss.stunned(w.owner, self.clock)) continue;
         if (self.strike) |c| if (c.owner == w.owner) continue;
@@ -218,7 +222,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         // the first pass, after the path has reserved its wave.
         // It can therefore fire after an older bloon has moved.
         if (w.air != model.none and self.data.aircraft[w.air].circle != null and
-            @import("../towers/subtower.zig").Phoenix.owns(w.*))
+            (cycle.child != .absent or @import("../towers/subtower.zig").Phoenix.owns(w.*)))
         {
             if (cycle.child == .absent) try self.process_list.register(.{ .child_weapon = i });
             cycle.child = .ready;
@@ -571,7 +575,7 @@ pub fn advanceBound(self: *World, m: ?*const Match) !void {
         self.rebind = true;
     };
     if (self.recovery) |*q| @import("../bloons/leak.zig").advance(q, self);
-    if (self.timers.len != 0 or self.data.early != 0) try ability.advance(self);
+    ability.advanceTimers(self);
     if (self.data.economy.farms.len != 0 or self.economy.pickups.items.len != 0) try economy.advance(&self.economy, self);
     for (self.blades) |*entry| try @import("../towers/abilities/blades.zig").advance(entry, self);
     if (self.supplies.items.len != 0) try @import("../economy/resupply.zig").advance(self);

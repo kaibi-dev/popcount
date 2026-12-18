@@ -1,5 +1,5 @@
-//! Ability.Process uses active-round time. Ability weapons share the normal
-//! projectile pipeline but fire before movement and the ordinary tower pass.
+//! Ability.Process uses active-round time. ActivateAttack can process a
+//! weapon immediately on activation or register it for subsequent turns.
 const std = @import("std");
 const specs = @import("../../catalog/types/ability.zig");
 const model = @import("../../catalog/model.zig");
@@ -167,19 +167,23 @@ pub fn aim(self: Trigger, world: *const World, w: model.Weapon) ?Point {
     return .{ .pos = w.pos, .height = w.height, .rotation = rotation };
 }
 
-pub fn advance(world: *World) !void {
+pub fn advanceTimers(world: *World) void {
     for (world.timers) |*timer| advanceTimer(timer, world);
-    try fire(world, null);
 }
 
-pub fn fire(world: *World, key: ?u32) !void {
-    for (world.cycles[0..world.data.early], 0..) |*cycle, i| {
-        const w = world.data.weapons[i];
-        if (key) |id| if (w.slot & 0xfffffe00 != id) continue;
-        const activation = w.activation.?;
-        if (world.clock < w.muted_until or world.clock >= activation.end) continue;
-        if (activation.sequence != model.none) {
-            try process(&world.sequences[activation.sequence], world, @intCast(i), activation);
-        } else try @import("../weapon.zig").advance(cycle, world, @intCast(i), null);
+pub fn fire(world: *World, key: u32) !void {
+    for (world.data.weapons[0..world.data.early], 0..) |w, i| {
+        if (w.slot & 0xfffffe00 == key) try fireSlot(world, @intCast(i));
     }
+}
+
+pub fn fireSlot(world: *World, i: u32) !void {
+    const w = world.data.weapons[i];
+    const activation = w.activation.?;
+    // ActivateAttack.Process (112a930) removes the attack after the
+    // weapons have taken their turn on the last tick of the lifespan.
+    if (world.clock < w.muted_until or world.clock > activation.end) return;
+    if (activation.sequence != model.none) {
+        try process(&world.sequences[activation.sequence], world, i, activation);
+    } else try @import("../weapon.zig").advance(&world.cycles[i], world, i, null);
 }

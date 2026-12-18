@@ -161,6 +161,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         // Bloon.Damage (12ef7f0) rejects damage without depleting the shot.
         if (!a.pass_immune and (boss_blocked or depletes(properties, a.immune))) {
             shot.pierce = 0;
+            if (a.value(.keep_empty)) shot.ttl = 0;
         } else shot.consume(a.cost(layer, false));
         return;
     }
@@ -191,7 +192,11 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     }
     if (a.value(.morph) != model.none) return morph(world, shot, b, a.value(.morph));
     var points = eval.damageAt(a, b, world, base, age, shot.motion.damage_base, shot.motion.bounces > 0);
-    if (a.triggers.len > 0) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
+    // The fireball runs Damage.Collide (fdca20) before
+    // CreateProjectileOnContact (fc89d0) tests whether its victim survived.
+    const after_damage = points != 0 and a.triggers.len != 0 and
+        std.mem.eql(u8, a.attack_name, "AttackModel_Attack Fireball_");
+    if (a.triggers.len > 0 and !after_damage) try @import("projectile.zig").trigger(shot, world, .contact, b.*, points > 0);
     if (a.get(.rime)) |rime| try @import("../towers/frost.zig").hit(rime, world, shot, b);
     if (a.value(.detonate) > 0 and b.frozen) {
         base +|= try @import("../towers/frost.zig").detonate(world, b, a.value(.detonate));
@@ -285,6 +290,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     const hit_id = b.id;
     const first_child = world.bloons.items.len;
     try degrade(world, shot, target, shot.attack, shot.weapon, points, world.after.items);
+    if (after_damage) try @import("projectile.zig").trigger(shot, world, .contact, world.bloons.items[target], points > 0);
     // Wind.Collide (101ddd0) checks the surviving layer. A lethal hit
     // fails IsBloonValidForPushback before consuming the chance roll.
     if (world.bloons.items[target].hp != 0) {

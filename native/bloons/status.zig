@@ -235,18 +235,34 @@ pub fn attach(world: *World, b: *Bloon, id: u32, slot: u32, age: u32) !void {
 
 pub fn attachFromShot(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, a: *const model.Attack) !void {
     const spec = &world.data.effects[id];
-    if (spec.kind == .FreezeModel and a.value(.freeze_scale) != 1) return attachFor(world, b, id, slot, scaled(spec.frames, a.value(.freeze_scale)));
+    if (spec.kind == .FreezeModel) {
+        // Freeze.Collide (fe4020) checks the damage mask again after
+        // Damage.Collide. A rainbow can have split into immune zebras.
+        if (b.properties(world.data.layers[b.layer]) & a.immune != 0) return;
+        if (a.value(.freeze_scale) != 1) return attachFor(world, b, id, slot, scaled(spec.frames, a.value(.freeze_scale)));
+    }
     return attachWithBonus(world, b, id, slot, age, a.value(.knockback_bonus));
 }
 
 pub fn attachWithBonus(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, knockback: u32) !void {
     const spec = world.data.effects[id];
-    const duration = if (spec.kind == .SlowMinusAbilityDurationModel) spec.frames -| age else if (spec.knockback != null) spec.frames +| knockback else spec.frames;
+    // SlowMinusAbilityDuration.GetLifespanFrames (10045e0) subtracts
+    // time since the cast, including the wait before a projectile fires.
+    const duration = if (spec.kind == .SlowMinusAbilityDurationModel) blk: {
+        const activation = world.data.weapons[slot].activation orelse break :blk spec.frames -| age;
+        break :blk spec.frames -| (world.clock -| activation.start);
+    } else if (spec.knockback != null) spec.frames +| knockback else spec.frames;
     try attachFor(world, b, id, slot, duration);
 }
 
 fn priority(spec: *const Spec) u8 {
-    return if (spec.kind == .FreezeModel) 5 else 1;
+    return switch (spec.kind) {
+        .FreezeModel => 5,
+        // get_mutator (1508030) sets the model priority after the
+        // BehaviorMutator constructor. DamageBoost has priority zero.
+        .AddBonusDamagePerHitToBloonModel => 0,
+        else => 1,
+    };
 }
 
 // Mutable.SortMutators (1277880) compares priority. SortedListLite
@@ -301,7 +317,9 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
     // BloonSlap.Collide (fae230) clears the ordinary stun before reversing motion.
     if (spec.kind == .BloonSlapModel) try clear(world, b, &.{"Stun:Normal"});
     if (spec.no_refresh and has(b, world, spec.name)) return;
-    if (spec.glue != 0 and spec.glue < b.glue or !eval.allows(spec.filter, layer, b, world)) return;
+    // FilterGlueLevel (f2fb40) gates the attack or projectile. A global
+    // ability with no such filter can still refresh a stronger slow.
+    if (!eval.allows(spec.filter, layer, b, world)) return;
     if (duration == 0) return;
     const resolved = resolve(spec, layer, duration) orelse return;
     // Hex.Initialise (1352d90) timestamps against simulation time.
@@ -309,13 +327,23 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
     // Mutable.AddMutator (1275420) resets the first matching timer to
     // its original length. A cascading hit does not replace the payload,
     // add a slot or restart the periodic damage clock.
-    if (spec.cascade) {
+    // PCAT 117 omits the cascade flag on AddBonusDamagePerHit.
+    // Glue's DamageBoost passes it to AddMutatorForNumLayers (fa8740).
+    const boost = spec.kind == .AddBonusDamagePerHitToBloonModel and std.mem.eql(u8, spec.name, "DamageBoost");
+    if (spec.cascade or boost) {
         for (b.effects, 0..) |old, i| {
             if (!std.mem.eql(u8, world.data.effects[old.spec].name, spec.name)) continue;
-            if (old.expires -| start < resolved.frames) {
+            // Bloon.AddMutator (12eec30) restores the original layer
+            // charge (12f49a0) even if the timer needs no extension.
+            const layers = world.data.effects[old.spec].layers;
+            const extend = old.expires -| start < resolved.frames;
+            if (extend or old.layers != layers) {
                 const updated = try world.alloc.dupe(Active, b.effects);
-                updated[i].expires = start +| (old.expires -| old.start);
-                updated[i].start = start;
+                updated[i].layers = layers;
+                if (extend) {
+                    updated[i].expires = start +| (old.expires -| old.start);
+                    updated[i].start = start;
+                }
                 b.effects = updated;
             }
             return;
@@ -332,11 +360,17 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
     var len: usize = 0;
     for (b.effects) |e| {
         const old = world.data.effects[e.spec];
+        // Ice's ordinary freeze supersedes a tagged ability freeze.
+        if (spec.kind == .FreezeModel and old.kind == .FreezeModel and
+            std.mem.endsWith(u8, old.name, ":Ice") and std.mem.startsWith(u8, spec.name, "Ice:")) continue;
         if (std.mem.eql(u8, old.name, spec.name)) {
-            // Freeze.Collide forwards cascadeMutators to AddMutatorForNumLayers
-            // (12ee900). Without cascading, Mutable.AddMutator (1275420)
-            // inserts another timer. Retain its place relative to slows.
-            if (spec.kind == .FreezeModel and old.kind == .FreezeModel) {
+            // Non-cascading effects insert a separate timer (1275420).
+            // Even unique buffs affect the sorted position of the next
+            // glue level checked by FilterGlueLevel (f2fb40).
+            if ((spec.kind == .SlowModel and spec.glue != 0) or
+                spec.kind == .RemoveDamageTypeModifierModel or
+                (spec.kind == .FreezeModel and old.kind == .FreezeModel))
+            {
                 effects[len] = e;
                 len += 1;
                 continue;
@@ -359,12 +393,14 @@ pub fn attachFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32) !v
             }
             continue;
         }
-        if (old.glue > 0 and old.glue < spec.glue) continue;
         effects[len] = e;
         len += 1;
     }
     if (scheduled and registration.order == 0) registration = .{ .order = try world.process_list.registerEffect(b.id) };
-    insertMutation(world.data.effects, effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = spec.layers, .due = due, .start = start });
+    // RemoveDamageTypeModifier.Collide (ffc3d0) calls AddMutator
+    // directly. There is no layer charge to deplete on a split.
+    const charges = if (spec.kind == .RemoveDamageTypeModifierModel) 0 else spec.layers;
+    insertMutation(world.data.effects, effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = charges, .due = due, .start = start });
     if (periodic) {
         for (effects[0 .. len + 1], 0..) |*e, i| {
             if (periodicDamage(world.data.effects[e.spec]) and earlierDot(effects, world.data.effects, i) != null) {
@@ -503,7 +539,7 @@ fn phaseOf(spec: Spec) Phase {
     // Slow.Collide (1004cf0) and Freeze.Collide (fe4020) both use
     // AddMutatorForNumLayers (12ee900) with the same round clock,
     // including the tick of application.
-    if (spec.maim.len != 0 or spec.kind == .SlowModel or spec.kind == .SlowForBloonModel or spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.knockback != null or
+    if (spec.maim.len != 0 or spec.kind == .SlowModel or spec.kind == .SlowMinusAbilityDurationModel or spec.kind == .SlowForBloonModel or spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.knockback != null or
         spec.event == .CarryProjectileModel) return .before_move;
     // DamageOverTime.Process (1324450) checks the surviving layer.
     return if (periodicDamage(spec) or spec.event == .ProjectileOverTimeModel) .after_move else .combat;

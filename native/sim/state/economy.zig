@@ -61,9 +61,16 @@ pub const Economy = struct {
         if (amount == 0) return;
         const weapon = world.data.weapons[slot];
         if (!self.staging or weapon.sold or weapon.owner == 0) return self.receive(world, amount);
-        // Carrier weapons share their parent's damage credit, but each
-        // plane has its own Tower.AddPoppedCash (d08c40) accumulator.
-        const owner = if (world.cycles[slot].plane) |plane| plane.key else weapon.owner;
+        // Carrier planes and orbiting children forward damage credit to their
+        // parent, but each child tower owns a separate Tower.AddPoppedCash
+        // (d08c40) float subtotal during Simulation.UpdateStagedCash (bfc570).
+        const air = weapon.air;
+        const owner = if (world.cycles[slot].plane) |plane|
+            plane.key
+        else if (air < world.data.aircraft.len and world.data.aircraft[air].circle != null)
+            -1 - @as(i64, air)
+        else
+            weapon.owner;
         try self.staged.add(world.alloc, owner, amount);
     }
 

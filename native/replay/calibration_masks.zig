@@ -47,7 +47,7 @@ fn prices(tower: decisions.Tower) [3]f32 {
     return .{ tower.upgrade_top, tower.upgrade_middle, tower.upgrade_bottom };
 }
 
-fn upgrades(row: Node, t: *const sim.Tower, tower: decisions.Tower, mask: Mask, cash: f64, decide: bool) !void {
+fn upgrades(row: Node, m: *const sim.Match, t: *const sim.Tower, tower: decisions.Tower, mask: Mask, cash: f64, decide: bool) !void {
     if (!row.get("upgrades").exists()) return;
     var seen: [3]bool = @splat(false);
     const costs = prices(tower);
@@ -59,7 +59,7 @@ fn upgrades(row: Node, t: *const sim.Tower, tower: decisions.Tower, mask: Mask, 
         if (offer.get("tier").exists() and try offer.read(u32, "tier") != t.tiers[path] + 1) return error.UpgradeTierMismatch;
         const blocked = try offer.read(?bool, "blocked");
         const unlocked = try offer.read(?bool, "unlocked");
-        const disabled = blocked == true or unlocked == false;
+        const disabled = blocked == true or unlocked == false or (t.tiers[path] + 1 == 5 and !m.tierAllowed(t.shop, path));
         if (disabled) {
             if (costs[path] >= 0 or mask.upgrades[path]) return error.DisabledUpgradeOffered;
             continue;
@@ -76,7 +76,7 @@ fn upgrades(row: Node, t: *const sim.Tower, tower: decisions.Tower, mask: Mask, 
 }
 
 fn compare(row: Node, m: *const sim.Match, t: *const sim.Tower, tower: decisions.Tower, mask: Mask, cash: f64, decide: bool) !void {
-    try upgrades(row, t, tower, mask, cash, decide);
+    try upgrades(row, m, t, tower, mask, cash, decide);
     if (try row.read(?bool, "canSell")) |allowed| {
         if ((tower.sale >= 0) != allowed or mask.sell != (decide and allowed)) return error.SaleMaskMismatch;
         if (allowed and row.get("sellFor").exists() and tower.sale != try row.read(f32, "sellFor")) return error.SalePriceMismatch;
@@ -154,7 +154,12 @@ pub fn check(a: std.mem.Allocator, m: *const sim.Match, ids: *const Ids, state: 
         try compare(row, m, &m.towers.items[slot], view.towers[slot], masks[slot], cash, decide);
     }
     if (action) |q| {
-        if (q.op == @backingInt(sim.Op.place) and q.shop < m.catalog.grid.len) {
+        const op: sim.Op = @fromBackingInt(q.op);
+        switch (op) {
+            .start, .place, .upgrade, .sell, .level, .target => {},
+            else => return,
+        }
+        if (op == .place and q.shop < m.catalog.grid.len) {
             // An arbitrary live placement outside the catalog samples can
             // still be simulated, but has no discrete policy label.
             for (m.catalog.grid[q.shop]) |site| {

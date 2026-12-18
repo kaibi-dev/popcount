@@ -654,7 +654,7 @@ pub const Match = struct {
     // TowerInventory.IsPathTierLocked (12ea5c0) applies the knowledge-adjusted
     // per-path limit. SilasIceMonkeyUpgradeLock (10c0980) permits one extra
     // copy across the three paths, without locking an unowned fifth tier.
-    fn tierAllowed(m: *const Match, shop: u32, path: u32) bool {
+    pub fn tierAllowed(m: *const Match, shop: u32, path: u32) bool {
         var counts: [3]u32 = @splat(0);
         var extra = false;
         for (m.towers.items) |*t| {

@@ -54,8 +54,14 @@ fn localOrigin(world: *const World, w: model.Weapon, a: *const model.Attack) Vec
 }
 
 fn direction(world: *const World, w: model.Weapon, point: Vec) Vec {
-    var origin = localOrigin(world, w, world.attack(w.attack));
-    if (world.cached) origin.y -= 10 / track.camera;
+    const a = world.attack(w.attack);
+    var origin = localOrigin(world, w, a);
+    if (world.cached) {
+        // RotateToTarget.ApplyRotation (110ce60) can use the highest
+        // throw marker. Pointer rotation has its own aiming height.
+        const z: f32 = if (a.value(.turn) == 0) a.get(.aim_height) orelse 10 else 10;
+        origin.y -= z / track.camera;
+    }
     return point.sub(origin);
 }
 
@@ -262,8 +268,11 @@ pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !voi
         }
     };
     // Weapon.Emit (f40350) carries frameTarget.lastBloonPosition.
-    // During the windup keep the last valid position, before movement.
-    if (self.pending) |aim| trackThrow(self, world, w.*, aim);
+    // RotateToTarget updates it during windup. A parent-eject weapon
+    // without that behavior keeps the position from the initial throw.
+    if (self.pending) |aim| {
+        if (!aimsFromEject(attack)) trackThrow(self, world, w.*, aim);
+    }
     if (w.variants != null and w.momentum == model.none) refreshRate(self, world, w.*);
     // Static weapons have no per-tick work while reloading. Moving
     // mounts, charged beams, queued bursts and dispensers still update.
@@ -811,6 +820,10 @@ pub fn ejectOffset(dir: Vec, eject: [3]f32) Vec {
     return .{ .x = dir.x * eject[1] + dir.y * eject[0], .y = dir.y * eject[1] - dir.x * eject[0] - eject[2] / track.camera };
 }
 
+fn aimsFromEject(a: *const model.Attack) bool {
+    return a.flags.aim_at_bloon and !a.rotates and a.has(.post_bearing);
+}
+
 fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Target, offset: Vec, volley: u32, i: u32, roll: emission.Roll) Launch {
     const point = b.pos.add(offset);
     var delta = direction(world, w, point);
@@ -818,12 +831,13 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // GetEjectPosition (f40cb0) uses the display rotation. Rotating
     // attacks on the same ground tower share that transform. A later
     // attack without RotateToTarget can still have a local eject offset.
-    const display = if (!a.airborne and b.index != null)
+    const toward = aimsFromEject(a);
+    const display = if (!a.airborne and (b.index != null or toward))
         @import("abilities/casting.zig").primary(world.data.weapons, w.owner)
     else
         null;
     const previous = if (!w.controller and display != null) world.cycles[display.?].heading else 0;
-    var rotation: f32 = b.rotation orelse if (a.rotates or !world.cached) delta.rotation() else previous;
+    var rotation: f32 = if (toward) previous else b.rotation orelse if (a.rotates or !world.cached) delta.rotation() else previous;
     if (a.value(.use_main_rotation) and display != null) {
         const main = &world.cycles[display.?];
         // RotateToTarget.Process (110d630) lets a throwing main weapon
@@ -904,13 +918,17 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // EmissionWithOffsets (f2d230) uses the direct target vector for
     // the projectile while the marker follows the aircraft transform.
     if ((a.has(.rotate_air_unit) or fighter) and markers.len != 0 and b.index != null) dir = normalized(point.sub(w.pos));
-    // EmissionRotationOffBloonDirection.OnEmit (f2b5d0) reads the
-    // live center from the bloon after resolving the eject transform.
-    // This changes the projectile's direction without turning its owner.
-    if (a.flags.aim_at_bloon and b.index != null) dir = Vec.forward(b.pos.sub(pos).rotation());
-    // EmissionArcRotationOffTowerDirection.OnEmit (f27ce0) reads
-    // the direction of the newly created projectile, after arc spread.
-    if (a.get(.post_bearing)) |angle| dir = Vec.forward(dir.rotation() + angle);
+    // UseParentEject.EmitPosition (fbcd80) samples the display, even
+    // after the target dies. SingleEmmisionTowardsTarget.GetDirection
+    // (f3ea50) rotates the vector from that point before normalizing.
+    if (toward) {
+        dir = normalized(point.sub(pos).rotated(a.value(.post_bearing)));
+    } else {
+        // EmissionRotationOffBloonDirection (f2b5d0) uses the live center.
+        // EmissionArcRotationOffTowerDirection (f27ce0) follows arc spread.
+        if (a.flags.aim_at_bloon and b.index != null) dir = Vec.forward(b.pos.sub(pos).rotation());
+        if (a.get(.post_bearing)) |angle| dir = Vec.forward(dir.rotation() + angle);
+    }
     const cone = a.value(.rotation_cone);
     if (cone > 0) {
         const delta_angle = @as(f32, @floatCast(world.rng.double() * cone)) - cone * 0.5;

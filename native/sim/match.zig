@@ -68,6 +68,7 @@ pub const Tower = struct {
     trade: @import("../economy/commerce.zig").State = .{},
     ready: u32 = 0,
     changed: u32 = 0,
+    mid_round: bool = false,
     generation: u32 = 0,
     initial_lives: f32 = 0,
     loss_origin: f32 = 0,
@@ -628,7 +629,7 @@ pub const Match = struct {
         const item = d.shop[shop];
         var id = m.next_id;
         while (m.tower(id) != null) id += 1;
-        var t = Tower{ .id = id, .shop = shop, .profile = item.base, .pos = pos, .terrain = loc, .worth = cost, .ready = m.tick, .sellable = !d.no_sell };
+        var t = Tower{ .id = id, .mid_round = m.active and m.frame != 0, .shop = shop, .profile = item.base, .pos = pos, .terrain = loc, .worth = cost, .ready = m.tick, .sellable = !d.no_sell };
         try m.towers.ensureUnusedCapacity(m.storage.allocator(), 1);
         try m.configure(&t, item.base, true);
         t.pending_zones = support.newZones(m.profile(&t).support.buffs);

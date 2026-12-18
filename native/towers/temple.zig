@@ -26,6 +26,32 @@ const Stage = struct {
         return true;
     }
 
+    // ActOnSacrifice (106e1d0) inserts each accepted mutator into
+    // SortedListLite (25c0700, 25c0af0) at the equal-priority midpoint.
+    // One AddAttack spans contiguous rules with the same cost gate.
+    // Its weapons must stay in their original emission order.
+    fn appendWeapons(s: *const Stage, a: Allocator, out: *std.ArrayList(graph.Weapon)) !void {
+        var groups: std.ArrayList([]const Rule) = .empty;
+        defer groups.deinit(a);
+        const rules = s.spec.rules;
+        var i: usize = 0;
+        while (i < rules.len) {
+            const start = i;
+            const r = &rules[i];
+            i += 1;
+            if (!s.accepts(r)) continue;
+            if (r.weapon != null) while (i < rules.len) : (i += 1) {
+                const next = rules[i];
+                if (next.weapon == null or next.category != r.category or
+                    next.minimum != r.minimum or next.maximum != r.maximum) break;
+            };
+            try groups.insert(a, groups.items.len / 2, rules[start..i]);
+        }
+        for (groups.items) |group| for (group) |r| {
+            if (r.weapon) |w| try out.append(a, w);
+        };
+    }
+
     fn accepts(s: *const Stage, r: *const Rule) bool {
         for (s.totals[0..s.spec.count]) |q| {
             if (q.category != r.category) continue;
@@ -114,9 +140,9 @@ pub const State = struct {
         try zones.appendSlice(a, p.support.zones);
         try discounts.appendSlice(a, p.support.discounts);
         for (self.stages[0..self.count]) |*stage| {
+            try stage.appendWeapons(a, &weapons);
             for (stage.spec.rules) |*rule| {
                 if (!stage.accepts(rule)) continue;
-                if (rule.weapon) |w| try weapons.append(a, w);
                 if (rule.carrier) |v| try fleet.append(a, v);
                 if (rule.support) |cfg| {
                     try buffs.appendSlice(a, cfg.buffs);
@@ -176,4 +202,27 @@ pub fn process(m: *match.Match) void {
         if (m.maps.events.len != 0) @import("../maps/map_events.zig").notify(m, .{ .kind = .tower, .id = id, .number = m.number });
         i = 0;
     }
+}
+
+test "sacrifice inserts whole attacks, preserving weapon order and cost bounds" {
+    const spec = Spec{ .name = "Temple", .count = 3, .delay = 0, .rules = &.{
+        .{ .category = 1, .minimum = 10001, .maximum = null, .weapon = .{ .attack = 1 } },
+        .{ .category = 2, .minimum = 10001, .maximum = 20001, .weapon = .{ .attack = 2 } },
+        .{ .category = 4, .minimum = 10001, .maximum = 30001, .weapon = .{ .attack = 3 } },
+        .{ .category = 4, .minimum = 10001, .maximum = 30001, .weapon = .{ .attack = 4 } },
+    } };
+    var stage = Stage{ .spec = &spec };
+    stage.totals[0] = .{ .category = 1, .worth = 10000 };
+    stage.totals[1] = .{ .category = 2, .worth = 10001 };
+    stage.totals[2] = .{ .category = 4, .worth = 30000 };
+    var weapons: std.ArrayList(graph.Weapon) = .empty;
+    defer weapons.deinit(std.testing.allocator);
+    try stage.appendWeapons(std.testing.allocator, &weapons);
+    try std.testing.expectEqual(3, weapons.items.len);
+    for (weapons.items, [_]u32{ 3, 4, 2 }) |w, id| try std.testing.expectEqual(id, w.attack);
+    weapons.clearRetainingCapacity();
+    stage.totals[1].worth = 20001;
+    stage.totals[2].worth = 30001;
+    try stage.appendWeapons(std.testing.allocator, &weapons);
+    try std.testing.expectEqual(0, weapons.items.len);
 }

@@ -65,6 +65,53 @@ fn group(b: *Builder, r: Node) ![]const powers.Weapon {
     return out;
 }
 
+// The parent and the pickup are ordinary projectile actors. Store them
+// in the attack table so both participate in factory order and collisions.
+fn drops(b: *Builder, r: Node) !Effect {
+    const items = try r.get("items").decode(b.a, @FieldType(Effect, "drops"));
+    for (items, try r.items("items")) |drop, row| {
+        const t = row.get("transport");
+        if (!t.exists() or drop.amount <= 0) continue;
+        const model = @import("../catalog/model.zig");
+        const child = try b.periodic(0, 0, false, &.{});
+        const parcel = &b.attacks.items[child];
+        parcel.projectile_name = try b.a.dupe(u8, try t.str("parcel"));
+        parcel.radius = try t.read(f32, "parcelRadius");
+        parcel.pierce = try t.read(f32, "parcelPierce");
+        parcel.collidable = try t.flag("collidable");
+        parcel.lifetime = drop.pickup.duration;
+        parcel.ignore_blockers = true;
+        parcel.absolute_age = true;
+        parcel.persist = try t.read(u32, "parcelRounds");
+        const id = try b.periodic(0, 0, false, &.{});
+        const plane = &b.attacks.items[id];
+        plane.attack_name = try b.a.dupe(u8, try t.str("attack"));
+        plane.projectile_name = try b.a.dupe(u8, try t.str("projectile"));
+        plane.step = drop.speed * (1.0 / 60.0);
+        plane.radius = try t.read(f32, "radius");
+        plane.pierce = try t.read(f32, "pierce");
+        plane.collidable = false;
+        plane.lifetime = try t.read(u32, "duration");
+        plane.ignore_blockers = true;
+        plane.absolute_age = true;
+        plane.persist = try t.read(u32, "rounds");
+        plane.triggers = try b.a.dupe(model.Trigger, &.{.{
+            .kind = if (drop.air) .expire else .exhaust_fraction,
+            .child = child,
+            .at_bloon = false,
+            .pass_hits = false,
+            .every = 1,
+            .count = 1,
+            .cooldown = 0,
+            .rotation = false,
+            .pierce_fraction = try t.read(f32, "pierceFraction"),
+            .duration_fraction = try t.read(f32, "fraction"),
+            .target_position = false,
+        }});
+    }
+    return .{ .drops = items };
+}
+
 fn effect(b: *Builder, r: Node) !Effect {
     const kind = try r.read(std.meta.Tag(Effect), "kind");
     return switch (kind) {
@@ -132,7 +179,7 @@ fn effect(b: *Builder, r: Node) !Effect {
         .flight => .{ .flight = try r.decode(b.a, @FieldType(Effect, "flight")) },
         .swarm => .{ .swarm = try units.drones(b, r) },
         .summon => .{ .summon = try units.unit(b, r) },
-        .drops => .{ .drops = try r.get("items").decode(b.a, @FieldType(Effect, "drops")) },
+        .drops => try drops(b, r),
         .syphon => .{ .syphon = try r.record(b.a, @FieldType(Effect, "syphon"), .{ .ignore = try b.layers.mask(r.get("ignore")) }) },
         .shells => .{ .shells = try r.record(b.a, @FieldType(Effect, "shells"), .{ .modifiers = try fx.modifiers(b.layers, r.get("modifiers")) }) },
         .barrage => .{ .barrage = try r.record(b.a, @FieldType(Effect, "barrage"), .{ .attack = try b.periodic(try r.read(u32, "amount"), try r.read(u32, "immune"), true, &.{}) }) },
@@ -176,4 +223,33 @@ fn effect(b: *Builder, r: Node) !Effect {
             break :blk @unionInit(Effect, key, item);
         },
     };
+}
+
+test "Chinook releases a collidable pickup from an expiring transport" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var b = Builder{ .a = arena.allocator(), .layers = undefined, .shop = undefined, .scene = undefined };
+    const row = try Node.parse(b.a,
+        \\{"items":[{"air":true,"speed":90,"angle":22.5,"jitter":0,"radius":[0,0],
+        \\"border":0,"release":23,"amount":10,"lives":true,
+        \\"pickup":{"delay":0,"duration":900,"collect":50,"salvage":0},
+        \\"transport":{"attack":"AttackModel_AttackLives_","projectile":"ProjectileModel_Projectile",
+        \\"duration":23,"fraction":1,"pierceFraction":1,"radius":2,"pierce":10000000,"rounds":3,
+        \\"parcel":"ProjectileModel_Collectable","parcelRadius":2,"parcelPierce":9999999,
+        \\"parcelRounds":4,"collidable":true}}]}
+    );
+    const result = try drops(&b, row);
+    try std.testing.expect(result.drops[0].lives);
+    try std.testing.expectEqual(2, b.attacks.items.len);
+    const parent = b.attacks.items[1];
+    try std.testing.expect(!parent.collidable and parent.triggers[0].kind == .expire);
+    try std.testing.expectEqual(23, parent.lifetime);
+    // TravelStrait multiplies by the rounded float frame duration.
+    // For 90 units/s that is one ULP higher than dividing by 60.
+    try std.testing.expectEqual(@as(u32, 0x3fc00001), @as(u32, @bitCast(parent.step)));
+    const child = b.attacks.items[parent.triggers[0].child];
+    try std.testing.expect(child.collidable);
+    try std.testing.expectEqual(4, child.persist);
+    try std.testing.expectEqual(900, child.lifetime);
+    try std.testing.expectEqual(2, child.radius);
 }

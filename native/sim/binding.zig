@@ -475,11 +475,13 @@ const Slots = struct {
     // lastEmission. Preserve only clocks of identifiable
     // secondary attacks. New slots and unrelated replacements start fresh.
     fn continuation(s: *const Slots, t: *const Tower, key: u32, attack: *const model.Attack) ?*const @import("../towers/weapon.zig").Cycle {
-        if (key == 0 or (!attack.has(.mixture) and !attack.has(.supply))) return null;
+        if (key == 0 or (t.temple.count == 0 and !attack.has(.mixture) and !attack.has(.supply))) return null;
         const previous_slot = s.previous(t, key, false) orelse return null;
         const old = s.source.?;
         const before = old.attack(old.data.weapons[previous_slot].attack);
-        if (attack.get(.mixture)) |recipe| {
+        if (t.temple.count != 0) {
+            if (!std.mem.eql(u8, attack.attack_name, before.attack_name)) return null;
+        } else if (attack.get(.mixture)) |recipe| {
             if (!before.has(.mixture) or recipe.acid != before.get(.mixture).?.acid) return null;
         } else if (!before.has(.supply) or !std.meta.eql(attack.get(.supply).?, before.get(.supply).?)) return null;
         return &old.cycles[previous_slot];
@@ -828,6 +830,8 @@ const Slots = struct {
             const c = &world.cycles[index];
             const bird = c.bird;
             c.* = source.cycles[id];
+            // At a new round the ground weapon precedes every new spawn.
+            if (s.m.ready_for_round and !s.m.active and world.data.weapons[index].air == none) c.child = .absent;
             if (c.plane) |previous_plane| {
                 if (world.data.weapons[index].controller) {
                     c.plane = try s.alloc.create(@TypeOf(previous_plane.*));
@@ -985,6 +989,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         w.weapon_order.restore(source.weapon_order, source.data.weapons, data.weapons);
         w.factory = try source.factory.clone(a);
         w.brackets = try source.brackets.clone(a);
+        w.targets.only_moabs = source.targets.only_moabs;
         @memcpy(w.collision_axes, source.collision_axes);
         w.collisions = try source.collisions.clone(a);
         w.shot_factory = try source.shot_factory.clone(a);
@@ -1070,6 +1075,17 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     w.active = m.active;
     try w.weapon_order.includeActivated(a, w.data.weapons, data.early);
     try slots.cycles(&w);
+    // Simulation.FlushProcessList (bf18c0) appends purchases behind
+    // older bloons. Reuse the ordered turn used for summoned weapons.
+    if (m.active and m.frame != 0) for (w.weapon_order.slots) |i| {
+        const part = &w.data.weapons[i];
+        if (i < data.early or part.air != none or w.cycles[i].child != .absent) continue;
+        if (part.scrapper != none or part.nest != null or part.momentum != none or part.sky != null or part.activation != null) continue;
+        const t = m.tower(part.owner) orelse continue;
+        if (!t.mid_round or t.placed_round != m.number) continue;
+        try w.process_list.register(.{ .child_weapon = i });
+        w.cycles[i].child = .ready;
+    };
     // AbilityCreateTower.Activate (1121710) registers the summoned child
     // between turns, after older bloons but before the next tick starts.
     for (w.data.weapons[0..data.firing], 0..) |part, i| {

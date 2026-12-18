@@ -71,7 +71,7 @@ pub const Orbit = struct {
 pub const Seeking = struct {
     const Vec = @import("../../core/track.zig").Vec;
 
-    pub const Bracket = struct { path: u32, distance: f32 };
+    pub const Bracket = struct { path: u32, distance: f32, off_track: bool = false };
 
     pub fn offset(axis: Vec, circle: [3]f32) Vec {
         return .{ .x = axis.y * circle[0] + axis.x * circle[1], .y = axis.y * circle[1] - axis.x * circle[0] };

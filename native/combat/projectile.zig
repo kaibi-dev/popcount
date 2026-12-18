@@ -257,6 +257,18 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
                 if (enemy) |victim| try shot.remember(world.alloc, victim.id);
             }
             if (t.pass_hits) try shot.hits.appendSlice(world.alloc, self.hits.items);
+            // CreateProjectileOnExpire (fca970) and CheckFraction
+            // (fc9470) release the pickup at the live projectile position.
+            if (t.kind == .expire or t.kind == .exhaust_fraction) for (world.economy.pickups.items) |*pickup| {
+                const delivery = if (pickup.drop) |*d| d else continue;
+                const link = if (pickup.projectile) |*q| q else continue;
+                if (link.id != self.id) continue;
+                delivery.wait = 0;
+                link.* = .{ .id = shot.id, .model = .{ .name = child.projectile_name, .pierce = child.pierce } };
+                pickup.pos = shot.pos;
+                pickup.end = shot.pos;
+                break;
+            };
             try world.queueShot(shot);
         }
     }
@@ -336,6 +348,9 @@ fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
         // FilterOutTag.CantTargetMoab (f31160) also narrows the grid
         // search, before the per-contact filters are evaluated.
         const excludes_moabs = a.collision.moab == false or (a.collision.moab != true and a.collision.exclude & world.moab_tag != 0);
+        // Projectile.HasValidBloonCollision (fb2770) uses the last
+        // PathManager snapshot, even if an earlier shot split a blimp.
+        if (excludes_moabs and world.targets.only_moabs) return;
         var contacts = world.collisions.query(self.pos, self.radius, excludes_moabs, a.pierce_point);
         while (contacts.candidate()) |i| {
             // An inactive pooled object can become a live child during
@@ -449,7 +464,9 @@ fn checkSpecial(self: *Shot, world: *World) !void {
         // a distant target first becomes hittable on the next turn.
         const hop = a.at_target and self.motion.bounces > 0 and a.has(.bounce) and a.get(.bounce).?.delay != 0;
         if (!a.has(.bounce) or self.elapsed == 0 or (hop and self.pierce > 0 and !self.hasHit(self.target))) try collide(self, world, a);
-        const pending = hop and self.pierce > 0 and !self.hasHit(self.target) and world.indexOf(self.target) != null;
+        // A target lost after Retarget leaves Instant at the cached
+        // endpoint. With no contact to schedule another hop, Age owns it.
+        const pending = hop and self.pierce > 0 and !self.hasHit(self.target);
         if (a.has(.bounce) and (self.motion.bounce_due != null or pending) and a.at_target) {
             self.travel_due = true;
             return;

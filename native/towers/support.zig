@@ -122,10 +122,14 @@ pub fn absorbs(source: *const Tower, target: *const Tower, shop: u32, reach: f32
 // Support.Initialise (10cfbc0) registers a Zoned<Tower>. Sampling the
 // factory fills the zone's candidates (29aac50). The new zone
 // becomes visible on Process (29ab3a0), after same-tick shop actions.
+fn deferredZone(b: *const Buff) bool {
+    return b.kind == .range or b.kind == .visibility or b.kind == .elite;
+}
+
 pub fn newZones(buffs: []const Buff) u64 {
     var result: u64 = 0;
-    for (buffs) |b| {
-        if (b.kind == .range or b.kind == .visibility) result |= @as(u64, 1) << @intCast(b.group);
+    for (buffs) |*b| {
+        if (deferredZone(b)) result |= @as(u64, 1) << @intCast(b.group);
     }
     return result;
 }
@@ -217,7 +221,7 @@ const Selection = struct {
                 // Support.Initialise (10cfbc0) registers a zone in process
                 // order. Only weapons placed earlier miss its first pass.
                 if (b.kind == .rate and pendingRate(source, t, b.group)) continue;
-                if (t != source and (b.kind == .range or b.kind == .visibility)) {
+                if (t != source and deferredZone(b)) {
                     if (t.awaiting_zones or source.pending_zones & (@as(u64, 1) << @intCast(b.group)) != 0) continue;
                 }
                 if (!applies(m, b, source, t, category)) continue;
@@ -564,4 +568,13 @@ test "Poplust scales pierce at the equal-priority insertion point" {
     const base = [_]model.Attack{.{ .step = 1, .lifetime = 30, .damage = 1, .pierce = 1, .radius = 1, .period = 30, .reach = 10, .camo = false, .sees_camo = false }};
     const id = try bank.derive(arena.allocator(), &base, 0, .{}, effects.slice());
     try std.testing.expectEqual(@as(f32, 4.3), bank.get(&base, id).pierce);
+}
+
+test "Elite targeting arrives with the zone, separately from reload changes" {
+    const buffs = [_]Buff{
+        .{ .kind = .elite, .group = 3, .value = 1, .own = true, .everywhere = true },
+        .{ .kind = .rate, .group = 5, .value = 0.8, .own = true, .everywhere = true },
+    };
+    try std.testing.expectEqual(@as(u64, 1 << 3), newZones(&buffs));
+    try std.testing.expectEqual(@as(u64, 1 << 5), rateZones(&buffs));
 }

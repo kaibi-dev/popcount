@@ -9,6 +9,10 @@ test {
     _ = @import("core/random.zig");
     _ = @import("core/probe.zig");
     _ = @import("assets/resolve.zig");
+    _ = @import("assets/modifiers.zig");
+    _ = @import("ingest/abilities.zig");
+    _ = @import("replay/calibration.zig");
+    _ = @import("towers/temple.zig");
     _ = @import("ingest/impact.zig");
     _ = @import("offline/round_program.zig");
     _ = @import("sim/behavior_test.zig");

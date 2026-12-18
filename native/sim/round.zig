@@ -245,11 +245,10 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         // or target-facing heli movement, then sibling weapons fire.
         const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or (w.slot == 0 and self.data.aircraft[w.air].hover != null) or self.attack(w.attack).has(.rotate_air_unit));
         defer if (path_controller) air.advance(&self.aircraft[w.air], self, w.*);
-        // TowerCreateTower registers the permanent flyer during
-        // the first pass, after the path has reserved its wave.
-        // It can therefore fire after an older bloon has moved.
-        if (w.air != model.none and self.data.aircraft[w.air].circle != null and
-            (cycle.child != .absent or @import("../towers/subtower.zig").Phoenix.owns(w.*)))
+        // TowerCreateTower registers the permanent flyer during the
+        // first pass. Mid-round purchases already have a process slot.
+        if (cycle.child != .absent or (w.air != model.none and self.data.aircraft[w.air].circle != null and
+            @import("../towers/subtower.zig").Phoenix.owns(w.*)))
         {
             if (cycle.child == .absent) try self.process_list.register(.{ .child_weapon = i });
             cycle.child = .ready;
@@ -454,9 +453,12 @@ fn process(self: *World, comptime between_rounds: bool) !void {
             .child_weapon => |i| {
                 if (i == model.none or self.cycles[i].child != .ready) continue;
                 const slot = self.data.weapons[i];
-                const wing = &self.aircraft[slot.air];
-                if (slot.controller and self.cycles[i].plane == null) air.advance(wing, self, slot);
-                if (!wing.parked) try weapon.advance(&self.cycles[i], self, i, null);
+                if (slot.air != model.none) {
+                    const wing = &self.aircraft[slot.air];
+                    if (slot.controller and self.cycles[i].plane == null) air.advance(wing, self, slot);
+                    if (wing.parked) continue;
+                }
+                try weapon.advance(&self.cycles[i], self, i, null);
             },
             .fighter_movement => |i| {
                 if (i == model.none) continue;
@@ -514,7 +516,7 @@ fn move(self: *World, pending: Scheduled) !void {
     } else false;
     if (needs_segments) {
         try self.brackets.resize(self.alloc, self.bloons.items.len);
-        for (self.brackets.items, self.bloons.items) |*q, *b| q.* = .{ .path = b.path, .distance = b.distance };
+        for (self.brackets.items, self.bloons.items) |*q, *b| q.* = .{ .path = b.path, .distance = b.distance, .off_track = b.offTrack() };
         if (late_attacks) self.targets.segments = self.brackets.items;
     }
 

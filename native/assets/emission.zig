@@ -123,7 +123,9 @@ pub fn sequence(c: *const Compiler, w: Record, model: ?Record) !Node {
         try out.extend(a, &result, .{ .burst = burst.value("count"), .burstInterval = burst.value("intervalFrames") });
     }
     const e = model orelse return result;
-    if (e.is("EmissionOverTimeModel")) {
+    if (e.is("SingleEmmisionTowardsTargetModel")) {
+        try out.extend(a, &result, .{ .aimAtBloon = true, .postBearing = e.value("offset") });
+    } else if (e.is("EmissionOverTimeModel")) {
         try out.put(a, &result, "delayed", .{ e.value("count"), try e.frames("timeBetween"), try e.frames("initialFireDelay") });
     } else if (e.is("LineProjectileEmissionModel")) {
         try out.put(a, &result, "line", try beam(c, e));

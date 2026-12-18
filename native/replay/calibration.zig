@@ -316,17 +316,39 @@ fn resolveAction(m: *const sim.Match, ids: *const evidence.Ids, state: Node, com
 fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Decision, after: Node) !void {
     switch (command.op) {
         .place => try recordPurchase(a, m, ids, after),
-        .sell => {
-            const child = Phoenix.id(ids.get(command.id.?).?);
-            _ = ids.remove(command.id.?);
+        .sell, .upgrade => {
+            if (ids.count() <= m.towers.items.len and command.op == .upgrade) return;
+            // MonkeyTemple.StartSacrifice (1073f00) destroys towers during
+            // the upgrade. Retire their bindings before checking the boundary.
             var it = ids.iterator();
-            while (it.next()) |item| if (item.value_ptr.* == child) {
-                _ = ids.remove(item.key_ptr.*);
-                break;
-            };
+            while (it.next()) |item| {
+                const key = item.value_ptr.*;
+                if (key >= Phoenix.summon_base) continue;
+                const owner = if (key >= Phoenix.id(0)) key - Phoenix.id(0) else key;
+                if (m.tower(owner) == null) _ = ids.remove(item.key_ptr.*);
+            }
         },
         else => {},
     }
+}
+
+test "upgrade retires multiple sacrificed IDs and their permanent children" {
+    const a = std.testing.allocator;
+    var m: sim.Match = undefined;
+    m.towers = .empty;
+    defer m.towers.deinit(a);
+    const temple = try m.towers.addOne(a);
+    temple.id = 1;
+    var ids: evidence.Ids = .empty;
+    defer ids.deinit(a);
+    try ids.put(a, 10, 1);
+    try ids.put(a, 11, 2);
+    try ids.put(a, 12, Phoenix.id(2));
+    try ids.put(a, 13, 3);
+    try ids.put(a, 14, Phoenix.summon_base);
+    try trackIds(a, &m, &ids, .{ .op = .upgrade, .id = 10 }, .{});
+    try std.testing.expectEqual(2, ids.count());
+    try std.testing.expect(ids.contains(10) and ids.contains(14));
 }
 
 const DuringRunner = struct {

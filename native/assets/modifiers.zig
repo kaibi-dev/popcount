@@ -271,7 +271,9 @@ fn change(e: *Editor, t: Record, records: []const patch.Link, binding: Binding, 
                 try e.add(q, "rate", -try m.number("reductionAmount")),
             .ProjectilePierceModModel => if (q.is("ProjectileModel") and matches(targets, q))
                 try e.add(q, "pierce", try m.number("amount")),
-            .ProjectileRangePercentageModModel => if (straight(q) or (q.any(&.{ "AgeModel", "AgeRandomModel" }) and try q.number("lifespan") > 0.05))
+            // Mutate (15fb4d0) widens the stored float before comparing
+            // against a double. A nominal 0.05f is above that cutoff.
+            .ProjectileRangePercentageModModel => if (straight(q) or (q.any(&.{ "AgeModel", "AgeRandomModel" }) and extendsAge(try q.number("lifespan"))))
                 try e.increase(q, "lifespan", try m.number("percentIncrease")),
             .DamageTypeModModel, .IgnoreImmunityForBloonTypeModModel => if ((q.any(&.{ "DamageModel", "DamageInRingRadiusModel" }) or dot(q)) and matches(targets, q)) {
                 const mask = try m.int(if (binding.kind == .DamageTypeModModel) "canHitbloonProperties" else "bloonProperties");
@@ -376,4 +378,13 @@ fn change(e: *Editor, t: Record, records: []const patch.Link, binding: Binding, 
             .EatBloonModModel => if (q.is("EatBloonModel")) try e.add(q, "rbeCapacity", try m.number("additionalTrapAmount")),
         }
     }
+}
+
+fn extendsAge(seconds: f32) bool {
+    return @as(f64, seconds) > 0.05;
+}
+
+test "Lingering Magic includes the nominal three-frame explosion" {
+    try std.testing.expect(extendsAge(0.05));
+    try std.testing.expect(!extendsAge(0.049999997));
 }

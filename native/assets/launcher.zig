@@ -247,7 +247,12 @@ pub fn attack(c: *const Compiler, model: Record, marking: bool) !Node {
     var result = try out.fields(a, model, &.{ "range", "offsetX", "offsetY", "attackThroughWalls", "fixedRange", "framesBeforeRetarget" });
     if (local) |q| try out.put(a, &result, "independentRotation", q.truth("alwaysIgnoreParentRotation"));
     if (try model.behavior("RotateToTargetAirUnitModel") != null) try out.put(a, &result, "rotateAirUnit", true);
+    var aim_height: f32 = 0;
     if (rotation) |q| {
+        if (q.truth("useThrowMarkerHeight")) {
+            var markers = try model.children("weapons");
+            while (try markers.next()) |w| aim_height = @max(aim_height, try w.number("ejectZ"));
+        }
         if (q.truth("useMainAttackRotation")) try out.put(a, &result, "useMainRotation", true);
         if (q.truth("onlyRotateDuringThrow")) try out.put(a, &result, "rotateDuringThrow", true);
     }
@@ -264,7 +269,7 @@ pub fn attack(c: *const Compiler, model: Record, marking: bool) !Node {
         .disabled = model.value("disableOnCreate"),
         .mount = value(rotation, "additionalRotation", zero),
         .turnRate = value(pointer, "rate", zero),
-        .aimHeight = value(pointer, "weaponEjectZ", zero),
+        .aimHeight = if (pointer) |q| try q.number("weaponEjectZ") else aim_height,
         .trackOffset = offset,
         .closest = closest,
         .selectPoint = select,

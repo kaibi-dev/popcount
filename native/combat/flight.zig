@@ -71,7 +71,9 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
     var off_track = false;
     while (candidates.next()) |i| {
         const b = &world.bloons.items[i];
-        if (b.offTrack()) {
+        // Path.Process (12af4b0) precedes MoveWithWind.Process (135a620).
+        // A returning bloon joins the segment list on the next tick.
+        if (b.offTrack() or (brackets != null and brackets.?[i].off_track)) {
             off_track = true;
             continue;
         }

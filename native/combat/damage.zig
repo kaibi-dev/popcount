@@ -217,7 +217,12 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         }
     }
     if (a.has(.push) and points == 0) @import("impact.zig").displace(world, b, a, false);
-    if (base == 0) for (a.value(.winds)) |wind| try @import("impact.zig").blow(world, b, wind);
+    // The Temple projectile registers its dormant Wind before Damage.
+    // Wind.Collide (101ddd0) checks IsBloonValidForPushback (12f28a0)
+    // and samples even a zero chance before a lethal hit removes the layer.
+    const winds = a.value(.winds);
+    const wind_first = base == 0 or (winds.len != 0 and winds[0].chance == 0);
+    if (wind_first) for (winds) |wind| try @import("impact.zig").blow(world, b, wind);
     try status.clear(world, b, a.remove);
     const collector = world.data.weapons[shot.weapon].scrapper;
     if (a.get(.capture)) |c| {
@@ -301,8 +306,8 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     if (after_damage) try @import("projectile.zig").trigger(shot, world, .contact, world.bloons.items[target], points > 0);
     // Wind.Collide (101ddd0) checks the surviving layer. A lethal hit
     // fails IsBloonValidForPushback before consuming the chance roll.
-    if (world.bloons.items[target].hp != 0) {
-        for (a.value(.winds)) |wind| try @import("impact.zig").blowGroup(world, &world.bloons.items[target], world.bloons.items[first_child..], wind);
+    if (!wind_first and world.bloons.items[target].hp != 0) {
+        for (winds) |wind| try @import("impact.zig").blowGroup(world, &world.bloons.items[target], world.bloons.items[first_child..], wind);
     }
     if (stun_damage != 0 and world.bloons.items[target].id == hit_id and world.bloons.items[target].hp != 0) {
         try degrade(world, shot, target, shot.attack, shot.weapon, stun_damage, &.{});

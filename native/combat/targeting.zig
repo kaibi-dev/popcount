@@ -155,6 +155,7 @@ const Coverage = struct {
 };
 
 pub const Frame = struct {
+    only_moabs: bool = false,
     coverage: Coverage = .{},
     lanes: []Lane,
     heads: Lane = @splat(.{}),
@@ -183,6 +184,7 @@ pub const Frame = struct {
         self.prior_order.clearRetainingCapacity();
         self.heads = @splat(.{});
         self.range.enabled = false;
+        self.only_moabs = items.len != 0;
         self.coverage.possible = 0;
         if (caches.len != 0 and self.coverage.segments.len == 0) try self.range.reset(a, items.len);
         if (items.len == 0) return;
@@ -193,6 +195,7 @@ pub const Frame = struct {
         while (order.next()) |i| {
             const b = &items[i];
             if (b.hp == 0) continue;
+            if (!layers[b.layer].moab) self.only_moabs = false;
             if (b.offTrack()) {
                 self.range.enabled = false;
                 self.coverage.possible = std.math.maxInt(u64);

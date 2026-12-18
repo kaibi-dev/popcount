@@ -511,10 +511,25 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
     // GetGlobalBest (131a3e0) tries one proxy ahead of those segments.
     var order = world.factory.order(count);
     var lead: ?u32 = if (preferred == model.none) null else preferred;
-    candidates: while (lead orelse order.next()) |index| {
+    // Targetting.GetTargets (131ac50) appends off-track targets in
+    // collision-grid order. The stable Elite sort (1113b00, 1113df0)
+    // preserves that order when two priorities round to the same float.
+    var grid: ?@import("../combat/grid.zig").Query = null;
+    var from_grid = false;
+    candidates: while (true) {
+        const index = lead orelse order.next() orelse blk: {
+            from_grid = true;
+            const next = if (grid) |*q| q.candidate() else null;
+            break :blk @as(u32, @intCast(next orelse break :candidates));
+        };
         if (lead != null) lead = null else if (index == preferred) continue;
+        if (index >= count) continue;
         const b = &world.bloons.items[index];
         if (b.hp == 0 or b.invulnerable) continue;
+        if (world.cached and from_grid != b.offTrack()) {
+            if (!from_grid and grid == null) grid = world.collisions.query(w.pos, if (a.global or a.shared) 404 else a.reach, false, false);
+            continue;
+        }
         for (seen) |id| {
             if (id == b.id or lineage and std.mem.indexOfScalar(u32, b.ancestors, id) != null) continue :candidates;
         }

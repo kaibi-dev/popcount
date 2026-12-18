@@ -12,36 +12,79 @@ pub const Drop = specs.Resupply.Drop;
 pub fn send(d: Drop, w: *World, slot: u32) !void {
     const src = w.data.weapons[slot];
     var pos = src.pos;
+    var dir: Vec = .{};
+    var height: f32 = 0;
     if (d.air) {
         if (src.air == model.none) return error.MissingAircraft;
         const start = w.aircraft[src.air].pos;
+        height = w.aircraft[src.air].height;
         // AngleToMapCenter.ProjectilesCreated (f8ee00) draws an offset
         // even when the configured random range is zero.
         const jitter = @as(f32, @floatFromInt(w.rng.between(0, 1000))) * d.jitter / 1000 - d.jitter * 0.5;
-        const dir = Vec.forward(start.scaled(-1).rotation() + d.angle + jitter);
-        pos = start.add(dir.scaled(d.speed * (1.0 / 60.0) * @as(f32, @floatFromInt(d.release))));
+        dir = Vec.forward(start.scaled(-1).rotation() + d.angle + jitter);
+        // Age.Process (fac0c0) expires before the final travel step.
+        const step = dir.scaled(d.speed * (1.0 / 60.0));
+        pos = start.add(step.scaled(@floatFromInt(d.release -| 1)));
         pos.x = std.math.clamp(pos.x, -150, 150);
         pos.y = std.math.clamp(pos.y, -116, 116);
     } else {
         pos = @import("economy.zig").Farm.randomPosition(d.radius, d.border, pos, &w.rng) orelse return;
+        // RandomPositionBasic.GetTargets (111e710).
+        height = w.data.terrain.elevation(pos) + 2;
         _ = w.rng.between(0, 1000); // Offset.ProjectilesCreated (fa4aa0)
     }
     w.fire_count += 1;
+    const id = w.next_shot;
+    const attack = if (d.amount > 0) transport(w, d) else null;
+    var link: @FieldType(@import("economy.zig").Pickup, "projectile") = null;
+    if (attack) |index| {
+        const a = w.attack(index);
+        link = .{ .id = id, .model = .{ .name = a.projectile_name, .pierce = a.pierce } };
+        const start = if (d.air) w.aircraft[src.air].pos else pos;
+        try w.addShot(.{
+            .id = id,
+            .weapon = slot,
+            .attack = index,
+            .pos = start,
+            .origin = start,
+            .height = height,
+            .dir = dir,
+            .step = a.step,
+            .ttl = a.lifetime,
+            .pierce = a.pierce,
+            .radius = a.radius,
+        });
+    }
     w.next_shot += 1;
     if (d.amount <= 0) return;
     if (w.economy.pickups.items.len >= model.max_entities) return error.TooManyPickups;
     try w.economy.pickups.append(w.alloc, .{
         .owner = src.owner,
+        .projectile = link,
         .farm = model.none,
         .value = d.amount,
         .drop = .{ .wait = d.release, .lives = d.lives, .pickup = d.pickup },
         .start = pos,
         .end = pos,
         .pos = pos,
-        .start_z = 0,
-        .end_z = 0,
+        .start_z = height,
+        .end_z = height,
         .duration = 0,
     });
+}
+
+// PCAT 117 stores the drop schedule independently of the ordinary
+// attack table. Older catalogs may have only the schedule.
+fn transport(w: *const World, d: Drop) ?u32 {
+    const name = if (d.air) (if (d.lives) "AttackModel_AttackLives_" else "AttackModel_AttackCash_") else "AttackModel_Attack_";
+    for (w.data.attacks, 0..) |*a, i| {
+        if (a.triggers.len != 1 or !std.mem.eql(u8, a.attack_name, name)) continue;
+        if (!std.mem.eql(u8, a.projectile_name, if (d.air) "ProjectileModel_Projectile" else "ProjectileModel_Plane")) continue;
+        const parcel = w.attack(a.triggers[0].child);
+        if (parcel.lifetime != d.pickup.duration or a.step != d.speed * (1.0 / 60.0)) continue;
+        if (std.mem.eql(u8, parcel.projectile_name, "ProjectileModel_Collectable")) return @intCast(i);
+    }
+    return null;
 }
 
 pub const Ammo = specs.Resupply.Ammo;

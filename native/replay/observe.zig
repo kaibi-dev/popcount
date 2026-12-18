@@ -81,7 +81,7 @@ pub const Frame = extern struct {
             f.fire_count = w.fires.items.len;
             f.bloon_count = w.bloons.items.len;
             f.shot_count = w.shots.items.len;
-            for (w.economy.pickups.items) |p| f.shot_count += @intFromBool(p.trap != null and p.projectile != null);
+            for (w.economy.pickups.items) |p| f.shot_count += @intFromBool(p.trap != null and p.drop == null and p.projectile != null);
             if (entities) {
                 const enemies = try a.alloc(Enemy, f.bloon_count);
                 const shots = try a.alloc(Shot, f.shot_count);
@@ -98,9 +98,10 @@ pub const Frame = extern struct {
                 }
                 // An EatBloon pickup remains a live projectile while its
                 // lifetime, collection and salvage run in the economy.
+                // Supply pickups already have independent shot actors.
                 var next = w.shots.items.len;
                 for (w.economy.pickups.items) |p| {
-                    if (p.trap == null) continue;
+                    if (p.trap == null or p.drop != null) continue;
                     const full = p.projectile orelse continue;
                     shots[next] = .{ .id = full.id, .owner = p.owner, .pos = p.pos, .pierce = full.model.pierce };
                     next += 1;

@@ -176,7 +176,7 @@ pub const Economy = @import("../sim/state/economy.zig").Economy;
 pub fn collect(self: *Economy, world: *World, phase: enum { idle, early, farm }) void {
     var count: usize = 0;
     for (self.pickups.items) |*p| {
-        const live = p.projectile != null and p.trap == null;
+        const live = p.projectile != null and p.trap == null and p.drop == null;
         if (live != (phase == .farm)) {
             self.pickups.items[count] = p.*;
             count += 1;
@@ -184,8 +184,12 @@ pub fn collect(self: *Economy, world: *World, phase: enum { idle, early, farm })
         }
         if (p.drop) |*delivery| {
             if (delivery.wait != 0) {
-                delivery.wait -= 1;
-                if (delivery.wait == 0) world.next_shot += 1;
+                // A live transport releases the pickup on its own turn.
+                // Legacy schedules have no projectile and use a countdown.
+                if (p.projectile == null) {
+                    delivery.wait -= 1;
+                    if (delivery.wait == 0) world.next_shot += 1;
+                }
                 self.pickups.items[count] = p.*;
                 count += 1;
                 continue;
@@ -206,12 +210,18 @@ pub fn collect(self: *Economy, world: *World, phase: enum { idle, early, farm })
                 shot.pos = p.pos;
                 shot.height = pickupHeight(p, &world.data.economy);
             }
-        }
+        } else if (p.drop != null) if (p.projectile) |link| {
+            if (world.process_list.shots.get(link.id)) |index| {
+                const shot = &world.shots.items[index];
+                shot.pos = p.pos;
+                if (paid != null) shot.pierce = 0;
+            }
+        };
         if (paid) |payment| {
             // Full pickups expire on their own process turn, after the
             // weapon has counted them in FilterEmission (fa15f0).
             // Collection runs earlier here, so retain that final delay.
-            if (p.projectile != null) {
+            if (p.projectile != null and p.drop == null) {
                 for (world.data.weapons[0..world.data.firing], 0..) |weapon, slot| {
                     if (weapon.owner != p.owner) continue;
                     const trap = world.attack(weapon.attack).get(.trap) orelse continue;

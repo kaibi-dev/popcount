@@ -145,6 +145,21 @@ fn appendDrops(c: *const Compiler, attack: Record, items: *Node) !bool {
         if (reward) |q| if (pickup == null or try q.number("minimum") != try q.number("maximum")) return false;
         const release = @as(f64, try age.number("lifespan")) * try trigger.fallback("durationfraction", .{ .int = 1 }).number() * 60;
         try out.add(a, items, .{
+            .transport = .{
+                .attack = attack.name(),
+                .projectile = plane.name(),
+                .duration = try frames(age, "lifespan"),
+                .fraction = trigger.fallback("durationfraction", .{ .int = 1 }),
+                .pierceFraction = trigger.fallback("fraction", .{ .int = 1 }),
+                .rounds = age.value("rounds"),
+                .parcelRounds = duration.value("rounds"),
+                .radius = plane.value("radius"),
+                .pierce = plane.value("pierce"),
+                .parcel = parcel.name(),
+                .parcelRadius = parcel.value("radius"),
+                .parcelPierce = parcel.value("pierce"),
+                .collidable = parcel.truth("canCollideWithBloons"),
+            },
             .air = turn != null,
             .angle = field(turn, "offset"),
             .jitter = field(turn, "range"),

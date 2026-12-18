@@ -157,6 +157,9 @@ pub const Tower = struct {
     }
 
     pub fn sale(t: Tower, factor: f32) f32 {
+        // Tower.get_SaleValue (d19150) applies sellValueMultiplier after
+        // zone bonuses. A zero catalog multiplier disables those too.
+        if (factor == 0) return 0;
         // TowerManager.TransformSellAmount (e258f0) subtracts active
         // WorthReduction multipliers after the normal resale cap.
         const scale = @min(t.trade.cap, factor + t.trade.resale) - t.boss.resale;
@@ -316,6 +319,12 @@ pub const Match = struct {
     pub fn tower(m: *const Match, id: i64) ?*Tower {
         for (m.towers.items) |*t| if (t.id == id) return t;
         return null;
+    }
+
+    pub fn modelName(m: *const Match, t: *const Tower) []const u8 {
+        // MorphMutator.Mutate (15e39d0) keeps baseId and tiers but
+        // installs the transformed model, including its name.
+        return if (t.morph != null) "TransformedBaseMonkey" else m.profile(t).name;
     }
 
     pub fn profile(m: *const Match, t: *const Tower) *const graph.Profile {
@@ -1467,3 +1476,10 @@ pub const Match = struct {
         }
     }
 };
+
+test "disabled resale also disables Favored Trades" {
+    var t = Tower{ .id = 1, .shop = 0, .profile = 0, .pos = .{}, .terrain = .{}, .worth = 1000 };
+    t.trade.resale = 0.125;
+    try std.testing.expectEqual(@as(f32, 0), t.sale(0));
+    try std.testing.expectEqual(@as(f32, 625), t.sale(0.5));
+}

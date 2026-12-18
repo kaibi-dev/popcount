@@ -33,7 +33,8 @@ pub fn resolve(m: *sim.Match) void {
     for (m.towers.items) |*t| {
         const p = m.profile(t);
         const cfg = &p.commerce;
-        t.trade = .{ .resale = cfg.sell, .cash = p.round_cash };
+        const inherited_rate = if (t.paragon != null and t.pending_flagship) t.trade.rate else 1;
+        t.trade = .{ .resale = cfg.sell, .cash = p.round_cash, .rate = inherited_rate };
         if (cfg.empire != null) {
             empires += 1;
             source = t.profile;

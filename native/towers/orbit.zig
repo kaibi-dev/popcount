@@ -31,6 +31,10 @@ pub const State = struct {
 
     pub fn process(self: *State, world: *World, index: u32, spec: Config) !void {
         const w = world.data.weapons[index];
+        // Orbit.SetActive (107f060) creates the blades together on
+        // the Y axis. OrbitDamage first runs on the following turn.
+        const activating = w.not_before != 0 and world.tick == w.not_before;
+        if (activating) world.cycles[index].ready = @max(world.cycles[index].ready, world.tick +| 1);
         // Orbit.Process (107eb90) clamps acceleration only. Deceleration
         // can undershoot the resting speed for a single frame.
         const target: f32 = if (nearby(world, w.pos)) 15 else 3;
@@ -53,7 +57,7 @@ pub const State = struct {
                 .weapon = index,
                 .attack = w.attack,
                 .orbit_index = k,
-                .pos = self.point(w.pos, spec, k),
+                .pos = if (activating) w.pos.add(.{ .y = spec.radius }) else self.point(w.pos, spec, k),
                 .origin = w.pos,
                 .dir = .{ .y = 1 },
                 .pierce = spec.pierce,

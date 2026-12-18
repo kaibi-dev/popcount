@@ -7,6 +7,58 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const none = std.math.maxInt(u32);
 
+// Tower and FighterMovement use separate factories. Only their
+// unreset counters survive destruction. Reproduce the inactive suffix
+// with the same tail swaps and periodic trimming as the live factories.
+pub const Retired = struct {
+    values: []const u64,
+    factory: @import("factory.zig").Factory,
+    spawned: u32 = 0,
+
+    pub fn init(a: Allocator, tick: u32, values: []const u64) !Retired {
+        var result = Retired{ .values = values, .factory = .{
+            .epoch = tick / 60,
+            .previous_live = @intCast(values.len),
+        } };
+        try result.factory.slots.appendNTimes(a, none, values.len);
+        return result;
+    }
+
+    fn clone(p: *const Retired, a: Allocator) !Retired {
+        return .{ .values = try a.dupe(u64, p.values), .factory = try p.factory.clone(a), .spawned = p.spawned };
+    }
+
+    pub fn take(p: *Retired, a: Allocator, tick: u32) !?u64 {
+        const f = &p.factory;
+        while (f.epoch < tick / 60) {
+            const reuse = try f.begin(a, (f.epoch + 1) * 60, p.spawned);
+            if (reuse.len != 0) {
+                const next = try a.alloc(u64, f.pool_size);
+                @memset(next, 0);
+                for (p.values, reuse[0..p.values.len]) |value, slot| {
+                    if (slot != none) next[slot] = value;
+                }
+                p.values = next;
+            }
+            if (f.pool_size <= p.spawned) return null;
+        }
+        defer p.spawned += 1;
+        return if (p.spawned < f.pool_size) p.values[p.spawned] else null;
+    }
+};
+
+pub const RetiredFighters = struct {
+    owner: i64,
+    towers: Retired,
+    pilots: Retired,
+
+    fn clone(group: *const RetiredFighters, a: Allocator) !*RetiredFighters {
+        const copy = try a.create(RetiredFighters);
+        copy.* = .{ .owner = group.owner, .towers = try group.towers.clone(a), .pilots = try group.pilots.clone(a) };
+        return copy;
+    }
+};
+
 pub const Entry = union(enum) {
     bloon: u32,
     shot: u32,
@@ -28,6 +80,9 @@ pub const ProcessList = struct {
     effect_order: u64 = 0,
     winds: Effects(@import("../catalog/types/impact.zig").Wind) = .{},
     squeeze_immunity: Effects(u32) = .{},
+    necro_zone: Effects(void) = .{},
+    prince_bonus: ?struct { owner: i64, rbe: u32 } = null,
+    retired_fighters: ?*RetiredFighters = null,
     slow_zones: Effects(std.ArrayList(SlowZone)) = .{},
     // These are derived from each world's storage, including after a clone.
     bloons: Index = .{},
@@ -165,6 +220,9 @@ pub const ProcessList = struct {
             .effect_order = list.effect_order,
             .winds = try list.winds.clone(a),
             .squeeze_immunity = try list.squeeze_immunity.clone(a),
+            .necro_zone = try list.necro_zone.clone(a),
+            .prince_bonus = list.prince_bonus,
+            .retired_fighters = if (list.retired_fighters) |p| try p.clone(a) else null,
             .slow_zones = zones,
         };
     }
@@ -240,6 +298,7 @@ pub const ProcessList = struct {
             switch (entry) {
                 .bloon => |id| if (list.bloons.get(id) == null) {
                     _ = list.squeeze_immunity.remove(id);
+                    _ = list.necro_zone.remove(id);
                     if (list.slow_zones.remove(id)) |removed| {
                         var zones = removed;
                         zones.deinit(list.alloc);
@@ -475,4 +534,20 @@ test "sparse effect IDs survive wrapped clusters, swap removal and cloning" {
             try std.testing.expect(!copy.contains(id));
         } else try std.testing.expectEqual(i, copy.get(id).?);
     }
+}
+
+test "a carrier reuses tower and pilot counters from separate retired slots" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var towers = try Retired.init(a, 3, &.{ 10, 20, 30, 40, 50 });
+    var pilots = try Retired.init(a, 3, &.{ 1, 2, 3 });
+    try std.testing.expectEqual(@as(?u64, null), try towers.take(a, 5));
+    try std.testing.expectEqual(@as(?u64, null), try pilots.take(a, 5));
+    var fork = try pilots.clone(a);
+    try std.testing.expectEqual(@as(?u64, 30), try towers.take(a, 125));
+    try std.testing.expectEqual(@as(?u64, 3), try pilots.take(a, 125));
+    try std.testing.expectEqual(@as(?u64, 3), try fork.take(a, 125));
+    try std.testing.expectEqual(@as(?u64, null), try towers.take(a, 241));
+    try std.testing.expectEqual(@as(?u64, null), try pilots.take(a, 241));
 }

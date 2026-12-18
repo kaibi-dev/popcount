@@ -44,6 +44,9 @@ pub const Factory = struct {
     previous_live: u32 = 0,
     pool_size: u32 = 0,
     remap: std.ArrayList(u32) = .empty,
+    carriers: std.ArrayList(Carrier) = .empty,
+
+    const Carrier = struct { owner: i64, slot: u32, generation: u32, projectile: u32 };
 
     pub fn order(f: *const Factory, count: usize) Iterator {
         return .{ .slots = f.slots.items, .tail = f.live, .end = @intCast(count) };
@@ -55,7 +58,7 @@ pub const Factory = struct {
     }
 
     pub fn clone(f: *const Factory, a: std.mem.Allocator) !Factory {
-        return .{ .slots = try f.slots.clone(a), .live = f.live, .epoch = f.epoch, .previous_live = f.previous_live, .pool_size = f.pool_size };
+        return .{ .slots = try f.slots.clone(a), .live = f.live, .epoch = f.epoch, .previous_live = f.previous_live, .pool_size = f.pool_size, .carriers = try f.carriers.clone(a) };
     }
 
     // An instant emission can be created and destroyed between visits.
@@ -86,7 +89,23 @@ pub const Factory = struct {
         }
         f.live = @intCast(items.len);
         if (round_end or f.epoch != tick / 60) {
-            _ = try f.flush(a, items.len, false);
+            // SubTowerFilter (fb8950) retains the actual projectile object.
+            // A later emission can reuse it before the next filter check.
+            const reuse = try f.flush(a, items.len, true);
+            for (f.carriers.items) |*r| {
+                const id = r.projectile;
+                if (id >= reuse.len) {
+                    if (id >= f.pool_size) r.projectile = none;
+                    continue;
+                }
+                r.projectile = reuse[id];
+                if (r.projectile == none) for (f.slots.items, 0..) |i, slot| {
+                    if (items[i].factory_slot == id) {
+                        r.projectile = @intCast(slot);
+                        break;
+                    }
+                };
+            }
             f.epoch = tick / 60;
             for (f.slots.items, 0..) |i, slot| items[i].factory_slot = @intCast(slot);
         }
@@ -160,3 +179,21 @@ pub const Factory = struct {
         return result;
     }
 };
+
+test "subtower filter follows a recycled projectile into the inactive suffix" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var factory = Factory{};
+    const a = arena.allocator();
+    const Shot = struct { factory_slot: u32 = none };
+    var shots = [_]Shot{ .{}, .{}, .{} };
+    try factory.shots(a, &shots, 1, false);
+    try factory.carriers.append(a, .{ .owner = 1, .slot = 0, .generation = 0, .projectile = 0 });
+    try factory.shots(a, shots[1..], 60, false);
+    try std.testing.expectEqual(@as(u32, 2), factory.carriers.items[0].projectile);
+    shots[0].factory_slot = none;
+    try factory.shots(a, &shots, 61, false);
+    try std.testing.expectEqual(shots[0].factory_slot, factory.carriers.items[0].projectile);
+    try factory.shots(a, shots[0..2], 120, false);
+    try std.testing.expectEqual(shots[0].factory_slot, factory.carriers.items[0].projectile);
+}

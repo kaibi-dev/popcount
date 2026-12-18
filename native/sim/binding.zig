@@ -420,6 +420,13 @@ const Slots = struct {
             }
             var effects: variants.Effects = if (t.paragon != null) try support.effectsFor(s.m, t) else .{};
             if (t.paragon == null) try support.paragonSupport(t, s.m.profile(t).hero != null, true, &effects);
+            // IncreaseRangeModel.RangeMutator (15eaf00) visits every
+            // descendant attack, including ActivateAttack's replacement.
+            if (t.paragon == null) if (@import("../towers/grants.zig").find(s.m, t.id, .increaseRange)) |grant| {
+                const e = grant.effect;
+                try effects.add(.rangeScale, e.increaseRange.factor);
+                try effects.add(.rangeAdd, e.increaseRange.add);
+            };
             // DamageUpPerAbilityActivate (f976f0 / f97810) stores the
             // number of activations before each spawned projectile.
             if (s.m.profile(t).beacon) |b| {
@@ -675,7 +682,7 @@ const Slots = struct {
                 .momentum = mom,
                 .marks = p.marks,
                 .supplier = t.supplier,
-                .not_before = if (t.paragon) |q| q.ready else t.ascended orelse 0,
+                .not_before = if (t.paragon) |q| q.weaponStart(attack, t.pending_flagship) else t.ascended orelse 0,
                 .prefer_marked = t.prefer_marked,
                 .follow_cursor = @import("../towers/grants.zig").find(s.m, t.id, .pointer) != null,
                 .ammo = if (t.magazine) |mag| mag.remaining else 0,
@@ -828,7 +835,20 @@ const Slots = struct {
     fn cycles(s: *const Slots, world: *World) !void {
         const source = s.source orelse return;
         for (s.prior.items, 0..) |id, index| {
-            if (id == none) continue;
+            if (id == none) {
+                const slot = world.data.weapons[index];
+                if (world.attack(slot.attack).has(.orbit_display)) {
+                    // Orbit.UpdatedModel (107f140) replaces the blades
+                    // without resetting the controller's rotation.
+                    for (source.data.weapons[0..source.data.firing], 0..) |old, j| {
+                        if (old.owner == slot.owner and source.attack(old.attack).has(.orbit_display)) {
+                            world.cycles[index].blades = source.cycles[j].blades;
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
             const c = &world.cycles[index];
             const bird = c.bird;
             c.* = source.cycles[id];
@@ -1084,7 +1104,12 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         if (i < data.early or part.air != none or w.cycles[i].child != .absent) continue;
         if (part.scrapper != none or part.nest != null or part.momentum != none or part.sky != null or part.activation != null) continue;
         const t = m.tower(part.owner) orelse continue;
-        if (!t.mid_round or t.placed_round != m.number) continue;
+        // MorphMutator.Mutate (15e39d0) also installs new attacks.
+        const restored = slots.prior.items[i] == none and t.morph == null and slots.previous(t, 0x40000000, false) != null;
+        if (t.morph == null and !restored and (!t.mid_round or t.placed_round != m.number)) continue;
+        // Expiry occurs during a locked pass. The replacement enters
+        // the process list on the following frame.
+        if (restored) w.cycles[i].ready = @max(w.cycles[i].ready, m.tick +| 2);
         try w.process_list.register(.{ .child_weapon = i });
         w.cycles[i].child = .ready;
     };
@@ -1111,7 +1136,8 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     try @import("../economy/resupply.zig").bind(&w, m, old);
     for (m.towers.items) |*t| if (m.profile(t).hooks) |*pool| {
         const slot = @import("../towers/abilities/casting.zig").primary(w.data.weapons[0..w.data.firing], t.id) orelse return error.MissingHook;
-        var hooks = @import("../towers/grapple.zig").Manager{ .pool = pool, .slot = slot, .owner = t.id, .camo = t.camo };
+        const bound = try @import("../towers/grapple.zig").bind(m, &w, pool);
+        var hooks = @import("../towers/grapple.zig").Manager{ .pool = bound, .slot = slot, .owner = t.id, .camo = t.camo };
         if (old) |source| if (source.hooks) |prev| if (prev.owner == t.id) {
             hooks.ready = prev.ready;
             hooks.left = prev.left;
@@ -1128,6 +1154,13 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         if (part.controller and part.slot == 0 and cycle.chassis == null) {
             if (m.tower(part.owner)) |t| {
                 if (std.mem.eql(u8, d.shop[t.shop].name, "CaptainChurchill")) cycle.chassis = .{};
+                if (t.paragon != null and std.mem.eql(u8, d.shop[t.shop].name, "DartMonkey")) {
+                    // ChurchillBaseRotation.Process (1032f00) is also on
+                    // the Apex Plasma Master. Start from the prior display.
+                    const angle = if (slots.previous(t, 0, false)) |j| old.?.cycles[j].heading else 0;
+                    cycle.chassis = .{ .angle = angle };
+                    cycle.heading = angle;
+                }
             }
         }
         cycle.ordinary = @import("../towers/weapon.zig").ordinary(&w, i);

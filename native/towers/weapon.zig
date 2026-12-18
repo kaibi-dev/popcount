@@ -300,7 +300,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     const coating = if (w.variants != null) &world.data.allies[w.recipient].state else null;
     if (coating) |state| w.attack = w.variants.?[state.mask()];
     if (w.grave != model.none)
-        w.attack = world.data.graves[w.grave].attack(world.attack(w.attack).value(.levels), w.attack);
+        w.attack = @import("necro.zig").boosted(world, w);
     const a = world.attack(w.attack);
     if (a.value(.magus) != .any) {
         const manager = if (world.magus) |*q| q else return;
@@ -348,16 +348,16 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     else
         null;
     const animation_done = self.pending != null;
+    if (a.get(.undead)) |q| {
+        if (w.grave == model.none) return error.InvalidGrave;
+        return @import("necro.zig").emit(q, world, w, index, self);
+    }
     if ((if (animation_done) self.due else self.ready) > world.tick) return;
     // BananaPeelLimitProjectile.FilterEmission (f8fca0) and
     // ProjectilesCreated (f8fe50) consume picked objects, not dollars.
     const peels = if (w.peels != 0) @import("../economy/farmer.zig").ammo(world, w.owner) orelse return else null;
     if (peels) |remaining| if (remaining.* < w.peels) return;
     self.initialized = true;
-    if (a.get(.undead)) |q| {
-        if (w.grave == model.none) return error.InvalidGrave;
-        return @import("necro.zig").emit(q, world, w, index, self);
-    }
     if (a.value(.shark_launcher) and (self.drag != null or self.limited_until > world.tick or
         @import("shark.zig").traveling(world, w.owner))) return;
     if (a.getPtr(.carrier)) |cfg| if (@import("air/carrier.zig").limited(world, index, cfg.count)) return;
@@ -930,7 +930,8 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // GetEjectPosition (f40cb0) uses that rotation before aiming the
     // emitted projectile from the resulting position.
     const circular = a.airborne and world.data.aircraft[w.air].circle != null;
-    const side = ejectOffset(if (circular) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
+    const fixed_display = w.grave != model.none and world.data.graves[w.grave].prince;
+    const side = ejectOffset(if (fixed_display) .{ .y = 1 } else if (circular) Vec.forward(world.aircraft[w.air].angle) else dir, eject);
     // RandomTargetSpread.Emit (f3d0d0) passes its rotated marker to
     // BaseEmit directly. Without markers it uses the world eject point.
     const origin = if (a.get(.attack_origin)) |q| (if (q.eject) localOrigin(world, w, a) else w.pos) else w.pos;
@@ -951,7 +952,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     if (a.has(.spread) or a.count > 1 or a.rotation_offset != 0 or a.offset != 0 or (air_arc and a.flags.use_air_rotation)) {
         // ArcEmission.GetDirection (f27180) starts from the attack's
         // transform, independently of FireFromAirUnit's eject transform.
-        const facing = if (air_arc and (circular or a.flags.use_air_rotation)) world.aircraft[w.air].angle else if (air_arc and a.continuous) a.mount + a.bearing else rotation;
+        const facing = if (air_arc and (circular or a.flags.use_air_rotation)) world.aircraft[w.air].angle else if (air_arc and (a.continuous or fighter)) a.mount + a.bearing else rotation;
         dir = if (!a.flags.arc_emission and a.arc_step != 0 and a.has(.seek) and a.get(.seek).?.pursuit != null)
             Vec.forward(adoraBearing(facing, a.arc_step, a.count, i))
         else

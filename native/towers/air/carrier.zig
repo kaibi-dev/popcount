@@ -17,9 +17,25 @@ pub fn find(w: *const World, key: i64) ?u32 {
 }
 
 // SubTowerFilter.FilterEmission (fb8950) includes unexhausted projectiles.
-pub fn limited(w: *const World, index: u32, count: u32) bool {
+pub fn limited(w: *World, index: u32, count: u32) bool {
     const parent = w.data.weapons[index];
     var used: usize = 0;
+    const factory = &w.shot_factory;
+    var i: usize = 0;
+    while (i < factory.carriers.items.len) {
+        const r = factory.carriers.items[i];
+        if (r.owner == parent.owner and r.slot == parent.slot) {
+            const index_in_shots = if (r.projectile < factory.slots.items.len) factory.slots.items[r.projectile] else model.none;
+            if (r.generation != parent.generation or index_in_shots >= w.shots.items.len or
+                w.shots.items[index_in_shots].factory_slot != r.projectile)
+            {
+                _ = factory.carriers.swapRemove(i);
+                continue;
+            }
+            used += 1;
+        }
+        i += 1;
+    }
     for (w.cycles[w.data.firing..], w.data.weapons[w.data.firing..]) |*cycle, *slot| {
         if (slot.controller and cycle.plane != null and slot.owner == parent.owner and slot.slot == parent.slot) used += 1;
     }
@@ -42,6 +58,12 @@ pub fn create(w: *World, shot: *const Shot) !void {
     // Support may have become active since the launch. Bind the new
     // child against the current model, leaving the projectile unchanged.
     const cfg = w.attack(parent.attack).getPtr(.carrier) orelse return;
+    if (shot.factory_slot != model.none) try w.shot_factory.carriers.append(w.alloc, .{
+        .owner = parent.owner,
+        .slot = parent.slot,
+        .generation = parent.generation,
+        .projectile = shot.factory_slot,
+    });
     const first = w.cycles.len;
     const wing = w.aircraft.len;
     if (first + cfg.weapons.len > model.max_entities) return error.TooManyWeapons;
@@ -57,6 +79,16 @@ pub fn create(w: *World, shot: *const Shot) !void {
     };
     var setup = try cfg.config().setup(cfg.mode, shot.pos, cfg.range, &.{}, 0);
     setup.initial.height = shot.height + cfg.height;
+    // Tower.Initialise (d0d6c0) clears damage but retains pops.
+    // FighterMovement.Initialise (1051d70) clears the path but not its
+    // timer. Process (10521e0) steers toward zero until the next search.
+    if (w.process_list.retired_fighters) |pool| if (pool.owner == parent.owner) {
+        plane.pops = try pool.towers.take(w.alloc, w.tick) orelse 0;
+        if (try pool.pilots.take(w.alloc, w.tick)) |timer| {
+            setup.initial.pilot.?.timer = @intCast(timer);
+            setup.initial.destination = .{};
+        }
+    };
     const designs = try extend(air.Setup, w.alloc, w.data.aircraft, 1);
     const aircraft = try extend(air.State, w.alloc, w.aircraft, 1);
     designs[wing] = setup;

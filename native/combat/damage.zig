@@ -563,7 +563,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     };
     if (world.map_counters.len != 0 and cycle.pops != before)
         @import("../maps/map_fire.zig").popped(world, hit_position, @intCast(cycle.pops - before));
-    if (world.data.graves.len != 0 and cycle.pops != before)
+    if (world.data.graves.len != 0 and cycle.pops != before and world.process_list.necro_zone.contains(outgoing.id))
         @import("../towers/necro.zig").credit(world, hit_position, @intCast(cycle.pops - before));
     if (a.has(.trap) and shot != null) {
         const rate = if (a.get(.trap).?.scatter != null) 1 else world.data.pop_income;

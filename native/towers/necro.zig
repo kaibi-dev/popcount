@@ -43,6 +43,7 @@ fn assign(g: *Grave, world: *World, count: u32) u32 {
     }
     const excess = (g.total() + amount) -| g.capacity;
     g.buckets[g.decay] += amount - excess;
+    if (g.prince) world.process_list.prince_bonus = null;
     return excess;
 }
 
@@ -59,6 +60,16 @@ fn targetLane(g: *Grave, world: *const World) ?Lane {
         }
     }
     return null;
+}
+
+// Zoned.BehaviorCreated (29aa960) and Process (29ab3a0) notify
+// NecromancerZone.BloonEnter (107ba00) before the bloon moves.
+pub fn updateZone(world: *World, id: u32, pos: Vec) !void {
+    const members = &world.process_list.necro_zone;
+    for (world.data.graves) |*g| {
+        if (g.pos.sub(pos).len2() <= g.reach * g.reach) return members.put(world.alloc, id, {});
+    }
+    _ = members.remove(id);
 }
 
 // NecromancerZone.OnBloonDegrade runs once for the entire DamageResult.
@@ -85,16 +96,58 @@ pub fn credit(world: *World, pos: Vec, count: u32) void {
 
 pub const Wave = specs.Wave;
 
+// Only AssignRbeToTower (107b8f0) and the regular Emit (f38ba0)
+// refresh the mutators. A Prince wave can spend RBE without reducing
+// the current bonuses until the next such update.
+fn bonusRbe(world: *const World, g: *const Grave) u32 {
+    if (world.process_list.prince_bonus) |last| if (last.owner == g.owner) return last.rbe;
+    return g.total();
+}
+
+pub fn boosted(world: *const World, w: model.Weapon) u32 {
+    const g = &world.data.graves[w.grave];
+    const levels = world.attack(w.attack).value(.levels);
+    if (levels.len == 0) return w.attack;
+    return levels[@min(levels.len - 1, bonusRbe(world, g) / g.damage_unit)];
+}
+
+fn reload(g: *const Grave, a: *const model.Attack, prince: bool, rbe: u32) u32 {
+    if (prince) return a.period;
+    const rates = [_]f32{ 1, 0.9, 0.8, 0.7, 0.6, 0.5 };
+    const level = @min(g.rate_cap, rbe / g.rate_unit);
+    return @intFromFloat(@max(1, model.roundEven(a.rate * rates[level] * 60)));
+}
+
+// PrinceOfDarknessEmission.Emit (f3ad70) carries the charge into
+// the next bucket even after a partial deduction. Regular waves stop.
+fn spendPrince(buckets: *[4]u32, cost: u32) void {
+    var left = cost;
+    for (buckets) |*stored| {
+        if (left < stored.*) {
+            stored.* -= left;
+        } else {
+            left -= stored.*;
+            stored.* = 0;
+        }
+    }
+}
+
 pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !void {
     const g = &world.data.graves[w.grave];
     const total = g.total();
     if (total < q.minimum) return;
-    const target = targetLane(g, world) orelse return;
     const a = world.attack(w.attack);
+    const bonus = bonusRbe(world, g);
+    const period = reload(g, a, q.prince, bonus);
+    // CheckAfterChangingStoredRbe (f387c0) updates the rate mutator
+    // during a live reload. Weapon.Process tests the new deadline.
+    if (cycle.last_emission != 0) {
+        if (world.clock < cycle.last_emission + period) return;
+    } else if (world.tick < cycle.ready) return;
+    const target = targetLane(g, world) orelse return;
     var payload = w.attack;
     var count: u32 = 1;
     var remaining: u32 = 0;
-    var period = a.period;
     if (q.prince) {
         if (@as(f32, @floatFromInt(total)) >= @as(f32, @floatFromInt(g.capacity)) * 0.7) payload = a.value(.alternate);
     } else {
@@ -102,9 +155,6 @@ pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !
         count = @min(capacity, q.maximum);
         if (count > q.minimum) count = world.rng.between(q.minimum, count);
         remaining = capacity - count;
-        const rate = [_]f32{ 1, 0.9, 0.8, 0.7, 0.6, 0.5 };
-        const level = @min(g.rate_cap, total / g.rate_unit);
-        period = @intFromFloat(@max(1, model.roundEven(a.rate * rate[level] * 60)));
     }
     const attack = world.attack(payload);
     cycle.ready = world.tick +| period;
@@ -137,7 +187,10 @@ pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !
             .pos = pos,
             .origin = pos,
             .dir = .{ .y = 1 },
-            .ttl = attack.lifetime,
+            // TravelAlongPathModel.Recalculate (154fd40) rewrites the
+            // frame count from seconds when NecroRateMutator (f38490)
+            // updates the weapon after the zombie buff (10abca0).
+            .ttl = if (bonus >= g.rate_unit and g.rate_cap != 0 and attack.lifespan > 0) @intFromFloat(attack.lifespan * 60 + 0.5) else attack.lifetime,
             .height = cache.height(distance) + 20,
             .pierce = pierce,
             .step = attack.step,
@@ -145,8 +198,9 @@ pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !
             .motion = .{ .rail = .{ .path = target.path, .distance = distance, .offset = offset, .dz = 20, .reverse = true } },
         });
         world.next_shot += 1;
-        g.deduct(if (q.prince) @intFromFloat(pierce) else cost);
+        if (q.prince) spendPrince(&g.buckets, @intFromFloat(pierce)) else g.deduct(cost);
     }
+    if (g.prince) world.process_list.prince_bonus = if (q.prince) .{ .owner = g.owner, .rbe = bonus } else null;
     if (w.variants != null) world.data.allies[w.recipient].state.use();
 }
 
@@ -194,4 +248,10 @@ pub fn bind(world: *World, count: usize, old: ?*const World) !void {
         };
     }
     world.data.graves = graves;
+}
+
+test "Prince carries the remaining charge across decay buckets" {
+    var buckets = [4]u32{ 4, 0, 60, 36 };
+    spendPrince(&buckets, 20);
+    try std.testing.expectEqual([4]u32{ 0, 0, 44, 20 }, buckets);
 }

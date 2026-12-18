@@ -340,7 +340,7 @@ pub fn resolve(m: *Match) void {
             const p = m.profile(t);
             const chosen = Selection.choose(m, t);
             var reach = t.local_range;
-            t.camo = t.area_bonus.camo or (if (t.morph) |q| q.camo else p.camo or p.support.detect_camo);
+            t.camo = t.area_bonus.camo or (if (t.morph) |q| q.camo or p.camo else p.camo or p.support.detect_camo);
             for (m.abilities.grants.items) |g| if (g.applies(m, t) and (g.kind() == .takeAim or (g.kind() == .turbo and g.effect.turbo.camo) or (g.kind() == .zone and g.effect.zone.buff.kind == .visibility))) {
                 t.camo = true;
             };

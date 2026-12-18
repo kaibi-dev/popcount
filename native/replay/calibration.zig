@@ -255,7 +255,7 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         const t = m.tower(key) orelse return error.MissingTower;
         const d = m.data();
         errdefer std.log.err("recorded tower {d}, simulated tower {d}", .{ id, key });
-        if (!row.get("tower").is(d.shop[t.shop].name) or !row.get("model").is(m.profile(t).name)) return error.TowerModelMismatch;
+        if (!row.get("tower").is(d.shop[t.shop].name) or !row.get("model").is(m.modelName(t))) return error.TowerModelMismatch;
         try check("owner", d.player, try row.read(i64, "owner"));
         try check("tiers", t.tiers, try row.get("tiers").decode(a, [3]u32));
         if (private and (t.paragon != null or row.has("paragonDegree"))) {
@@ -397,16 +397,29 @@ test "upgrades and targeted abilities retire sacrificed towers and their permane
 const Pending = struct {
     tick: u32 = 0,
     victims: std.ArrayList(sim.Tower) = .empty,
+    planes: std.ArrayList(i64) = .empty,
     retired: evidence.Ids = .empty,
 
     fn capture(self: *Pending, a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, action: sim.Action) !void {
         if (action.op != @backingInt(sim.Op.paragon)) return;
         if (self.tick != m.tick) {
             self.victims.clearRetainingCapacity();
+            self.planes.clearRetainingCapacity();
             self.retired.clearRetainingCapacity();
             self.tick = m.tick;
         }
         const buyer = m.tower(action.id) orelse return error.UnknownRecordedTower;
+        // DestroyChildTowersOnUpgrade.TowerUpgraded (1047ec0) removes
+        // the buyer's fighters before the deferred sacrifice runs.
+        var children = ids.iterator();
+        while (children.next()) |item| {
+            const key = item.value_ptr.*;
+            if (key < carrier.Plane.base or key >= wards.Ward.base) continue;
+            const world = if (m.world) |*w| w else continue;
+            const i = carrier.find(world, key) orelse continue;
+            const plane = world.cycles[i].plane.?;
+            if (plane.reset and plane.parent == buyer.id) try self.planes.append(a, item.key_ptr.*);
+        }
         for (m.towers.items) |t| {
             if (t.id == buyer.id or t.shop != buyer.shop) continue;
             try self.victims.append(a, t);
@@ -431,6 +444,7 @@ const Pending = struct {
         try view.towers.appendSlice(a, self.victims.items);
         const keys = try a.create(evidence.Ids);
         keys.* = try ids.clone(a);
+        for (self.planes.items) |id| _ = keys.remove(id);
         var it = self.retired.iterator();
         while (it.next()) |item| {
             const slot = try keys.getOrPut(a, item.key_ptr.*);

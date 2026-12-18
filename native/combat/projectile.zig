@@ -187,10 +187,13 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
             enemy.?.pos.sub(p).rotation()
         else if (t.rotation or child.has(.projectile_fan))
             self.dir.rotation()
-        else if (child.arc_step != 0 and self.weapon < world.cycles.len)
-            world.cycles[self.weapon].heading
-        else
-            0;
+        else if (child.arc_step != 0 and self.weapon < world.cycles.len) blk: {
+            const weapon = world.data.weapons[self.weapon];
+            const source = world.attack(weapon.attack);
+            if (source.mount == 0) break :blk world.cycles[self.weapon].heading;
+            const main = @import("../towers/abilities/casting.zig").primary(world.data.weapons, weapon.owner) orelse self.weapon;
+            break :blk world.cycles[main].heading + source.mount;
+        } else 0;
         // CreateProjectileOnExpire.Expired (fca970) forwards the parent
         // bloon even when the child spawns at the projectile's position.
         const inherit = child.has(.bound) or (child.only_target and (a.follow_target or event == .expire));
@@ -409,8 +412,8 @@ fn checkSpecial(self: *Shot, world: *World) !void {
         }
         if (@import("../towers/heroes/corvus.zig").paused(world, self)) return;
     }
-    if (self.motion.hook) |*hook| {
-        _ = try @import("../towers/grapple.zig").advance(hook, world, self);
+    if (self.motion.hook != null) {
+        self.travel_due = true;
         return;
     }
     const a = world.attack(self.attack);
@@ -547,6 +550,11 @@ pub fn travel(self: *Shot, world: *World) !void {
 }
 
 fn travelSpecial(self: *Shot, world: *World) !void {
+    // LinearTravel.Process (ff1410) follows the live target transform.
+    if (self.motion.hook) |*hook| {
+        _ = try @import("../towers/grapple.zig").advance(hook, world, self);
+        return;
+    }
     // Lightning.Process runs in registration order. A target spawned
     // before the bolt has already moved when its position is sampled.
     if (world.attack(self.attack).get(.lightning)) |rule| {

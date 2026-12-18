@@ -471,7 +471,9 @@ pub const State = struct {
             if (!early and (s.shift != null or s.warcry != null)) return none;
             if (!early or s.pause_abilities) until = @max(until, s.pause);
             if (!early) if (s.run) |run| {
-                if (run.attack.replace and !run.attack.once and run.attack.phases.len == 0) until = @max(until, run.end);
+                // ActivateAttack.Process (112a930) unpauses the base
+                // attack after the replacement's last weapon turn.
+                if (run.attack.replace and !run.attack.once and run.attack.phases.len == 0) until = @max(until, run.end +| 1);
             };
         }
         return until;

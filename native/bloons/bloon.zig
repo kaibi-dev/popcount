@@ -168,6 +168,7 @@ fn inZone(b: *const Bloon, world: anytype, zone: model.Zone, prior: Layer) bool 
 // The factory registers each new entity at its own path position.
 // A shot can hit it before the next movement pass.
 pub fn enterZones(b: *Bloon, world: anytype) !void {
+    if (world.data.graves.len != 0) try @import("../towers/necro.zig").updateZone(world, b.id, b.pos);
     const prior = world.data.layers[b.layer];
     if (prior.grow_frames == 0) return;
     for (world.data.zones) |zone| {
@@ -176,6 +177,7 @@ pub fn enterZones(b: *Bloon, world: anytype) !void {
 }
 
 pub fn move(b: *Bloon, world: anytype) !bool {
+    if (world.data.graves.len != 0) try @import("../towers/necro.zig").updateZone(world, b.id, b.pos);
     if (b.psi != null) return true;
     const path = world.data.paths[b.path];
     if (b.landing != 0) {

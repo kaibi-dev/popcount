@@ -51,6 +51,14 @@ pub const State = struct {
     value: Investment,
     ready: u32,
     scale: Bonus,
+
+    pub fn weaponStart(p: *const State, a: *const @import("../catalog/model.zig").Attack, pending_flagship: bool) u32 {
+        if (a.has(.carrier) and pending_flagship) return 0;
+        if (a.has(.orbit_display) or a.has(.attack_origin)) return p.ready +| 1;
+        // ParagonTower.Process (10833a0) starts the sacrifice on the first
+        // pass after purchase. Weapons run before Finish on the expiry pass.
+        return p.ready +| 2;
+    }
 };
 
 pub const validate = specs.validate;
@@ -106,8 +114,31 @@ pub fn purchase(m: *Match, t: *Tower, paid: u32) !void {
     t.forest = null;
     t.tiers = .{ 6, 0, 0 };
     t.paragon = .{ .value = result, .ready = m.tick +| delay, .scale = m.data().degrees.?.bonus(result.degree) };
+    if (m.world) |*w| if (m.data().profiles[q.next].hooks != null) {
+        const Retired = @import("../sim/process.zig").Retired;
+        var timers: @import("std").ArrayList(u64) = .empty;
+        var pops: @import("std").ArrayList(u64) = .empty;
+        for (m.towers.items) |*other| {
+            if (other.id != id and other.shop == family) try pops.append(w.alloc, other.pops);
+        }
+        for (w.cycles, w.data.weapons) |cycle, slot| {
+            const plane = cycle.plane orelse continue;
+            if (!slot.controller or plane.parent != id or !plane.reset) continue;
+            try pops.append(w.alloc, plane.pops);
+            try timers.append(w.alloc, w.aircraft[slot.air].pilot.?.timer);
+        }
+        const retired = try w.alloc.create(@import("../sim/process.zig").RetiredFighters);
+        retired.* = .{
+            .owner = id,
+            .towers = try Retired.init(w.alloc, w.tick, pops.items),
+            .pilots = try Retired.init(w.alloc, w.tick, timers.items),
+        };
+        w.process_list.retired_fighters = retired;
+    };
     try m.configure(t, q.next, false);
-    t.worth += @floatCast(cost);
+    // TowerManager.UpgradeTower (e26990) debits the full transaction but
+    // adds only upgradeCost to the surviving tower's worth.
+    t.worth += q.cost;
     t.ready = @max(t.ready, t.paragon.?.ready);
     try m.abilities.bind(m, t, &.{});
     m.cash -= cost;

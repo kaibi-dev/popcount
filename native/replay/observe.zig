@@ -201,7 +201,7 @@ pub fn state(m: *Match) ![]const u8 {
             .id = t.id,
             .owner = d.player,
             .tower = d.shop[t.shop].name,
-            .model = p.name,
+            .model = m.modelName(t),
             .paragon = t.paragon,
             .paragonCost = if (@import("../towers/paragon.zig").offer(m, t)) |q| q.cost else null,
             .predictedDegree = if (@import("../towers/paragon.zig").offer(m, t)) |q| @import("../towers/paragon.zig").predict(m, t, q, 0).degree else null,

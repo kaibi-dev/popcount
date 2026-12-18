@@ -235,7 +235,7 @@ pub fn range(m: *const Match, t: *const Tower, raw: f32) f32 {
                 r *= q.village;
             },
             .ultra => |q| if (village(m, t)) {
-                for (0..g.count) |_| r *= q.village;
+                r *= stacked(q.village, g.count);
             },
             else => {},
         }
@@ -312,10 +312,23 @@ pub fn effects(m: *const Match, t: *const Tower, out: *variants.Effects, orbitin
                 try out.add(.takeAim, 1);
             },
             .overclock => |q| if (village(m, t)) try out.add(.rangeScale, q.village) else try out.add(.rate, q.rate),
-            .ultra => |q| for (0..g.count) |_| {
-                if (village(m, t)) try out.add(.rangeScale, q.village) else try out.add(.rate, q.rate);
-            },
+            .ultra => |q| if (village(m, t))
+                try out.add(.rangeScale, stacked(q.village, g.count))
+            else
+                try out.add(.rate, stacked(q.rate, g.count)),
             else => {},
         }
     }
+}
+
+// OverclockPermanentMutator.Mutate (15e87f0) combines stacks
+// additively before applying a single multiplier.
+fn stacked(multiplier: f32, count: u32) f32 {
+    return 1 + (multiplier - 1) * @as(f32, @floatFromInt(count));
+}
+
+test "two Ultraboost stacks shorten a three-second Overclock reload to 99 frames" {
+    const Rate = @import("timing.zig").Rate;
+    try std.testing.expectEqual(@as(u32, 99), Rate.fromSeconds(3 * @as(f32, 0.6) * stacked(0.96, 2)).period);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.15), stacked(1.015, 10), 0.000001);
 }

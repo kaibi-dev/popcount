@@ -47,7 +47,7 @@ pub fn emit(w: *World, slot: u32, attack: u32, lane: u32, distance: f32, hits: [
         .pierce = a.pierce,
         .step = a.step,
         .radius = a.radius,
-        .height = cache.height(d),
+        .height = cache.height(d) + 20,
         .motion = .{ .rail = .{ .path = lane, .distance = d, .offset = .{}, .dz = 0, .reverse = true } },
     };
     if (hits.len != 0) try shot.hits.appendSlice(w.alloc, hits);

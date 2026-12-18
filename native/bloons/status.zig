@@ -625,6 +625,10 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
 // OnDestroy (1324270) calls CheckTick on that outgoing model. The
 // damage task itself runs after the current split has been published.
 pub fn finishRemoved(world: *World, index: usize, outgoing: *const Bloon) anyerror!void {
+    return finishSplit(world, index, outgoing, world.bloons.items.len);
+}
+
+pub fn finishSplit(world: *World, index: usize, outgoing: *const Bloon, first_child: usize) anyerror!void {
     const survivors = world.bloons.items[index].effects;
     for (outgoing.effects) |e| {
         if (e.registration.order == 0) continue;
@@ -632,7 +636,14 @@ pub fn finishRemoved(world: *World, index: usize, outgoing: *const Bloon) anyerr
             if (kept.registration.order == e.registration.order) break;
         } else {
             if (world.data.effects[e.spec].event == .ProjectileOverTimeModel) {
+                // OnDestroy (135e540) emits against the outgoing layer.
+                // CreatedChildren (1362320) inherits its exclusion even though
+                // we publish the siblings before running this callback.
+                const start = world.created.items.len;
                 try finishTimed(world, outgoing, e);
+                for (world.created.items[start..]) |*shot| if (shot.hasHit(outgoing.id)) {
+                    for (world.bloons.items[first_child..]) |child| try shot.remember(world.alloc, child.id);
+                };
                 continue;
             }
             if (e.due == null or e.due.? > world.clock) continue;

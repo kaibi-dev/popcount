@@ -28,7 +28,11 @@ pub const Pattern = struct {
             var rank: u8 = if (q.near) 0 else 2;
             if (rank > best) continue;
             for (m.towers.items) |*other| {
-                if (shape.overlaps(q.location.pos, m.data().shop[other.shop].shape, other.pos)) {
+                // RandomPosition.CheckPositions (11077c0) asks Map.CanPlace
+                // about the live footprint, which grows on each sacrifice.
+                var obstacle = m.data().shop[other.shop].shape;
+                if (other.temple.count != 0) obstacle.radius = if (other.temple.count == 1) 20 else 25;
+                if (shape.overlaps(q.location.pos, obstacle, other.pos)) {
                     rank += 1;
                     break;
                 }

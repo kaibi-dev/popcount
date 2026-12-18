@@ -40,6 +40,21 @@ pub const Companion = struct {
             return child;
         };
         if (slot.orbit) |o| {
+            if (m.profile(t).magus != null) {
+                child.name = "DarkPhoenixV1";
+                child.mode = slot.mode;
+                // The orbit describes movement. DarkPhoenixV1 has a
+                // separate tower range and two weapons sharing one ID.
+                child.range = 50;
+                if (born < w.tick) child.pos = slot.pos.add(o.offset).add(w.cycles[index].orbit.scaled(o.radius));
+                for (w.data.weapons[0..w.data.firing], 0..) |other, j| {
+                    if (j == index or other.owner != slot.owner or other.orbit == null or w.cycles[j].companion.born != born) continue;
+                    child.index = @min(child.index, j);
+                    child.damage += w.cycles[j].companion.damage;
+                    child.pops += w.cycles[j].companion.pops;
+                }
+                return child;
+            }
             for (m.geraldo.units.items) |u| {
                 if (u.key != slot.slot or u.kind != .BottleHotSauce) continue;
                 child.key += 33;
@@ -57,6 +72,14 @@ pub const Companion = struct {
             child.key += @as(i64, (slot.slot % 0x100000) / 64) + (if (swarm) @as(i64, 16) else 0);
             if (swarm) child.range *= w.aircraft[slot.air].drone.range_scale;
             child.name = if (swarm) "DroneSwarmDrone" else "Drone";
+        } else if (t.temple.count != 0) {
+            child.name = "SpectreA";
+            child.mode = .Circle;
+            child.range = 1;
+            if (w.clock >= t.temple.until) for (m.profile(t).support.buffs) |buff| {
+                if (buff.kind == .range) child.range += buff.value;
+            };
+            child.camo = t.camo;
         } else if (m.profile(t).drones != null) {
             child.key += 32;
             child.name = if (slot.slot == @import("../subtower.zig").Phoenix.slot) "UCAVPerma" else "UCAV";

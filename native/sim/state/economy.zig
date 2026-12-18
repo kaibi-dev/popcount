@@ -1,3 +1,4 @@
+const none = @import("../../catalog/model.zig").none;
 const Input = @import("../../catalog/types/economy.zig").Input;
 const Pickup = @import("../../catalog/types/economy.zig").Pickup;
 const Loan = @import("../../catalog/types/economy.zig").Loan;
@@ -60,10 +61,10 @@ pub const Economy = struct {
     }
 
     pub fn pop(self: *Economy, world: *World, slot: u32, amount: f32) !void {
-        return self.creditPop(world, slot, false, amount);
+        return self.creditPop(world, slot, false, none, amount);
     }
 
-    pub fn creditPop(self: *Economy, world: *World, slot: u32, spirit: bool, amount: f32) !void {
+    pub fn creditPop(self: *Economy, world: *World, slot: u32, spirit: bool, sentry: u32, amount: f32) !void {
         if (amount == 0) return;
         const weapon = world.data.weapons[slot];
         if (!self.staging or weapon.sold or weapon.owner == 0) return self.receive(world, amount);
@@ -71,9 +72,13 @@ pub const Economy = struct {
         // parent, but each child tower owns a separate Tower.AddPoppedCash
         // (d08c40) float subtotal during Simulation.UpdateStagedCash (bfc570).
         const air = weapon.air;
-        const owner = if (world.cycles[slot].plane) |plane|
+        const owner = if (sentry != none)
+            -0x300000000 - @as(i64, sentry)
+        else if (world.cycles[slot].plane) |plane|
             plane.key
-        else if (spirit or (world.cycles[slot].companion.born != null and (weapon.orbit != null or air != @import("../../catalog/model.zig").none)))
+        else if (weapon.orbit != null and world.magus != null and world.magus.?.owner == weapon.owner)
+            -0x200000000 - weapon.owner
+        else if (spirit or (world.cycles[slot].companion.born != null and (weapon.orbit != null or air != none)))
             -0x100000000 - @as(i64, slot)
         else if (air < world.data.aircraft.len and world.data.aircraft[air].circle != null)
             -1 - @as(i64, air)

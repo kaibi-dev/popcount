@@ -64,20 +64,22 @@ pub const State = struct {
         for (c.pets) |p| {
             // ProcessLeashedTower (1026760) queries the spawner on first
             // process. Upgrades before that can replace its shuffled sites.
-            var pet = h.pets[p.path] orelse Pet{ .pos = t.pos, .height = t.terrain.height };
-            if (pet.deployed) continue;
-            if (p.path < 2) if (h.sites[p.path]) |locations| {
-                const options = try locations.targets(m, m.output.allocator());
-                if (options.len > 0) {
-                    const point = options[@intFromBool(options.len > 1)];
-                    pet.pos = point.pos;
-                    pet.height = point.height;
-                }
-            };
-            h.pets[p.path] = pet;
+            if (h.pets[p.path] == null) h.pets[p.path] = .{ .pos = t.pos, .height = t.terrain.height };
         }
     }
 };
+
+// Resolve positions only after all purchases have contributed blockers.
+// RandomPosition.GetTargets (111de80) advances its index before yielding.
+pub fn locate(m: *const Match, a: Allocator, state: *const State, path: u32, pet: *Pet) !void {
+    if (pet.deployed or path >= state.sites.len) return;
+    const sites = state.sites[path] orelse return;
+    const options = try sites.targets(m, a);
+    if (options.len == 0) return;
+    const point = options[@intFromBool(options.len > 1)];
+    pet.pos = point.pos;
+    pet.height = point.height;
+}
 
 fn contributes(m: *const Match, source: *const Tower, target: i64, path: u32) bool {
     var current = source;
@@ -229,7 +231,9 @@ pub fn nest(m: *const Match, t: *const Tower, a: Allocator, rules: falcon.Rules,
             if (q.pos.sub(drop.point).len2() < home.pos.sub(drop.point).len2()) home = q;
         }
     };
-    var initial = falcon.State{ .pos = .{ .x = std.math.clamp(t.pos.x, -150, 150), .y = std.math.clamp(t.pos.y - rules.offset, -116, 116) } };
+    // ProcessLeashedTower (1026760) creates the pet on the first pass.
+    // GyrfalconPattern.UpdateIdle (10f91b0) runs on the following pass.
+    var initial = falcon.State{ .cooldown = m.tick +| 2, .pos = .{ .x = std.math.clamp(t.pos.x, -150, 150), .y = std.math.clamp(t.pos.y - rules.offset, -116, 116) } };
     if (old) |w| {
         for (w.cycles, w.data.weapons) |cycle, slot| {
             if (slot.owner == t.id and cycle.bird != null) {

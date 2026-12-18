@@ -111,13 +111,16 @@ pub fn attachWind(world: *World, b: *Bloon, wind: Wind) !void {
     if (status.has(b, world, "Knockback")) try status.clear(world, b, &.{"Knockback"});
     // BuffBlowbackZoneModel.Mutator (156b2e0) multiplies both bounds.
     const low = wind.low * world.blowback;
-    var distance = low + world.rng.single() * (wind.high * world.blowback - low);
+    const high = wind.high * world.blowback;
+    // MoveWithWind.Attatched (135a3e0) treats an unbounded maximum
+    // as the current distance before sampling the displacement.
+    var distance = low + world.rng.single() * ((if (high > 99999) b.distance else high) - low);
     if (wind.tags & layer.tags != 0) distance *= wind.scale;
     b.altitude = @import("../bloons/geometry.zig").height(b, world);
     move(world, b, layer.radius, distance);
     // MoveWithWind.Attatched (135a3e0) changes distance now. Its
     // process delegate joins the next pass, after the bloon's Grow.
-    b.wind_step = if (wind.constant != 0) wind.constant else bloon.speedFrames(b, layer) * wind.speed;
+    b.wind_step = if (wind.constant != 0) wind.constant else layer.step * wind.speed;
     try world.process_list.winds.put(world.alloc, b.id, wind);
     try world.process_list.register(.{ .wind = b.id });
 }
@@ -126,7 +129,9 @@ pub fn attachWind(world: *World, b: *Bloon, wind: Wind) !void {
 // layer, including a regrowth or split since the wind was attached.
 pub fn advanceWind(world: *World, b: *Bloon, wind: Wind) bool {
     if (b.hp == 0 or b.wind_step == 0) return false;
-    b.wind_step = if (wind.constant != 0) wind.constant else bloon.speedFrames(b, world.data.layers[b.layer]) * wind.speed;
+    const speed = if (wind.constant != 0) wind.constant else bloon.speedFrames(b, world.data.layers[b.layer]) * wind.speed;
+    if (speed == 0) return true;
+    b.wind_step = speed;
     const target = world.data.paths[b.path].point(world.caches[b.path], b.distance);
     if (!bloon.approach(b, world, target, @import("../bloons/geometry.zig").trackHeight(b, world), b.wind_step, true)) return true;
     b.wind_step = 0;

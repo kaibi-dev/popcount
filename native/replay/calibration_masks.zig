@@ -8,6 +8,8 @@ const Ids = @import("evidence.zig").Ids;
 const decisions = @import("../actions/decisions.zig");
 const num = decisions.num;
 const towerSlot = @import("../actions/candidates.zig").towerSlot;
+const Leashed = @import("../sim/binding.zig").Leashed;
+const Plane = @import("../towers/air/carrier.zig").Plane;
 const Phoenix = @import("../towers/subtower.zig").Phoenix;
 
 pub fn checkChildTargets(row: Node, modes: []const @import("../catalog/model.zig").Target) !void {
@@ -147,7 +149,9 @@ pub fn check(a: std.mem.Allocator, m: *const sim.Match, ids: *const Ids, state: 
         const id = try row.read(i64, "id");
         const key = ids.get(id) orelse return error.UnknownRecordedTower;
         if (key >= @import("../towers/sentry.zig").key(0)) {
-            if (towerSlot(m, key) != null or try row.flag("canSell") or try row.flag("canAim") or
+            // Gyrfalcon is the repositionable bottom-path pet.
+            const aims = key >= Leashed.base and key < Plane.base and @mod(key - Leashed.base, 3) == 2;
+            if (towerSlot(m, key) != null or try row.flag("canSell") or try row.flag("canAim") != aims or
                 (try row.items("upgrades")).len != 0) return error.MaskTowerMismatch;
             continue;
         }

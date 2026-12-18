@@ -202,7 +202,7 @@ pub fn refreshRate(self: *Cycle, world: *const World, w: model.Weapon) void {
 // Only a stationary, bloon-targeting weapon can bypass fireAs on a range
 // miss. Special suppliers, controllers and off-hand pairs need their turn.
 pub fn ordinary(world: *const World, i: usize) bool {
-    if (world.cycles[i].chassis != null) return false;
+    if (world.cycles[i].chassis != null or @import("paragon.zig").tracks(world.attack(world.data.weapons[i].attack))) return false;
     const w = &world.data.weapons[i];
     const a = world.attack(w.attack);
     if (i < world.data.early or w.air != model.none or w.variants != null or w.nest != null or
@@ -287,6 +287,8 @@ pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !voi
         const point = world.bloons.items[j].pos.add(t.offset);
         if (attack.has(.rotate_air_unit) and w.controller) {
             @import("air/air.zig").faceTarget(world, w.*, attack, point);
+        } else if (@import("paragon.zig").tracks(attack)) {
+            if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main| world.cycles[main].heading = direction(world, w.*, point).rotation();
         } else if (attack.value(.use_main_rotation)) {
             self.heading = direction(world, w.*, point).rotation();
             if (w.scrapper != model.none) world.scrappers[w.scrapper].direction = Vec.forward(self.heading);
@@ -403,6 +405,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     self.initialized = true;
     if (a.value(.shark_launcher) and (self.drag != null or self.limited_until > world.tick or
         @import("shark.zig").traveling(world, w.owner))) return;
+    if (a.continuous and std.mem.eql(u8, a.attack_name, @import("temple.zig").launcher_name)) {
+        for (world.data.weapons[0..world.data.firing], 0..) |other, j| if (other.owner == w.owner and other.air != model.none and (world.cycles[j].companion.born orelse model.none) <= world.tick) return;
+    }
     if (a.getPtr(.carrier)) |cfg| if (@import("air/carrier.zig").limited(world, index, cfg.count)) return;
     if (a.get(.ward)) |ward| if (@import("abilities/ward.zig").limited(ward, world, w.owner)) return;
     if (a.get(.trap)) |trap| {
@@ -550,7 +555,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             world.cycles[j].tracked = if (target) |t| .{ .id = t.id, .offset = t.offset } else null;
             break;
         }
-    } else if (a.value(.use_main_rotation)) {
+    } else if (a.value(.use_main_rotation) or @import("paragon.zig").tracks(a)) {
         self.tracked = if (target) |t| .{ .id = t.id, .offset = t.offset } else null;
     }
     const selected = target orelse {
@@ -779,6 +784,12 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                 // before InstantDamageEmission.Process (f33bc0). Each
                 // Emit (f33870) overwrites the single pending projectile.
                 // Earlier projectiles remain in the collision factory.
+                if (lost_during_windup and payload.only_target and !payload.at_target) {
+                    shot.height = pending_target.last_z;
+                    shot.ttl = model.none;
+                    try world.addShot(shot);
+                    continue;
+                }
                 if (self.fraction > 1) {
                     try world.addShot(shot);
                     continue;
@@ -994,12 +1005,16 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // attacks on the same ground tower share that transform. A later
     // attack without RotateToTarget can still have a local eject offset.
     const toward = aimsFromEject(a);
-    const display = if (!a.airborne and (b.index != null or toward))
+    const deployed = slot < world.data.firing and world.attack(world.data.weapons[slot].attack).has(.deployment) and world.data.weapons[slot].attack != w.attack;
+    const display = if (!deployed and !a.airborne and (b.index != null or toward))
         @import("abilities/casting.zig").primary(world.data.weapons, w.owner)
     else
         null;
     const previous = if (!w.controller and display != null) world.cycles[display.?].heading else 0;
     var rotation: f32 = if (toward) previous else b.rotation orelse if (a.rotates or !world.cached) delta.rotation() else previous;
+    if (w.orbit != null and a.value(.magus) == .phoenix) {
+        rotation = world.cycles[slot].orbit.rotation() + 90;
+    }
     if (a.value(.use_main_rotation) and display != null) {
         const main = &world.cycles[display.?];
         // RotateToTarget.Process (110d630) lets a throwing main weapon
@@ -1021,6 +1036,10 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // RotateToTarget.ApplyRotation (110ce60) adds additionalRotation
     // in degrees. GetEjectPosition (f40cb0) rotates by that stored angle
     // once. Composing two unit vectors rounds the ejection point twice.
+    if (std.mem.indexOf(u8, a.attack_name, "BladeShooter") != null) rotation = 0;
+    if (a.continuous and std.mem.eql(u8, a.weapon_name, "WeaponModel_SabotageWeapon")) if (@import("abilities/casting.zig").primary(world.data.weapons, w.owner)) |main| {
+        rotation = world.cycles[main].heading;
+    };
     const mounted = rotation + a.mount;
     var dir = Vec.forward(mounted);
     if (a.has(.attack_origin) or (display != null and world.cycles[display.?].chassis != null)) {
@@ -1094,7 +1113,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // UseParentEject.EmitPosition (fbcd80) samples the display, even
     // after the target dies. SingleEmmisionTowardsTarget.GetDirection
     // (f3ea50) rotates the vector from that point before normalizing.
-    if (toward) {
+    if (toward or (companion_plane and a.flags.aim_at_bloon and a.has(.post_bearing) and b.index != null)) {
         dir = normalized(point.sub(pos).rotated(a.value(.post_bearing)));
     } else {
         // EmissionRotationOffBloonDirection (f2b5d0) uses the live center.
@@ -1154,7 +1173,7 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
         if (a.instantWrapper()) |instant| {
             // Direct hits start on the targeted circle. A fixed Instant
             // instead moves from the eject point on its first process turn.
-            if (!instant.fixed) {
+            if (!instant.fixed and !a.has(.deployment)) {
                 pos = point;
                 if (!instant.ignore_z) height = b.height;
             }

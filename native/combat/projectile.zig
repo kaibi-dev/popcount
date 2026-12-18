@@ -204,7 +204,7 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         else if ((child.arc_step != 0 or child.step == 0) and self.weapon < world.cycles.len) blk: {
             const weapon = world.data.weapons[self.weapon];
             const source = world.attack(weapon.attack);
-            if (source.mount == 0) break :blk world.cycles[self.weapon].heading;
+            if (source.mount == 0 and !std.mem.eql(u8, source.attack_name, "AttackModel_FlashBombAttack_")) break :blk world.cycles[self.weapon].heading;
             const main = @import("../towers/abilities/casting.zig").primary(world.data.weapons, weapon.owner) orelse self.weapon;
             break :blk world.cycles[main].heading + source.mount;
         } else 0;
@@ -224,6 +224,9 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
                 world.indexOf(ref.id);
             if (live) |i| target[0] = world.bloons.items[i].id;
         }
+        // CreateProjectileOnContact (fc89d0) gives the seeker its
+        // initial target before TrackTarget.Process searches again.
+        if (child.has(.seek) and t.kind == .contact and enemy != null) target[0] = enemy.?.id;
         if (t.kind == .grow and event == .blocker) p = p.sub(self.dir.scaled(a.blocker * 3));
         var radius = child.radius;
         var pierce = child.pierce;

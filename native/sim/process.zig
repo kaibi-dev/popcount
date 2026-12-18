@@ -80,6 +80,9 @@ pub const ProcessList = struct {
     effect_order: u64 = 0,
     winds: Effects(@import("../catalog/types/impact.zig").Wind) = .{},
     outside_track: std.ArrayList(u32) = .empty,
+    track_splits: bool = false,
+    split_start: Effects(u32) = .{},
+    orphan_lifts: Effects(u32) = .{},
     squeeze_immunity: Effects(u32) = .{},
     necro_zone: Effects(void) = .{},
     prince_bonus: ?struct { owner: i64, rbe: u32 } = null,
@@ -221,6 +224,9 @@ pub const ProcessList = struct {
             .effect_order = list.effect_order,
             .winds = try list.winds.clone(a),
             .outside_track = try list.outside_track.clone(a),
+            .track_splits = list.track_splits,
+            .split_start = try list.split_start.clone(a),
+            .orphan_lifts = try list.orphan_lifts.clone(a),
             .squeeze_immunity = try list.squeeze_immunity.clone(a),
             .necro_zone = try list.necro_zone.clone(a),
             .prince_bonus = list.prince_bonus,
@@ -299,6 +305,8 @@ pub const ProcessList = struct {
         for (list.active.items) |entry| {
             switch (entry) {
                 .bloon => |id| if (list.bloons.get(id) == null) {
+                    _ = list.split_start.remove(id);
+                    _ = list.orphan_lifts.remove(id);
                     _ = list.squeeze_immunity.remove(id);
                     _ = list.necro_zone.remove(id);
                     if (list.slow_zones.remove(id)) |removed| {

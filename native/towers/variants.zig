@@ -44,6 +44,8 @@ pub const Effects = struct {
 };
 
 pub const Change = struct {
+    spectre: bool = false,
+    avatar: ?u32 = null,
     scrap: ?f32 = null,
     grave: u32 = 0,
     local: ?f32 = null,
@@ -111,6 +113,11 @@ pub const Bank = struct {
         const original = bank.get(base, id).*;
         var v = original;
         var slots = Behavior.edit(original.behaviors);
+        if (change.avatar) |id_child| {
+            const children = try alloc.dupe(@import("../catalog/types/deployments.zig").Sentry.Design, slots.sentries);
+            children[0].attack = id_child;
+            slots.sentries = children;
+        }
         if (change.local) |reach| v.reach = reach;
         if (change.inherit) |eject| v.eject = eject;
         // ScrapProjectile.OnEmit (10014e0) snapshots storage. The mutator
@@ -436,13 +443,16 @@ pub const Bank = struct {
         if (slots.paired != none)
             slots.paired = try bank.derive(alloc, base, slots.paired, .{ .weapon = false, .reach = v.reach, .radius = change.paired_radius }, effects);
         if (slots.bonus_projectile) |*q| q.attack = try bank.derive(alloc, base, q.attack, child, effects);
+        // AlternateProjectile (f8e2f0) receives the range mutator
+        // on the alternate bomb. The primary dart keeps its own age.
+        if (change.spectre) v.lifetime = original.lifetime;
         if (slots.alternates.len > 0) {
             const options = try alloc.dupe(@import("timing.zig").Alternate, slots.alternates);
-            for (options) |*q| q.attack = try bank.derive(alloc, base, q.attack, .{ .weapon = false, .reach = v.reach }, effects);
+            for (options) |*q| q.attack = try bank.derive(alloc, base, q.attack, .{ .weapon = false, .reach = v.reach, .payload_range = change.spectre }, effects);
             slots.alternates = options;
         }
         if (slots.alternate != none)
-            slots.alternate = try bank.derive(alloc, base, slots.alternate, .{ .weapon = false, .reach = v.reach }, effects);
+            slots.alternate = try bank.derive(alloc, base, slots.alternate, .{ .weapon = false, .reach = v.reach, .payload_range = change.spectre }, effects);
         if (change.grave > 0) {
             var normal = change;
             normal.grave = 0;
@@ -675,4 +685,21 @@ test "derived behaviors are independent of the original and survive a bank clone
     try std.testing.expectEqual(2, derived.value(.freeze_scale));
     try std.testing.expectEqual(8, base[0].get(.dispersion).?);
     try std.testing.expect(!base[0].has(.freeze_scale));
+}
+
+test "Temple support extends Spectre bombs but keeps the dart flight time" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var bank = Bank{};
+    const dart = Attack{ .step = 1, .lifetime = 53, .lifespan = 0.875, .damage = 1, .pierce = 1, .radius = 1, .period = 9, .reach = 10, .camo = false, .sees_camo = false, .behaviors = &.{.{ .alternate = 1 }} };
+    var bomb = dart;
+    bomb.lifespan = 100.0 / 60.0;
+    bomb.lifetime = 100;
+    bomb.behaviors = &.{};
+    const base = [_]Attack{ dart, bomb };
+    const id = try bank.derive(arena.allocator(), &base, 0, .{ .spectre = true }, &.{.{ .kind = .range, .value = 0.2 }});
+    const primary = bank.get(&base, id);
+    try std.testing.expectEqual(53, primary.lifetime);
+    try std.testing.expectEqual(120, bank.get(&base, primary.value(.alternate)).lifetime);
+    try std.testing.expectEqual(100, base[1].lifetime);
 }

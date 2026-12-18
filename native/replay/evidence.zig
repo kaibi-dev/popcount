@@ -738,6 +738,7 @@ pub const Stream = struct {
         var companions: usize = 0;
         for (0..world.data.firing) |i| {
             const c = Companion.get(m, i) orelse continue;
+            if (c.index != i) continue;
             for (observed) |row| {
                 if (!std.mem.eql(u8, row.model, c.name) or ids.get(row.parent) != c.parent) continue;
                 if (ids.get(row.id)) |key| {
@@ -804,7 +805,7 @@ pub const Stream = struct {
                     break;
                 }
             }
-            if (!std.mem.startsWith(u8, child.model, "Sentry")) continue;
+            if (!std.mem.startsWith(u8, child.model, "Sentry") and !std.mem.eql(u8, child.model, "SunAvatarMini")) continue;
             const parent = ids.get(child.parent) orelse return error.UnknownSentryParent;
             const bound = ids.get(child.id);
             if (s.retired.contains(child.id)) return error.ReusedSentryId;
@@ -838,7 +839,7 @@ pub const Stream = struct {
         }
         for (units, matched) |unit, ok| {
             const name = world.attack(unit.spawner).value(.sentries)[unit.choice].name;
-            if (!ok and std.mem.startsWith(u8, name, "Sentry")) return error.SentryCountMismatch;
+            if (!ok and (std.mem.startsWith(u8, name, "Sentry") or std.mem.eql(u8, name, "SunAvatarMini"))) return error.SentryCountMismatch;
         }
         for (seen) |ok| if (!ok) return error.WardCountMismatch;
         if (companions != 0) return error.CompanionCountMismatch;

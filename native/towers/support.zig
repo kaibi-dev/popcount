@@ -479,7 +479,6 @@ pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants
     }
     try paragonSupport(t, m.profile(t).hero != null, false, &out);
     if (m.data().geraldo) |*shop| try t.items.apply(shop, &out);
-    try t.temple.effects(&out);
     if (t.freeze_scale != 1) try out.add(.freezeScale, t.freeze_scale);
     if (t.workshop.rate != 1) try out.add(.rateDivisor, t.workshop.rate);
     if (t.workshop.pierce != 0) try out.add(.pierce, t.workshop.pierce);
@@ -508,7 +507,9 @@ pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants
         const dist = t.pos.sub(source.pos).len2();
         const limit = source.range * source.range;
         switch (ally.kind) {
-            .shinobi => if (!source.pending_shinobi and dist <= limit and shinobi_count < ally.limit) {
+            // SelfStackingSupportCompounding.Attatched (10bc6b0)
+            // registers in source order on the first frame.
+            .shinobi => if ((!source.pending_shinobi or source.id <= t.id) and dist <= limit and shinobi_count < ally.limit) {
                 try out.add(.rate, ally.rate);
                 try out.append(.{ .kind = .pierceFromBase, .value = 1 - ally.rate, .shinobi = m.profile(t).weapons });
                 shinobi_count += 1;

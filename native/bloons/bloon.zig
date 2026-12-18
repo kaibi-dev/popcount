@@ -308,7 +308,15 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
         }
         b.squeeze_until = 0;
     }
-    if (b.lift != null) return true;
+    if (b.lift != null) {
+        // MoveWithAirUnit.Process (1359350) removes an unattached copy
+        // on its first process turn, after the bloon's movement pass.
+        if (world.process_list.orphan_lifts.get(b.id)) |until| if (world.tick >= until) {
+            _ = world.process_list.orphan_lifts.remove(b.id);
+            b.lift = null;
+        };
+        return true;
+    }
     if (b.trance) |*state| if (@import("../towers/heroes/trance.zig").move(state, b, world, layer.*)) return true;
     if (b.held_by != model.none) return true;
     if (b.wind_step > 0) {

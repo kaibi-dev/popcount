@@ -1,5 +1,7 @@
 //! The tier-six action has its own offer and investment calculation.
 //! TowerModel.paragonUpgrade is not an edge on a regular upgrade path.
+const std = @import("std");
+const Attack = @import("../catalog/model.zig").Attack;
 const specs = @import("../catalog/types/paragon.zig");
 const sim = @import("../sim/match.zig");
 const Match = sim.Match;
@@ -52,12 +54,15 @@ pub const State = struct {
     ready: u32,
     scale: Bonus,
 
-    pub fn weaponStart(p: *const State, a: *const @import("../catalog/model.zig").Attack, pending_flagship: bool) u32 {
+    pub fn weaponStart(p: *const State, a: *const Attack, pending_flagship: bool) u32 {
         if (a.has(.carrier) and pending_flagship) return 0;
-        // AddBehaviorsOrUpdateModels (12735f0) registers new airborne
-        // seekers after the sacrifice callback. The main gun keeps its slot.
-        if (a.has(.orbit_display) or a.has(.attack_origin) or
-            (a.airborne and a.has(.seek))) return p.ready +| 1;
+        // AddBehaviorsOrUpdateModels (12735f0) registers newly added secondary,
+        // airborne seeker, and orbit attacks after the sacrifice callback.
+        if (a.value(.magus) != .any or a.has(.orbit_display) or a.has(.attack_origin) or
+            (a.airborne and a.has(.seek)) or
+            std.mem.eql(u8, a.attack_name, "AttackModel_FlashBombAttack_") or
+            std.mem.eql(u8, a.attack_name, "AttackModel_SabotageAttack_") or
+            std.mem.eql(u8, a.attack_name, sticky)) return p.ready +| 1;
         // ParagonTower.Process (10833a0) starts the sacrifice on the first
         // pass after purchase. Weapons run before Finish on the expiry pass.
         return p.ready +| 2;
@@ -171,4 +176,25 @@ pub fn payload(m: *Match, t: *const Tower, id: u32) !u32 {
     });
     m.world.?.variants = m.bank.values.items;
     return variant;
+}
+
+const sticky = "AttackModel_StickyBombAttack_";
+
+// RotateToTarget.Process (110d630) turns the common display during
+// Sticky Bomb's reload. The other attacks read it before their own turn.
+pub fn tracks(a: *const Attack) bool {
+    return a.filter.moab == true and std.mem.eql(u8, a.attack_name, sticky);
+}
+
+test "Ascended Shadow starts secondary attacks before its inherited primary" {
+    const p = State{ .ready = 90, .value = .{}, .scale = undefined };
+    var a = Attack{ .step = 1, .lifetime = 10, .damage = 1, .pierce = 1, .radius = 1, .period = 10, .reach = 40, .camo = false, .sees_camo = false };
+    try std.testing.expectEqual(92, p.weaponStart(&a, false));
+    a.attack_name = sticky;
+    a.filter.moab = true;
+    try std.testing.expectEqual(91, p.weaponStart(&a, false));
+    try std.testing.expect(tracks(&a));
+    a.attack_name = "AttackModel_FlashBombAttack_";
+    try std.testing.expectEqual(91, p.weaponStart(&a, false));
+    try std.testing.expect(!tracks(&a));
 }

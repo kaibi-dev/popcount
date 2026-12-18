@@ -14,6 +14,7 @@ const none = model.none;
 const air = @import("../towers/air/air.zig");
 const scrap = @import("../towers/scrapper.zig");
 const comanche = @import("../towers/air/comanche.zig");
+const temple = @import("../towers/temple.zig");
 const subtower = @import("../towers/subtower.zig");
 const Momentum = @import("../towers/timing.zig").Momentum;
 const variants = @import("../towers/variants.zig");
@@ -183,7 +184,7 @@ const Slots = struct {
         var setup = try cfg.setup(mode, t.pos, t.range, points, delay);
         // AirUnit.Attatched (100c7d0) copies the parent transform. An
         // existing plane keeps its live transform across a rebind below.
-        if (setup.plane != null) setup.initial.height = t.terrain.height;
+        if (setup.plane != null) setup.initial.height = if (t.temple.count != 0) 250 else t.terrain.height;
         var previous_order: u64 = 0;
         if (old) |index| {
             const prior = s.source.?;
@@ -196,7 +197,7 @@ const Slots = struct {
                 // PathMovement.UpdatedModel (10a6a90) clears the supplier.
                 // FindCurrSupplier (10a4fd0) keeps phase but leaves the path
                 // until catch-up succeeds. Ordinary rebinds keep following.
-                if (setup.plane != null and ref.generation != t.generation and !state.taking_off)
+                if (setup.plane != null and t.temple.count == 0 and ref.generation != t.generation and !state.taking_off)
                     state.following = false;
                 if (delay == 0 and (prev.mode != mode or ref.guidance != t.guidance)) {
                     state.waypoint = 0;
@@ -328,7 +329,7 @@ const Slots = struct {
                 .pos = pos,
                 .air = wing_id,
                 .orbit = unit.orbit,
-                .not_before = if (t.paragon) |paragon| paragon.ready else 0,
+                .not_before = if (t.paragon) |paragon| paragon.ready +| @as(u32, if (unit.orbit != null) 1 else 0) else 0,
                 .muted_until = s.m.abilities.shutoff(t.id),
                 // AbilityCreateTower.Activate (1121710) places the
                 // air-based orbit at Z 250 independently of terrain.
@@ -403,22 +404,29 @@ const Slots = struct {
         if (t.paragon != null) {
             effects = try support.effectsFor(s.m, t);
         } else {
-            try t.temple.effects(&effects);
+            if (t.temple.count != 0) {
+                const scale = try temple.childEffects(s.m, t, &effects);
+                if (scale != 0) try effects.add(.range, scale);
+            }
             try t.temple.transform(false, &effects);
             if (t.trade.rate != 1) try effects.add(.rate, t.trade.rate);
         }
-        var base: u32 = 65536;
+        const spectre = t.temple.count != 0;
+        var base: u32 = temple.fleet_base;
         for (s.m.profile(t).fleet) |unit| {
             for (0..unit.count) |j| {
                 const old = s.previous(t, base, unit.reset);
-                const id = try s.wing(t, unit.aircraft, unit.mode, 1 + @as(u32, @intCast(j)) * unit.interval, old);
+                const id = try s.wing(t, unit.aircraft, unit.mode, if (spectre) 0 else 1 + @as(u32, @intCast(j)) * unit.interval, old);
                 for (unit.weapons, 0..) |part, i| {
                     const slot = base + @as(u32, @intCast(i));
                     const prior = s.previous(t, slot, unit.reset) orelse none;
                     if (prior != none) s.map[prior] = @intCast(s.list.items.len);
                     try s.prior.append(s.alloc, prior);
-                    const id_attack = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{}, effects.slice());
-                    try s.list.append(s.alloc, .{ .slot = slot, .generation = t.generation, .owner = t.id, .attack = id_attack, .not_before = if (t.paragon) |par| par.ready else 0, .gate = part.gate, .controller = i == 0, .mode = part.priority orelse if (p.sync_priority) t.mode orelse unit.mode else unit.mode, .pos = t.pos, .air = id, .height = t.terrain.height, .income = t.pop * s.income, .ready = 0 });
+                    const id_attack = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{ .spectre = spectre }, effects.slice());
+                    // CheckTempleCanFire (f93d40) suppresses the attack,
+                    // leaving an existing AirUnit free to keep moving.
+                    const muted = if (spectre) t.temple.until +| @as(u32, @intFromBool(old == null)) else 0;
+                    try s.list.append(s.alloc, .{ .slot = slot, .generation = t.generation, .owner = t.id, .attack = id_attack, .muted_until = muted, .not_before = if (t.paragon) |par| par.ready else 0, .gate = part.gate, .controller = i == 0, .mode = part.priority orelse if (p.sync_priority) t.mode orelse unit.mode else unit.mode, .pos = t.pos, .air = id, .height = t.terrain.height, .income = t.pop * s.income, .ready = 0 });
                 }
                 base += 64;
             }
@@ -510,12 +518,17 @@ const Slots = struct {
     // secondary attacks. New slots and unrelated replacements start fresh.
     fn continuation(s: *const Slots, t: *const Tower, key: u32, attack: *const model.Attack) ?*const @import("../towers/weapon.zig").Cycle {
         if (key == 0 or (t.temple.count == 0 and !attack.has(.mixture) and !attack.has(.supply))) return null;
+        if (t.temple.count != 0) {
+            const prior_world = s.source orelse return null;
+            for (prior_world.data.weapons[0..prior_world.data.firing], 0..) |prev, j| {
+                if (prev.owner == t.id and std.mem.eql(u8, prior_world.attack(prev.attack).attack_name, attack.attack_name)) return &prior_world.cycles[j];
+            }
+            return null;
+        }
         const previous_slot = s.previous(t, key, false) orelse return null;
         const old = s.source.?;
         const before = old.attack(old.data.weapons[previous_slot].attack);
-        if (t.temple.count != 0) {
-            if (!std.mem.eql(u8, attack.attack_name, before.attack_name)) return null;
-        } else if (attack.get(.mixture)) |recipe| {
+        if (attack.get(.mixture)) |recipe| {
             if (!before.has(.mixture) or recipe.acid != before.get(.mixture).?.acid) return null;
         } else if (!before.has(.supply) or !std.meta.eql(attack.get(.supply).?, before.get(.supply).?)) return null;
         return &old.cycles[previous_slot];
@@ -625,12 +638,21 @@ const Slots = struct {
                 part.attack = cfg.long orelse part.attack;
             };
             const attack = &input.attacks[part.attack];
+            if (t.temple.count != 0 and attack.airborne) {
+                if (p.fleet.len == 0) return error.InvalidTemple;
+                const launch = try temple.launcher(s.m, p.fleet[0].interval);
+                const old = s.previous(t, @intCast(i), false) orelse none;
+                try s.prior.append(a, if (old != none and s.source.?.data.weapons[old].attack == launch) old else none);
+                try s.list.append(a, .{ .owner = t.id, .generation = t.generation, .slot = @intCast(i), .attack = launch, .pos = t.pos, .height = t.terrain.height, .mode = .First, .income = t.pop * s.income, .ready = 0, .muted_until = t.temple.until });
+                continue;
+            }
             if ((attack.airborne and aircraft == none) or attack.has(.undead) and grave == none or
                 (attack.has(.capture) or attack.has(.scrap)) and machine == none or
                 (attack.has(.falcon) and t.handler == null)) return error.MissingController;
             const key: u32 = @intCast(i);
             const original = effects.count;
             defer effects.count = original;
+            if (i == 0) try t.temple.effects(&effects);
             try t.temple.transform(i == 0, &effects);
             var pos = t.pos;
             var height = t.terrain.height;
@@ -643,6 +665,7 @@ const Slots = struct {
                 if (pet.parent != null) {
                     muted = none;
                 } else {
+                    try @import("../towers/handler.zig").locate(s.m, a, t.handler.?, spec.path, pet);
                     pos = pet.pos;
                     height = pet.height;
                     if (attack.get(.falcon)) |rule| nest = try @import("../towers/handler.zig").nest(s.m, t, a, rule, s.source);
@@ -654,14 +677,29 @@ const Slots = struct {
                 if (pattern.slot == key) break try pattern.targets(s.m, a);
             } else &.{};
             var change: variants.Change = .{ .grave = levels };
-            if (part.local) change.local = s.m.data().profiles[t.profile].range;
+            if (part.local) change.local = p.range;
             if (part.inherit) change.inherit = input.attacks[p.weapons[0].attack].eject;
             for (p.support.links) |q| {
                 if (q.slot != key) continue;
                 if (q.paired) change.paired_radius = t.range + q.offset else change.radius = t.range + q.offset;
             }
+            if (t.temple.count != 0 and attack.value(.sentries).len != 0) {
+                var avatar: variants.Effects = .{};
+                const bonus = try temple.childEffects(s.m, t, &avatar);
+                const child_id = attack.value(.sentries)[0].attack;
+                const reach = input.attacks[child_id].reach;
+                change.avatar = try s.m.bank.derive(s.m.storage.allocator(), input.attacks, child_id, .{ .local = reach + reach * bonus }, avatar.slice());
+            }
             const derived = try s.m.bank.derive(s.m.storage.allocator(), input.attacks, part.attack, change, effects.slice());
-            const prior = s.previous(t, key, true) orelse none;
+            // A merge upgrades the live pet. Keep an outstanding throw
+            // on the same path, but never transfer it between pets.
+            var prior = s.previous(t, key, true) orelse none;
+            if (prior == none and p.handler != null and i < p.handler.?.pets.len) {
+                if (s.previous(t, key, false)) |prev| {
+                    const old = s.source.?.data.weapons[prev];
+                    if (std.mem.eql(u8, attack.attack_name, s.source.?.attack(old.attack).attack_name)) prior = prev;
+                }
+            }
             const continued = if (prior == none) s.continuation(t, key, attack) else null;
             const period = s.m.bank.get(input.attacks, derived).period;
             // Weapon.UpdatedModel (f43470) recalculates the rate. Process
@@ -882,7 +920,7 @@ const Slots = struct {
             const bird = c.bird;
             c.* = source.cycles[id];
             // At a new round the ground weapon precedes every new spawn.
-            if (s.m.ready_for_round and !s.m.active and world.data.weapons[index].air == none) c.child = .absent;
+            if (s.m.ready_for_round and !s.m.active and world.data.weapons[index].air == none and world.data.weapons[index].orbit == null) c.child = .absent;
             if (c.plane) |previous_plane| {
                 if (world.data.weapons[index].controller) {
                     c.plane = try s.alloc.create(@TypeOf(previous_plane.*));
@@ -1146,8 +1184,17 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     try w.weapon_order.includeActivated(a, w.data.weapons, data.early);
     try slots.cycles(&w);
     for (w.data.weapons[0..data.firing], 0..) |part, i| {
-        if (part.air == none or w.data.aircraft[part.air].plane == null or w.cycles[i].companion.born != null) continue;
+        if (part.orbit != null and w.attack(part.attack).value(.magus) == .phoenix) {
+            w.cycles[i].companion.born = part.not_before;
+            continue;
+        }
+        if (part.air == none or w.data.aircraft[part.air].plane == null) continue;
         const t = m.tower(part.owner) orelse continue;
+        if (t.temple.count != 0) {
+            temple.bindSpectre(&w, i);
+            continue;
+        }
+        if (w.cycles[i].companion.born != null) continue;
         if (m.profile(t).drones == null) continue;
         if (part.slot >= 0x10000000) {
             w.cycles[i].companion.born = w.tick;

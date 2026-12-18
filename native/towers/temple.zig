@@ -9,6 +9,49 @@ const Allocator = std.mem.Allocator;
 pub const Rule = @import("../catalog/types/temple.zig").Rule;
 pub const Spec = @import("../catalog/types/temple.zig").Spec;
 
+pub const fleet_base = 65536;
+
+// Simulation registers the permanent child on its first process pass.
+// On a later sacrifice the existing child precedes the new attack
+// mutators installed by ActOnSacrifice (106e1d0).
+pub fn bindSpectre(world: *@import("../sim/world.zig").World, index: usize) void {
+    const part = world.data.weapons[index];
+    const cycle = &world.cycles[index];
+    if (cycle.companion.born == null) {
+        cycle.companion.born = world.tick +| (part.muted_until -| world.clock);
+        return;
+    }
+    cycle.child = .absent;
+    const order = world.weapon_order.slots;
+    var after_main: ?usize = null;
+    for (order, 0..) |slot, k| {
+        if (slot == index) {
+            const at = after_main orelse return;
+            if (k > at) {
+                std.mem.copyBackwards(u32, order[at + 1 .. k + 1], order[at..k]);
+                order[at] = @intCast(index);
+            }
+            return;
+        }
+        const other = world.data.weapons[slot];
+        if (other.owner == part.owner and other.slot == 0) after_main = k + 1;
+    }
+}
+
+// PCAT stores the aircraft and its weapons in the squadron. Rebuild
+// the single-use launcher as a runtime attack in its mutator slot.
+pub const launcher_name = "AttackModel_SpectreSpawner_";
+pub fn launcher(m: *match.Match, interval: u32) !u32 {
+    const n = m.data().setup.attacks.len;
+    for (m.bank.values.items, 0..) |v, i| if (std.mem.eql(u8, v.attack_name, launcher_name) and v.period == interval) return @intCast(n + i);
+    const a = m.storage.allocator();
+    const index: u32 = @intCast(n + m.bank.values.items.len);
+    try m.bank.keys.append(a, .{ .base = graph.none, .change = .{}, .effects = &.{} });
+    errdefer _ = m.bank.keys.pop();
+    try m.bank.values.append(a, .{ .attack_name = launcher_name, .weapon_name = "WeaponModel_Weapon", .projectile_name = "ProjectileModel_Projectile", .step = 0, .lifetime = 1, .damage = 0, .pierce = 1, .radius = 0, .period = interval, .reach = 0, .camo = false, .sees_camo = false, .collidable = false, .continuous = true });
+    return index;
+}
+
 const Total = struct {
     category: u32 = 0,
     worth: f32 = 0,
@@ -30,25 +73,46 @@ const Stage = struct {
     // SortedListLite (25c0700, 25c0af0) at the equal-priority midpoint.
     // One AddAttack spans contiguous rules with the same cost gate.
     // Its weapons must stay in their original emission order.
-    fn appendWeapons(s: *const Stage, a: Allocator, out: *std.ArrayList(graph.Weapon)) !void {
+    fn appendWeapons(stages: []const Stage, a: Allocator, out: *std.ArrayList(graph.Weapon)) !void {
         var groups: std.ArrayList([]const Rule) = .empty;
         defer groups.deinit(a);
-        const rules = s.spec.rules;
-        var i: usize = 0;
-        while (i < rules.len) {
-            const start = i;
-            const r = &rules[i];
-            i += 1;
-            if (!s.accepts(r)) continue;
-            if (r.weapon != null) while (i < rules.len) : (i += 1) {
-                const next = rules[i];
-                if (next.weapon == null or next.category != r.category or
-                    next.minimum != r.minimum or next.maximum != r.maximum) break;
-            };
-            try groups.insert(a, groups.items.len / 2, rules[start..i]);
+        for (stages) |*s| {
+            const rules = s.spec.rules;
+            var i: usize = 0;
+            while (i < rules.len) {
+                const start = i;
+                const r = &rules[i];
+                i += 1;
+                if (!s.accepts(r)) continue;
+                if (r.weapon != null) while (i < rules.len) : (i += 1) {
+                    const next = rules[i];
+                    if (next.weapon == null or next.category != r.category or
+                        next.minimum != r.minimum or next.maximum != r.maximum) break;
+                };
+                // SortMutators (1073b30) orders descending. Stat mutations
+                // (e15320, e1e930) have priority 20, AddAttack (e143b0)
+                // has priority 5. Binary search stops at the first equal key.
+                var low: usize = 0;
+                var high = groups.items.len;
+                while (low < high) {
+                    const mid = low + (high - low - 1) / 2;
+                    const other = groups.items[mid][0];
+                    if ((other.modifier == null) == (r.modifier == null)) {
+                        low = mid;
+                        break;
+                    }
+                    if (other.modifier != null) low = mid + 1 else high = mid;
+                }
+                try groups.insert(a, low, rules[start..i]);
+            }
         }
         for (groups.items) |group| for (group) |r| {
             if (r.weapon) |w| try out.append(a, w);
+            if (r.carrier) |v| {
+                if (v.weapons.len == 0) return error.InvalidTemple;
+                // The airborne slot marks where binding inserts the launcher.
+                try out.append(a, .{ .attack = v.weapons[0].attack });
+            }
         };
     }
 
@@ -69,7 +133,7 @@ pub const State = struct {
     pending: bool = false,
     vengeful: bool = false,
 
-    pub fn upgrade(self: *State, m: *const match.Match, t: *const match.Tower, spec: *const Spec, ids: []i64) !usize {
+    pub fn upgrade(self: *State, m: *match.Match, t: *const match.Tower, spec: *const Spec, ids: []i64) !usize {
         const fresh = self.count == 0 or !std.mem.eql(u8, spec.name, self.stages[self.count - 1].spec.name);
         var n: usize = 0;
         if (fresh and self.last != m.clock) {
@@ -90,6 +154,16 @@ pub const State = struct {
                 }
                 ids[n] = other.id;
                 n += 1;
+            }
+            if (m.world) |*w| {
+                var i: usize = 0;
+                while (i < w.sentries.items.len) {
+                    const unit = w.sentries.items[i];
+                    const design = w.attack(unit.spawner).value(.sentries)[unit.choice];
+                    if (std.mem.eql(u8, design.name, "SunAvatarMini") and unit.pos.sub(t.pos).len2() < t.range * t.range) {
+                        _ = w.sentries.orderedRemove(i);
+                    } else i += 1;
+                }
             }
             std.sort.insertion(Total, &next.totals, {}, Total.higher);
             self.stages[self.count] = next;
@@ -139,8 +213,8 @@ pub const State = struct {
         try buffs.appendSlice(a, p.support.buffs);
         try zones.appendSlice(a, p.support.zones);
         try discounts.appendSlice(a, p.support.discounts);
+        try Stage.appendWeapons(self.stages[0..self.count], a, &weapons);
         for (self.stages[0..self.count]) |*stage| {
-            try stage.appendWeapons(a, &weapons);
             for (stage.spec.rules) |*rule| {
                 if (!stage.accepts(rule)) continue;
                 if (rule.carrier) |v| try fleet.append(a, v);
@@ -156,9 +230,6 @@ pub const State = struct {
         try self.effects(&changes);
         for (changes.slice()) |v| {
             if (v.kind == .rangeAdd) p.range += v.value;
-            if (v.kind == .brewRate) for (fleet.items) |*q| {
-                q.interval = @intFromFloat(@max(1, @import("../catalog/model.zig").roundEven(@as(f32, @floatFromInt(q.interval)) * (1 - v.value))));
-            };
         }
         p.weapons = weapons.items;
         p.fleet = fleet.items;
@@ -217,12 +288,25 @@ test "sacrifice inserts whole attacks, preserving weapon order and cost bounds" 
     stage.totals[2] = .{ .category = 4, .worth = 30000 };
     var weapons: std.ArrayList(graph.Weapon) = .empty;
     defer weapons.deinit(std.testing.allocator);
-    try stage.appendWeapons(std.testing.allocator, &weapons);
+    try Stage.appendWeapons(&.{stage}, std.testing.allocator, &weapons);
     try std.testing.expectEqual(3, weapons.items.len);
     for (weapons.items, [_]u32{ 3, 4, 2 }) |w, id| try std.testing.expectEqual(id, w.attack);
     weapons.clearRetainingCapacity();
     stage.totals[1].worth = 20001;
     stage.totals[2].worth = 30001;
-    try stage.appendWeapons(std.testing.allocator, &weapons);
+    try Stage.appendWeapons(&.{stage}, std.testing.allocator, &weapons);
     try std.testing.expectEqual(0, weapons.items.len);
+}
+
+// The summoned tower sees its parent's support aura. Sacrifice
+// modifiers already ran before AddAttack, so do not apply them again.
+pub fn childEffects(m: *const match.Match, t: *const match.Tower, effects: *variants.Effects) !f32 {
+    if (t.camo) try effects.add(.visibility, 1);
+    var range: f32 = 0;
+    for (m.profile(t).support.buffs) |buff| switch (buff.kind) {
+        .range => range += buff.value,
+        .rate, .damage, .pierce => try effects.add(buff.kind, buff.value),
+        else => {},
+    };
+    return range;
 }

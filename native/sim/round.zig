@@ -218,11 +218,17 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             try ability.fireSlot(self, i);
             continue;
         }
-        if (w.muted_until > self.clock) continue;
+        if (w.muted_until > self.clock) {
+            // AirUnit keeps following its route during the second sacrifice.
+            if (w.air != model.none and w.controller and (cycle.companion.born orelse model.none) < self.tick and
+                self.data.aircraft[w.air].plane != null) air.advance(&self.aircraft[w.air], self, w.*);
+            continue;
+        }
         if (self.tick < w.not_before) {
             // PathMovement.Process (10a57a0) keeps its own process slot
             // while ParagonTower.Process (10833a0) blocks the weapons.
-            if (w.controller and w.air != model.none and self.data.aircraft[w.air].plane != null)
+            if (w.controller and w.air != model.none and self.data.aircraft[w.air].plane != null and
+                (cycle.companion.born == null or cycle.companion.born.? < self.tick))
                 air.advance(&self.aircraft[w.air], self, w.*);
             const a = self.attack(w.attack);
             if (a.has(.supply)) try @import("../towers/supply.zig").prepare(&cycle.dispenser, self, w.*, a, i);
@@ -263,10 +269,14 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             if (try @import("../towers/air/drones.zig").initialize(self, i)) continue;
         }
         const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or (w.slot == 0 and self.data.aircraft[w.air].hover != null) or self.attack(w.attack).has(.rotate_air_unit));
+
         defer if (path_controller and (cycle.child == .absent or cycle.companion.born == null)) air.advance(&self.aircraft[w.air], self, w.*);
         // TowerCreateTower registers the permanent flyer during the
         // first pass. Mid-round purchases already have a process slot.
-        if (cycle.child != .absent or (w.air != model.none and self.data.aircraft[w.air].circle != null and
+        const new_spectre = path_controller and cycle.companion.born == self.tick and
+            w.slot >= @import("../towers/temple.zig").fleet_base and w.slot < @import("../towers/subtower.zig").Phoenix.slot;
+        const dark_phoenix = w.orbit != null and self.attack(w.attack).value(.magus) == .phoenix;
+        if (cycle.child != .absent or new_spectre or dark_phoenix or (w.air != model.none and self.data.aircraft[w.air].circle != null and
             @import("../towers/subtower.zig").Phoenix.owns(w.*)))
         {
             if (cycle.child == .absent) try self.process_list.register(.{ .child_weapon = i });

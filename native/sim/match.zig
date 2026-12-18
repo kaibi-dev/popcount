@@ -571,7 +571,9 @@ pub const Match = struct {
                 const run = s.run orelse continue;
                 for (run.attack.group) |part| if (run.attack.once and m.data().setup.attacks[part.attack].sees_camo) return true;
             }
-            return t.camo or (t.morph == null and m.profile(t).secondary_camo);
+            // Tower.CanTargetCamo (d09410) checks the attack filter.
+            // Archmage's Shimmer sees camo without granting detection.
+            return t.camo or (t.morph == null and m.profile(t).secondary_camo and !(t.tiers[0] == 5 and std.mem.eql(u8, m.data().shop[t.shop].name, "WizardMonkey")));
         }
         for (m.profile(t).support.buffs) |buff| if (buff.kind == .visibility) return true;
         return false;
@@ -1239,8 +1241,11 @@ pub const Match = struct {
                 if (slot.generation == t.generation and slot.slot < pets.len) {
                     const pet = &h.pets[pets[slot.slot].path].?;
                     pet.deployed = true;
-                    pet.damage += cycle.damage;
-                    pet.pops += cycle.pops;
+                    // GyrfalconPattern.DamageBloon (10f49e0) uses parentTower.
+                    if (cycle.bird == null) {
+                        pet.damage += cycle.damage;
+                        pet.pops += cycle.pops;
+                    }
                 }
             }
             if (cycle.companion.born != null and (slot.orbit != null or slot.air != none)) {

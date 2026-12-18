@@ -432,6 +432,9 @@ pub fn advance(self: *Motion, shot: *Shot, world: *World, a: *const Attack) void
         // BaseEmit (f2dd80) derives EjectRotation from Direction.
         // FollowPath rotates by that stored angle, rounding once more.
         shot.pos = shot.origin.add(point.rotated(shot.dir.rotation()));
+        // Golden Glaives run TravelStrait (101c890) as well as
+        // FollowPath.ProcessFrame (fe3810) before retargeting.
+        if (a.has(.bounce)) shot.pos = shot.pos.add(shot.dir.scaled(shot.step));
         return;
     }
     // TravelStrait.Process (101c890) expires before translation.

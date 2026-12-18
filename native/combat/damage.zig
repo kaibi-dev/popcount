@@ -222,7 +222,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
     // Wind.Collide (101ddd0) checks IsBloonValidForPushback (12f28a0)
     // and samples even a zero chance before a lethal hit removes the layer.
     const winds = a.value(.winds);
-    const wind_first = base == 0 or (winds.len != 0 and winds[0].chance == 0);
+    const wind_first = base == 0 or (winds.len != 0 and (winds[0].chance == 0 or winds[0].high > 99999 and winds[0].low == 0));
     if (wind_first) for (winds) |wind| try @import("impact.zig").blow(world, b, wind);
     try status.clear(world, b, a.remove);
     const collector = world.data.weapons[shot.weapon].scrapper;
@@ -391,7 +391,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     // CreditPopsToParentTower.OnBloonDamaged (1044910) forwards
     // non-regrow damage only. OnDestroy (1044a40) clears the parent
     // binding, so lingering shots can still hit but cannot credit it.
-    defer if (shot) |projectile| {
+    defer if (shot) |projectile| credit: {
         if (projectile.sentry != model.none) {
             for (world.sentries.items) |*unit| {
                 if (unit.id != projectile.sentry) continue;
@@ -399,6 +399,8 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
                 // Bloon.Degrade (12f0160) also credits numOfDegrades to
                 // the live tower's parent, independently of damage credit.
                 unit.pops += cycle.pops - before;
+                const child = world.attack(unit.spawner).value(.sentries)[unit.choice];
+                if (@import("std").mem.eql(u8, child.name, "SunAvatarMini")) break :credit;
                 break;
             } else {
                 cycle.damage = dealt;
@@ -492,7 +494,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
         for (0..layer.children.len) |k| {
             const i = if (carry == 0) k else layer.children.len - 1 - k;
             const child_id = layer.children[i];
-            if (i != 0 and original.lift != null) {
+            if (i != 0 and original.lift != null and (!repeated or carry == 0)) {
                 // UpdateDamageResult(blockSpawnChildren) strips extra states
                 // while paying their total layer and health rewards.
                 const extra = world.data.layers[child_id];
@@ -512,6 +514,21 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
                 try bloon.degrade(&world.bloons.items[task.index], world, child_id, false);
                 if (carry > 0) work.current = .{ .index = task.index, .damage = carry };
             }
+        }
+    }
+    // UpdateDamageResult (1308e40) collapses the surviving states
+    // after distributing the hit, including a regrown split.
+    if (outgoing.lift != null and regrown_origin) {
+        for (world.bloons.items[first_child..]) |*child| {
+            if (child.hp == 0) continue;
+            const extra = world.data.layers[child.layer];
+            cycle.pops += extra.total_layers;
+            if (!child.unpaid and extra.number < source.number -| outgoing.restored) {
+                cycle.damage += child.hp + extra.below;
+                cash += extra.total_cash;
+                paid += extra.total_layers;
+            }
+            child.hp = 0;
         }
     }
     // RecieveDamage (12f43d0) passes damageUsed to OnBloonDamaged
@@ -541,6 +558,13 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             end += 1;
         }
         world.bloons.items.len = end;
+    }
+    // Bloon.Degrade (12f0160) clears childrenCreatedOut, even on a
+    // nonlethal hit. Subsequent attachments cascade only to this split.
+    if (world.process_list.track_splits) {
+        if (first_child < world.bloons.items.len) {
+            try world.process_list.split_start.put(world.alloc, outgoing.id, world.bloons.items[first_child].id);
+        } else _ = world.process_list.split_start.remove(outgoing.id);
     }
     // SpawnChildren.CreatedChildren (1362320) returns immediately for
     // zero final states. The stepper's intermediate layers never replace
@@ -588,7 +612,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     }
     // DistributeCash.PostDegrade (1328e30) scales the complete damage
     // result by round income before applying Syphon Funding, then Trojan.
-    try world.economy.creditPop(world, slot, spirit, cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier);
+    try world.economy.creditPop(world, slot, spirit, if (shot) |s| s.sentry else model.none, cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier);
     var payout: f64 = 0;
     // ProjectileCreateShieldOnPop.OnBloonDegrade (ff7b20) pays for
     // degrades rather than damage, capped independently of mana shield.
@@ -626,7 +650,7 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
     }
     if (payout != 0) world.economy.receive(world, payout);
     if (cycle.pops != before and rewards.len != 0 and world.bloons.items[target].hp != 0)
-        try status.finishRemoved(world, target, &outgoing);
+        try status.finishSplit(world, target, &outgoing, first_child);
 }
 
 // SpawnChildren.CreatedChildren (1362320) reuses the first survivor and
@@ -661,7 +685,9 @@ fn spread(world: *World, target: usize, first_child: usize) void {
         child.distance = @max(0, child.distance - order * gap);
         const path = world.data.paths[child.path];
         const layer = world.data.layers[child.layer];
-        child.altitude = null;
+        // CreatedChildren (1362320) restores all three coordinates
+        // after SetPath when the parent was carried off the track.
+        child.altitude = if (child.offTrack()) world.bloons.items[target].altitude else null;
         if (!child.offTrack()) child.pos = path.point(world.caches[child.path], child.distance);
         if (layer.circles.len != 0) {
             child.orient(path.heading(child.distance));

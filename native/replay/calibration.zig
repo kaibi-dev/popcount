@@ -148,7 +148,10 @@ fn checkChild(a: Allocator, m: *const sim.Match, row: Node, name: Text, unit: an
     try check("y", unit.pos.y, try row.read(f32, "y"));
     try check("range", if (comptime @hasField(@TypeOf(unit.*), "range")) unit.range else attack.reach, try row.read(f32, "range"));
     try check("camo", attack.camo, try row.flag("camo"));
-    try check("target", mode, try row.read(@import("../catalog/model.zig").Target, "target"));
+    // GyrfalconPattern.GetName (10f53c0) reports the flight controller.
+    if (std.mem.eql(u8, name, "Gyrfalcon")) {
+        if (!row.get("target").is(name)) return error.TargetModeMismatch;
+    } else try check("target", mode, try row.read(@import("../catalog/model.zig").Target, "target"));
     for ([_]Text{ "worth", "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));
 }
 
@@ -164,10 +167,9 @@ fn boundaryPet(m: *const sim.Match, key: i64) ?Leashed {
     const t = m.tower(owner) orelse return null;
     const h = t.handler orelse return null;
     const pet = if (h.pets[path]) |*p| p else return null;
-    if (pet.parent == null) return null;
     const pets = m.profile(t).handler.?.pets;
     for (world.data.weapons[0..world.data.firing]) |*weapon| {
-        if (weapon.owner != owner or weapon.generation != t.generation or weapon.slot >= pets.len or pets[weapon.slot].path != path) continue;
+        if (weapon.owner != owner or weapon.slot >= pets.len or pets[weapon.slot].path != path) continue;
         return .{ .key = key, .path = path, .name = Leashed.names[path], .pet = pet, .weapon = weapon };
     }
     return null;
@@ -218,10 +220,11 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         if (key >= Companion.base) {
             const c = Companion.find(m, key) orelse return error.MissingCompanion;
             const sauce = std.mem.startsWith(u8, c.name, "HotSauceCreature");
-            const family = if (sauce) "HotSauceCreature" else if (std.mem.eql(u8, c.name, "SpiritTower")) "Spirit-Tower" else if (std.mem.eql(u8, c.name, "DroneSwarmDrone")) "Drone" else if (std.mem.eql(u8, c.name, "UCAVPerma")) "UCAV" else c.name;
+            const dark = std.mem.eql(u8, c.name, "DarkPhoenixV1");
+            const family = if (dark) "DarkPhoenix" else if (sauce) "HotSauceCreature" else if (std.mem.eql(u8, c.name, "SpiritTower")) "Spirit-Tower" else if (std.mem.eql(u8, c.name, "DroneSwarmDrone")) "Drone" else if (std.mem.eql(u8, c.name, "UCAVPerma")) "UCAV" else c.name;
             if (!row.get("model").is(c.name) or !row.get("tower").is(family)) return error.TowerModelMismatch;
             try check("owner", m.data().player, try row.read(i64, "owner"));
-            try check("tiers", [3]u32{ if (sauce) (if (std.mem.endsWith(u8, c.name, "V2")) @as(u32, 2) else 1) else 0, 0, 0 }, try row.get("tiers").decode(a, [3]u32));
+            try check("tiers", [3]u32{ if (dark) 1 else if (sauce) (if (std.mem.endsWith(u8, c.name, "V2")) @as(u32, 2) else 1) else 0, 0, 0 }, try row.get("tiers").decode(a, [3]u32));
             try check("x", c.pos.x, try row.read(f32, "x"));
             try check("y", c.pos.y, try row.read(f32, "y"));
             try check("damageDealt", c.damage, try row.read(u64, "damageDealt"));
@@ -257,7 +260,9 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
         }
         if (key >= Leashed.base) {
             const child = boundaryPet(m, key) orelse return error.MissingPet;
-            try checkChild(a, m, row, child.name, child.pet, child.weapon.attack, child.weapon.mode);
+            const owner = m.tower(child.weapon.owner) orelse return error.MissingPet;
+            const attack = if (child.weapon.generation == owner.generation) child.weapon.attack else m.profile(owner).weapons[child.weapon.slot].attack;
+            try checkChild(a, m, row, child.name, child.pet, attack, child.weapon.mode);
             continue;
         }
         if (key >= sentry.key(0)) {
@@ -399,6 +404,14 @@ fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Deci
             var it = ids.iterator();
             while (it.next()) |item| {
                 const key = item.value_ptr.*;
+                if (command.op == .upgrade and key >= sentry.key(0) and key < Leashed.base) {
+                    if (m.world) |*w| {
+                        for (w.sentries.items) |unit| {
+                            if (sentry.key(unit.id) == key) break;
+                        } else _ = ids.remove(item.key_ptr.*);
+                    }
+                    continue;
+                }
                 if (key >= Phoenix.summon_base) continue;
                 const owner = if (key >= Phoenix.id(0)) key - Phoenix.id(0) else key;
                 if (m.tower(owner) == null) _ = ids.remove(item.key_ptr.*);

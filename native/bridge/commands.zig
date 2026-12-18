@@ -41,7 +41,7 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         .item => &.{ "item", "x", "y" },
         .cursor => &.{ "x", "y" },
         .aim => &.{ "id", "points", "x", "y" },
-        .ability => &.{ "id", "target", "points", "x", "y" },
+        .ability => &.{ "id", "tower", "name", "target", "points", "x", "y" },
     };
     for (try q.keys()) |key| {
         if (eq(key, "op")) continue;
@@ -50,7 +50,16 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         } else return error.UnexpectedArguments;
     }
     switch (op) {
-        .sell, .upgrade, .level, .target, .gizmo, .remove, .ability, .aim => _ = try q.read(u32, "id"),
+        .sell, .upgrade, .level, .target, .gizmo, .remove, .aim => _ = try q.read(u32, "id"),
+        .ability => {
+            if (q.has("id")) {
+                if (q.has("tower") or q.has("name")) return error.UnexpectedArguments;
+                _ = try q.read(u32, "id");
+            } else {
+                _ = try q.read(u32, "tower");
+                if (q.has("name")) try name(q, "name");
+            }
+        },
         .collect => if (q.has("id")) {
             _ = try q.read(u32, "id");
         },
@@ -133,8 +142,13 @@ pub const Timed = struct {
             } else return false;
         }
         if (!self.wait_ready or !self.action.get("op").is("ability")) return true;
+        if (!self.action.has("id")) return true;
         const row = try tools.id(s.get("abilities"), try self.action.read(u32, "id")) orelse return error.UnknownAbility;
         return row.read(bool, "usable");
+    }
+
+    pub fn abilityTowerField(self: Timed) !bool {
+        return try self.action.read(Op, "op") == .ability and self.action.has("tower");
     }
 };
 
@@ -204,6 +218,10 @@ pub fn program(a: Allocator, input: Node, first: u32, last: u32) ![]const Timed 
             if (step.action.get("op").is("place")) placed += 1;
             if (try step.placementField()) |field| {
                 const ordinal = try step.action.read(u32, field);
+                if (ordinal == 0 or ordinal > placed) return error.UnknownPlacement;
+            }
+            if (try step.abilityTowerField()) {
+                const ordinal = try step.action.read(u32, "tower");
                 if (ordinal == 0 or ordinal > placed) return error.UnknownPlacement;
             }
             orders.appendAssumeCapacity(step);

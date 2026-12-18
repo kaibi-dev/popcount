@@ -14,7 +14,8 @@ python tools/gate.py --cross   # Parallel x86_64-linux-gnu, aarch64-linux-gnu, a
 
 | Suite | Verified Result | Replay Time (Native Parallel) | Scope |
 | --- | ---: | ---: | --- |
-| `strict` (PCAT 117) | **54 / 54 (100%)** | **1.78s** (was 27.3s) | All 54 complete Round-500 Cubism internal-level captures |
+| `strict` (PCAT 117) | **54 / 54 (100%)** | **1.73s** (was 27.3s) | All 54 complete Round-500 Cubism internal-level captures |
+| `parity_v2` (PCAT 117) | **12 / 12 (100%)** | **~1.1s** | Psi hero (r500 & lvl 20 r60–63), multi-tower buff pairs (Alch+Ninja, Shinobi, Drums overlap, Village MIB, Sniper/Dart target+upgrade), uncovered singles |
 | `strict_legacy116` (PCAT 116) | **47 / 54** | **1.74s** (was 21.9s) | Legacy PCAT 116 backward-compatibility check |
 | `alltimers` | **30 / 30** | **5.37s** (was 37.1s) | Original 30 trace/frame regressions |
 | `age104` | **30 / 30** | **6.25s** (was 41.4s) | Same 30 cases on rebuilt catalogs |

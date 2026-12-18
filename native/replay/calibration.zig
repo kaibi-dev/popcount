@@ -226,6 +226,100 @@ fn recordPurchase(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: 
     try ids.put(a, added orelse return error.MissingPurchase, m.next_id - 1);
 }
 
+fn bindAbility(m: *const sim.Match, ids: *const evidence.Ids, state: Node, recorded_id: i64) !i64 {
+    const list = try state.items("abilities");
+    var rec_tower: ?i64 = null;
+    var ability_name: ?Text = null;
+    for (list) |row| {
+        if (try row.read(i64, "id") == recorded_id) {
+            rec_tower = try row.read(i64, "tower");
+            ability_name = try row.str("name");
+            break;
+        }
+    }
+    const tower = rec_tower orelse return error.UnknownRecordedAbility;
+    const name = ability_name orelse return error.UnknownRecordedAbility;
+    var rank: usize = 0;
+    for (list) |row| {
+        const id = try row.read(i64, "id");
+        if (id == recorded_id) break;
+        if (try row.read(i64, "tower") == tower and row.get("name").is(name)) rank += 1;
+    }
+    const sim_tower = ids.get(tower) orelse return error.UnknownRecordedTower;
+    var seen: usize = 0;
+    for (m.abilities.slots.items) |slot| {
+        if (slot.owner != sim_tower or !std.mem.eql(u8, slot.spec.name, name)) continue;
+        if (seen == rank) return slot.id;
+        seen += 1;
+    }
+    return error.MissingAbility;
+}
+
+fn resolveAction(m: *const sim.Match, ids: *const evidence.Ids, state: Node, command: Decision) !sim.Action {
+    var action = try command.action(m.data());
+    if (command.op == .ability) {
+        action.id = try bindAbility(m, ids, state, command.id orelse return error.UnknownRecordedAbility);
+    } else if (command.id) |id| {
+        action.id = ids.get(id) orelse return error.UnknownRecordedTower;
+    }
+    if (command.target) |target| {
+        action.target = ids.get(target) orelse return error.UnknownRecordedTower;
+    }
+    return action;
+}
+
+fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Decision, after: Node) !void {
+    switch (command.op) {
+        .place => try recordPurchase(a, m, ids, after),
+        .sell => {
+            const child = Phoenix.id(ids.get(command.id.?).?);
+            _ = ids.remove(command.id.?);
+            var it = ids.iterator();
+            while (it.next()) |item| if (item.value_ptr.* == child) {
+                _ = ids.remove(item.key_ptr.*);
+                break;
+            };
+        },
+        else => {},
+    }
+}
+
+const DuringRunner = struct {
+    a: Allocator,
+    m: *sim.Match,
+    ids: *evidence.Ids,
+    state: *Node,
+    events: []const Node,
+    index: usize = 0,
+    private: bool,
+    base_delta: i64,
+
+    fn hook(self: *DuringRunner) evidence.Hook {
+        return .{ .ctx = self, .at = applyAt };
+    }
+
+    fn applyAt(ctx: *anyopaque, tick: u32) !void {
+        const self: *DuringRunner = @ptrCast(@alignCast(ctx));
+        while (self.index < self.events.len) {
+            const event = self.events[self.index];
+            const when = try event.read(u32, "tick");
+            if (when > tick) return;
+            if (when < tick) return error.DuringTickMismatch;
+            if (self.m.frame != try event.read(u32, "frame")) return error.DuringFrameMismatch;
+            const command = try Decision.parse(try event.need("action"));
+            const action = try resolveAction(self.m, self.ids, self.state.*, command);
+            try self.m.apply(action);
+            const after = try event.need("after");
+            try trackIds(self.a, self.m, self.ids, command, after);
+            try bindPhoenix(self.a, self.m, self.ids, after);
+            self.state.* = after;
+            const delta = try boundary(self.a, self.m, self.ids, after, self.private);
+            if (self.private) try check("elapsed ticks", delta, self.base_delta);
+            self.index += 1;
+        }
+    }
+};
+
 pub const Progress = struct {
     audit: ?evidence.Audit = null,
     decision: ?usize = null,
@@ -276,37 +370,38 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
     for (steps, 1..) |step, i| {
         progress.decision = i;
         progress.round = m.number;
-        const command = try std.json.parseFromValueLeaky(Decision, a, (try step.need("action")).v, .{});
+        const command = try Decision.parse(try step.need("action"));
         errdefer std.log.err("decision {d} ({s}), round {d}", .{ i, @tagName(command.op), m.number });
-        var action = try command.action(m.data());
-        if (command.id) |id| action.id = ids.get(id) orelse return error.UnknownRecordedTower;
+        const action = try resolveAction(m, &ids, state, command);
         if (private) try masks.check(a, m, &ids, state, try View.read(m), action);
         const before = m.tick;
         if (selections) |list| list[i - 1] = .{ .index = try Labels.lookup(try View.read(m), action) };
         if (command.op == .start) try bindPhoenix(a, m, &ids, try step.need("after"));
+        const during: []const Node = if (step.has("during")) try step.items("during") else &.{};
+        if (during.len != 0 and command.op != .start) return error.UnexpectedDuringActions;
         if (file != null and command.op == .start) {
-            const report = try stream.check(a, m, &ids);
+            var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
+            const report = try stream.check(a, m, &ids, if (during.len != 0) runner.hook() else null);
+            if (runner.index != during.len) return error.MissedDuringAction;
             try reports.append(a, report);
             if (selections) |list| list[i - 1].idle = m.tick - before - report.ticks;
         } else {
             try m.apply(action);
+            if (during.len != 0) {
+                var runner = DuringRunner{ .a = a, .m = m, .ids = &ids, .state = &state, .events = during, .private = private, .base_delta = timing[0] };
+                for (during) |event| {
+                    const when = try event.read(u32, "tick");
+                    if (when < m.tick) return error.DuringTickMismatch;
+                    if (when > m.tick) try m.advance(when - m.tick, true);
+                    try DuringRunner.applyAt(&runner, m.tick);
+                }
+                if (runner.index != during.len) return error.MissedDuringAction;
+            }
             if (m.active) try m.advance(@import("../catalog/model.zig").max_frames, true);
             if (m.active) return error.RoundLimit;
         }
         const after = try step.need("after");
-        switch (command.op) {
-            .place => try recordPurchase(a, m, &ids, after),
-            .sell => {
-                const child = Phoenix.id(ids.get(command.id.?).?);
-                _ = ids.remove(command.id.?);
-                var it = ids.iterator();
-                while (it.next()) |item| if (item.value_ptr.* == child) {
-                    _ = ids.remove(item.key_ptr.*);
-                    break;
-                };
-            },
-            else => {},
-        }
+        try trackIds(a, m, &ids, command, after);
         if (events) |buf| buf.boundary(i, m.tick, &m.rng);
         state = after;
         timing[i] = try boundary(a, m, &ids, state, private);

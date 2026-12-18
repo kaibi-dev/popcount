@@ -73,7 +73,7 @@ const Driver = struct {
         if (try d.s.running()) try d.advance(frames.round_ceiling);
     }
 
-    fn waitFor(d: *Driver, step: Timed, micro_origin: ?u32) !Status {
+    fn waitFor(d: *Driver, step: Timed, micro_origin: ?u32, purchases: ?*const Purchases) !Status {
         const s = d.s;
         var eligible: ?u32 = null;
         while (true) {
@@ -92,7 +92,9 @@ const Driver = struct {
             if (wait == 0) {
                 if (eligible == null) eligible = tick;
                 if (tick - eligible.? > step.timeout) return .timeout;
-                if (try step.ready(s.state, d.bases)) return .submitted;
+                const ready = try step.ready(s.state, d.bases) and
+                    (if (purchases) |p| try p.abilityReady(s.state, step) else true);
+                if (ready) return .submitted;
                 wait = 1;
             }
             // Recorded runs use the stream budget across rounds.
@@ -114,7 +116,7 @@ fn micro(d: *Driver, plan: commands.Plan) !Node {
     d.last = origin;
     var submitted = out.array(c.a);
     const status: Status = for (plan.steps) |step| {
-        const gate = try d.waitFor(step, origin);
+        const gate = try d.waitFor(step, origin, null);
         if (gate != .submitted) break gate;
         try out.add(c.a, &submitted, .{ .action = step.action, .tick = try s.tick(), .round = try s.round(), .frame = try s.state.read(u32, "frame") });
         try d.submit(step.action);
@@ -127,10 +129,36 @@ fn micro(d: *Driver, plan: commands.Plan) !Node {
 const Purchases = struct {
     ids: std.ArrayList(?u32) = .empty,
 
+    fn findAbility(self: *const Purchases, state: Node, step: Timed) !Node {
+        const ordinal = try step.action.read(u32, "tower");
+        const tower_id = self.ids.items[ordinal - 1] orelse return error.SoldTower;
+        const expected = if (step.action.has("name")) try step.action.str("name") else null;
+        var match: ?Node = null;
+        for (try state.items("abilities")) |row| {
+            if (try row.read(u32, "tower") != tower_id) continue;
+            if (expected) |wanted| if (!row.get("name").is(wanted)) continue;
+            if (match != null) return error.AmbiguousAbility;
+            match = row;
+        }
+        return match orelse return error.UnknownAbility;
+    }
+
+    fn abilityReady(self: *const Purchases, state: Node, step: Timed) !bool {
+        if (!step.wait_ready or !try step.abilityTowerField()) return true;
+        const row = try self.findAbility(state, step);
+        return row.read(bool, "usable");
+    }
+
     fn submit(self: *Purchases, d: *Driver, step: Timed) !Node {
         const s = d.s;
         const a = s.c.a;
-        var action = step.action;
+        var action = try out.copy(a, step.action);
+        if (try step.abilityTowerField()) {
+            const row = try self.findAbility(s.state, step);
+            out.remove(&action, "tower");
+            out.remove(&action, "name");
+            try out.put(a, &action, "id", try row.read(u32, "id"));
+        }
         if (try step.placementField()) |field| {
             const ordinal = try action.read(u32, field);
             const id = self.ids.items[ordinal - 1] orelse return error.SoldTower;
@@ -200,7 +228,7 @@ fn play(s: *Session, input: Input, stream: ?*frames.Stream) !Node {
         } else {
             try d.submit(step.action);
             while (i < orders.len and orders[i].round == step.round) : (i += 1) {
-                switch (try d.waitFor(orders[i], null)) {
+                switch (try d.waitFor(orders[i], null, &purchases)) {
                     .submitted => {},
                     .match_ended => break,
                     .timeout => return error.GateTimeout,

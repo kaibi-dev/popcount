@@ -488,6 +488,11 @@ fn bindPet(a: Allocator, ids: *Ids, retired: *const Ids, observed: []const Child
     }
 }
 
+pub const Hook = struct {
+    ctx: *anyopaque,
+    at: *const fn (ctx: *anyopaque, tick: u32) anyerror!void,
+};
+
 pub const Stream = struct {
     audit: ?*Audit = null,
     reader: *Io.Reader,
@@ -755,7 +760,7 @@ pub const Stream = struct {
         return owner;
     }
 
-    pub fn check(s: *Stream, a: Allocator, m: *Match, ids: *Ids) !Report {
+    pub fn check(s: *Stream, a: Allocator, m: *Match, ids: *Ids, hook: ?Hook) !Report {
         s.bloons.clear();
         s.shots.clear();
         s.sentry_shots.current.clearRetainingCapacity();
@@ -766,6 +771,7 @@ pub const Stream = struct {
         if (start.kind != .start or start.round != result.round or start.tick < m.tick) return error.InvalidRoundStart;
         try m.advance(start.tick - m.tick, false);
         try m.start();
+        if (hook) |h| try h.at(h.ctx, m.tick);
         while (try s.next()) |e| {
             if (e.round != result.round or !m.active) return error.TruncatedRound;
             if (e.kind == .fire) {
@@ -821,6 +827,7 @@ pub const Stream = struct {
                     };
                     result.sampledFrames += 1;
                     result.bloonStates += view.bloon_count;
+                    if (hook) |h| try h.at(h.ctx, m.tick);
                 },
                 else => return error.UnexpectedEvent,
             }

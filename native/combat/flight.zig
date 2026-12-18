@@ -41,13 +41,13 @@ test "braking and accelerating clamp against different limits" {
 
 pub const Seek = specs.Seek;
 
-fn valid(self: Seek, world: *const World, shot: *const Shot, b: Bloon) bool {
+fn valid(self: Seek, world: *const World, shot: *const Shot, b: *const Bloon) bool {
     const a = world.attack(shot.attack);
     const layer = world.data.layers[b.layer];
     if (b.hp == 0 or b.invulnerable or shot.hasHit(b.id) or layer.camo and !a.sees_camo and !shot.inherit_camo) return false;
-    if (!@import("eval.zig").allows(a.collision, layer, &b, world)) return false;
+    if (!@import("eval.zig").allows(a.collision, layer, b, world)) return false;
     if (self.max_angle < 180 and @abs(shot.dir.angleTo(b.pos.sub(shot.pos))) > self.max_angle) return false;
-    return a.ignore_blockers or world.data.terrain.clear(b.pos, geometry.height(&b, world), shot.pos);
+    return a.ignore_blockers or world.data.terrain.clear(b.pos, geometry.height(b, world), shot.pos);
 }
 
 fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nearest: bool, brackets: ?[]const Bracket) ?usize {
@@ -81,7 +81,7 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
         // Otherwise defer the sight ray and angle tests until a bracket
         // could actually win. Equal ranks retain the first factory entry.
         if (world.events == null and (b.hp == 0 or b.invulnerable)) continue;
-        if (world.events != null and !valid(self, world, shot, b.*)) {
+        if (world.events != null and !valid(self, world, shot, b)) {
             world.record(.consider, shot, null, i, null, if (shot.hasHit(b.id)) .history else .filter);
             continue;
         }
@@ -99,14 +99,14 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
         const inside = (!world.cached or seeking.inBlimpQuery(d, range)) and
             search.contains(d, b.pos, world.collisionAxis(b.layer).*, if (layer.moab) layer.circles else &.{});
         if (world.events) |buf| buf.record(.{ .kind = .consider, .shot = shot.id, .bloon = b.id, .x = b.pos.x, .y = b.pos.y, .range = range, .distance2 = d, .rejected = if (!inside) .distance else null, .draws = world.rng.draws });
-        if (inside and (world.events != null or valid(self, world, shot, b.*))) search.consider(i, d, b.distance);
+        if (inside and (world.events != null or valid(self, world, shot, b))) search.consider(i, d, b.distance);
     }
     // Path.Process (12af4b0) omits off-track bloons. GetClosestTarget
     // (1309fb0) only tries the grid in bucket order if no proxy qualified.
     if (search.target != null or !off_track) return search.target;
     var grid = world.collisions.query(shot.pos, range, false, false);
     while (grid.candidate()) |i| {
-        const b = world.bloons.items[i];
+        const b = &world.bloons.items[i];
         if (!b.offTrack() or !valid(self, world, shot, b)) continue;
         if (minimum > 0 and b.pos.sub(shot.pos).len2() < minimum * minimum) continue;
         const layer = world.data.layers[b.layer];
@@ -117,12 +117,12 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
 
 fn random(self: Seek, world: *World, shot: *Shot) ?usize {
     var count: u32 = 0;
-    for (world.bloons.items) |b| if (valid(self, world, shot, b)) {
+    for (world.bloons.items) |*b| if (valid(self, world, shot, b)) {
         count += 1;
     };
     if (count == 0) return null;
     var pick = world.rng.between(0, count);
-    for (world.bloons.items, 0..) |b, i| if (valid(self, world, shot, b)) {
+    for (world.bloons.items, 0..) |*b, i| if (valid(self, world, shot, b)) {
         if (pick == 0) return i;
         pick -= 1;
     };
@@ -139,12 +139,17 @@ pub fn deferred(self: Seek) bool {
 // GetClosestTarget (1309fb0) ranks the original segments. The
 // validity delegate (101a2d0) tests live positions, including height.
 pub fn process(self: Seek, world: *World, shot: *Shot, brackets: []const Bracket) void {
-    if (shot.elapsed >= shot.motion.search_at) {
+    const searching = shot.elapsed >= shot.motion.search_at;
+    var acquired: ?usize = null;
+    if (searching) {
         world.record(.search, shot, null, null, null, null);
-        _ = acquire(self, world, shot, brackets);
+        acquired = acquire(self, world, shot, brackets);
         world.record(.acquired, shot, null, null, null, null);
     }
-    steer(self, world, shot);
+    // Deferred seeking already resolved this id while acquiring.
+    if (searching and self.delay == 0 and deferred(self) and shot.target != 0 and !world.process_list.bloons.duplicates) {
+        turnToward(self, world, shot, acquired);
+    } else steer(self, world, shot);
     // TrackTarget.CalculateDirection (1019aa0) consumes the current
     // limit before Accelerate.Process (fa5900) writes next tick's rate.
     // Acceleration also runs on ticks with no eligible target.
@@ -159,7 +164,7 @@ fn acquire(self: Seek, world: *World, shot: *Shot, brackets: ?[]const Bracket) ?
     const clock = shot.elapsed;
     var target = world.indexOf(shot.target);
     if (self.pursuit != null or clock >= m.search_at) {
-        if (target == null or !valid(self, world, shot, world.bloons.items[target.?])) {
+        if (target == null or !valid(self, world, shot, &world.bloons.items[target.?])) {
             target = null;
             shot.target = 0;
         }
@@ -191,6 +196,12 @@ pub fn steer(self: Seek, world: *World, shot: *Shot) void {
         }
     }
     const target = if (deferred(self)) world.indexOf(shot.target) else acquire(self, world, shot, world.brackets.items);
+    turnToward(self, world, shot, target);
+}
+
+fn turnToward(self: Seek, world: *const World, shot: *Shot, target: ?usize) void {
+    const m = &shot.motion;
+    const age = shot.elapsed;
     const delta: ?f32 = if (target) |i| shot.dir.angleTo(world.bloons.items[i].pos.add(m.offset).sub(shot.pos)) else null;
     if (self.pursuit) |p| return advancePursuit(p, shot, delta, self.turn, age);
     const turn = m.turn_speed orelse self.turn;

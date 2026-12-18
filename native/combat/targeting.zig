@@ -31,23 +31,23 @@ test "static range batches retain exact boundary hits and partial groups" {
     defer range.groups.deinit(std.testing.allocator);
     try range.reset(std.testing.allocator, 5);
     try std.testing.expect(!range.overlaps(.{}, 100));
-    for (0..4) |i| range.add(i, .{ .x = if (i < 2) -50 else 50 }, false);
+    for (0..4) |i| range.add(i, @intCast(i), .{ .x = if (i < 2) -50 else 50 }, false);
     try std.testing.expect(!range.overlaps(.{}, 47.999));
     try std.testing.expect(range.overlaps(.{}, 48));
-    range.add(4, .{ .y = 41 }, true);
+    range.add(4, 11, .{ .y = 41 }, true);
     try std.testing.expect(!range.overlaps(.{}, 0.999));
     try std.testing.expect(range.overlaps(.{}, 1));
     try std.testing.expect(!range.overlaps(.{ .x = 200 }, 100));
+    var scan = range.scan();
+    try std.testing.expectEqual(@as(?u32, 11), scan.next(.{}, 1));
+    try std.testing.expectEqual(null, scan.next(.{}, 1));
 }
 
-// Only reject whole searches. The scalar selector still owns factory order,
-// exact ties, visibility, and all per-target side effects. Four centers fit
-// one SIMD register per axis and the same proxies serve every static tower.
-const Floats = @Vector(4, f32);
+// The selector still owns visibility, ties and callbacks. Ranges use the
+// same eight-wide geometry as the grid, with conservative path margins.
 const Group = struct {
-    x: [4]f32 align(16),
-    y: [4]f32 align(16),
-    margin: [4]f32 align(16),
+    circles: @import("grid.zig").HotBloons,
+    actors: [8]u32,
 };
 
 pub const Range = struct {
@@ -59,12 +59,12 @@ pub const Range = struct {
 
     fn reset(r: *Range, a: std.mem.Allocator, count: usize) !void {
         r.groups.clearRetainingCapacity();
-        try r.groups.ensureTotalCapacity(a, (count + 3) / 4);
+        try r.groups.ensureTotalCapacity(a, (count + 7) / 8);
         r.enabled = true;
         r.margin = 2;
     }
 
-    fn add(r: *Range, n: usize, p: Vec, blimp: bool) void {
+    fn add(r: *Range, n: usize, actor: u32, p: Vec, blimp: bool) void {
         const margin: f32 = if (blimp) 40 else 2;
         r.margin = @max(r.margin, margin);
         if (n == 0) {
@@ -77,14 +77,44 @@ pub const Range = struct {
             r.max.y = @max(r.max.y, p.y);
         }
         // Duplicate the first point in the unfilled tail lanes.
-        if (n % 4 == 0) {
-            r.groups.appendAssumeCapacity(.{ .x = @splat(p.x), .y = @splat(p.y), .margin = @splat(margin) });
+        if (n % 8 == 0) {
+            r.groups.appendAssumeCapacity(.{
+                .circles = .{ .x = @splat(p.x), .y = @splat(p.y), .radius = @splat(margin) },
+                .actors = @splat(none),
+            });
         } else {
-            const group = &r.groups.items[n / 4];
-            group.x[n % 4] = p.x;
-            group.y[n % 4] = p.y;
-            group.margin[n % 4] = margin;
+            const group = &r.groups.items[n / 8].circles;
+            group.x[n % 8] = p.x;
+            group.y[n % 8] = p.y;
+            group.radius[n % 8] = margin;
         }
+        r.groups.items[n / 8].actors[n % 8] = actor;
+    }
+
+    // The range table only lives through the read-only prefix of the
+    // weapon pass. Enumerate its surviving lanes in original factory order.
+    const Scan = struct {
+        groups: []const Group,
+        bits: u8 = 0,
+
+        pub fn next(it: *Scan, pos: Vec, reach: f32) ?u32 {
+            while (it.groups.len != 0) {
+                const group = &it.groups[0];
+                if (it.bits == 0) it.bits = group.circles.overlaps(pos, reach);
+                if (it.bits != 0) {
+                    const actor = group.actors[@ctz(it.bits)];
+                    it.bits &= it.bits - 1;
+                    if (it.bits == 0) it.groups = it.groups[1..];
+                    return if (actor == none) null else actor;
+                }
+                it.groups = it.groups[1..];
+            }
+            return null;
+        }
+    };
+
+    pub fn scan(r: *const Range) Scan {
+        return .{ .groups = r.groups.items };
     }
 
     pub fn overlaps(r: *const Range, pos: Vec, reach: f32) bool {
@@ -95,12 +125,7 @@ pub const Range = struct {
         const dy = std.math.clamp(pos.y, r.min.y, r.max.y) - pos.y;
         const limit = reach + r.margin;
         if (dx * dx + dy * dy > limit * limit) return false;
-        for (r.groups.items) |*group| {
-            const x = @as(Floats, group.x) - @as(Floats, @splat(pos.x));
-            const y = @as(Floats, group.y) - @as(Floats, @splat(pos.y));
-            const radii = @as(Floats, group.margin) + @as(Floats, @splat(reach));
-            if (@reduce(.Or, x * x + y * y <= radii * radii)) return true;
-        }
+        for (r.groups.items) |*group| if (group.circles.overlaps(pos, reach) != 0) return true;
         return false;
     }
 };
@@ -179,7 +204,7 @@ pub const Frame = struct {
 
     // Path.FindBestBloon (12adca0) compares exact distance within a lane.
     // The source has separate tables for attacks ignoring camo and blimps.
-    pub fn begin(self: *Frame, comptime Bloon: type, comptime Layer: type, items: []const Bloon, factory: Iterator, layers: []const Layer, paths: []const Path, caches: []const Cache, a: std.mem.Allocator) !void {
+    pub fn begin(self: *Frame, comptime Bloon: type, comptime Layer: type, items: []const Bloon, factory: Iterator, layers: []const Layer, paths: []const Path, caches: []const Cache, a: std.mem.Allocator, grid: ?*@import("grid.zig").Grid) !void {
         self.count = items.len;
         self.prior_order.clearRetainingCapacity();
         self.heads = @splat(.{});
@@ -195,17 +220,18 @@ pub const Frame = struct {
         while (order.next()) |i| {
             const b = &items[i];
             if (b.hp == 0) continue;
-            if (!layers[b.layer].moab) self.only_moabs = false;
+            const layer = &layers[b.layer];
+            if (grid) |g| g.addSlot(i, order.slot, b.pos, layer.radius);
+            if (!layer.moab) self.only_moabs = false;
             if (b.offTrack()) {
                 self.range.enabled = false;
                 self.coverage.possible = std.math.maxInt(u64);
                 continue;
             }
-            const layer = &layers[b.layer];
             if (self.coverage.segments.len != 0) {
                 self.coverage.include(b.distance, layer.circles.len != 0);
             } else if (self.range.enabled) {
-                self.range.add(n, paths[b.path].center(caches[b.path], b.distance), layer.circles.len != 0);
+                self.range.add(n, i, paths[b.path].center(caches[b.path], b.distance), layer.circles.len != 0);
                 n += 1;
             }
             const lane = &self.lanes[b.path];

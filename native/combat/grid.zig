@@ -15,6 +15,7 @@ const Bucket = struct {
     head: u32 = none,
     tail: u32 = none,
     span: i32 = 0,
+    count: u32 = 0,
 };
 
 const Entry = struct {
@@ -110,8 +111,8 @@ pub const Grid = struct {
     pub fn beginFill(grid: *Grid, alloc: std.mem.Allocator, capacity: usize) !void {
         for (grid.occupied[0..grid.count]) |i| {
             grid.cells[i] = .{};
-            grid.rows[i / width] = 0;
         }
+        if (grid.count != 0) grid.rows = @splat(0);
         grid.count = 0;
         grid.bounds = .{};
         grid.entries.clearRetainingCapacity();
@@ -147,6 +148,7 @@ pub const Grid = struct {
             bucket.head = link;
         } else grid.entries.items[bucket.tail].next = link;
         bucket.tail = link;
+        bucket.count += 1;
         bucket.span = @max(bucket.span, span(radius));
         grid.bounds.max_span = @max(grid.bounds.max_span, bucket.span);
     }
@@ -191,7 +193,8 @@ pub const Grid = struct {
         // positive edges can be clipped by the widest occupied bucket.
         const radius_span = span(size);
         const positive = @min(r, radius_span + b.max_span);
-        const outside = x + positive < b.left or x - r > b.right or y + positive < b.top or y - r > b.bottom;
+        const outside = x + @min(width, positive) < b.left or x - @min(width, r) > b.right or
+            y + @min(height, positive) < b.top or y - @min(height, r) > b.bottom;
         var q = Query{
             .grid = grid,
             .pos = pos,
@@ -202,7 +205,7 @@ pub const Grid = struct {
             .span = radius_span,
             .end = if (b.max_span == 0 or outside) 0 else @min(side * side, order.neighbors.len),
         };
-        if (q.end >= 25 and q.end <= 256) q.collect(r, positive);
+        if (q.end >= 25) q.collect(r, positive);
         return q;
     }
 };
@@ -256,11 +259,12 @@ test "occupied masks preserve neighbor ties, clipped shells and covered cells" {
     try grid.beginFill(a, 0);
     for (grid.rows) |row| try std.testing.expectEqual(@as(u64, 0), row);
     for ([_]Vec{ .{}, .{ .x = -224, .y = -161 }, .{ .x = 194, .y = 183 } }) |p| {
-        for (2..8) |half| {
+        for (2..41) |half| {
             var masked = copy.query(p, @floatFromInt(half * 10), true, false);
             var linear = masked;
             linear.words = 0;
-            linear.end = (2 * half + 1) * (2 * half + 1);
+            linear.upper = 0;
+            linear.end = @min(order.neighbors.len, (2 * half + 1) * (2 * half + 1));
             while (linear.candidate()) |i| {
                 try std.testing.expectEqual(i, masked.candidate().?);
                 try std.testing.expectEqual(linear.bucket, masked.bucket);
@@ -284,28 +288,37 @@ pub const Query = struct {
     current: u32 = none,
     covered: bool = false,
     bucket: usize = 0,
-    masks: [4]u64 = @splat(0),
-    words: u4 = 0,
+    // Large explosions and map-wide seekers can span the entire table.
+    // Only the words touched by this query have to be initialized.
+    masks: [(order.neighbors.len + 63) / 64]u64 = undefined,
+    words: u64 = 0,
+    upper: u32 = 0,
 
     fn collect(q: *Query, r: i32, positive: i32) void {
         const b = q.grid.bounds;
-        const left: u6 = @intCast(@max(b.left, q.x - r));
-        const right: u6 = @intCast(@min(b.right, q.x + positive) + 1);
+        const end = q.end;
+        q.end = 0;
+        // A wide prefix may extend past the rectangular offset table.
+        const left: u6 = @intCast(@max(b.left, q.x - @min(width, r)));
+        const right: u6 = @intCast(@min(b.right, q.x + @min(width, positive)) + 1);
         const columns = (@as(u64, 1) << right) - (@as(u64, 1) << left);
-        var y = @max(b.top, q.y - r);
-        const bottom = @min(b.bottom, q.y + positive);
+        var y = @max(b.top, q.y - @min(height, r));
+        const bottom = @min(b.bottom, q.y + @min(height, positive));
+        if (end <= 256) {
+            @memset(q.masks[0..4], 0);
+        } else @memset(q.masks[0 .. (end + 63) / 64], 0);
         while (y <= bottom) : (y += 1) {
             var row = q.grid.rows[@intCast(y)] & columns;
             while (row != 0) : (row &= row - 1) {
                 const x: i32 = @ctz(row);
                 const rank = ranks[@intCast(y - q.y + height)][@intCast(x - q.x + width)];
-                if (rank >= q.end) continue;
+                if (rank >= end) continue;
                 q.masks[rank / 64] |= @as(u64, 1) << @truncate(rank);
-                q.words |= @as(u4, 1) << @intCast(rank / 64);
+                if (rank < 4096) {
+                    q.words |= @as(u64, 1) << @intCast(rank / 64);
+                } else q.upper |= @as(u32, 1) << @intCast(rank / 64 - 64);
             }
         }
-        // No linear scan remains once the occupied ranks have been collected.
-        q.end = 0;
     }
 
     // CollisionState.MoveNext (2ac0880). Its first cell bypasses the
@@ -325,6 +338,14 @@ pub const Query = struct {
     }
 
     pub fn candidate(q: *Query) ?usize {
+        return q.next(null);
+    }
+
+    pub fn contact(q: *Query, world: anytype) ?usize {
+        return q.next(world);
+    }
+
+    fn next(q: *Query, world: anytype) ?usize {
         while (true) {
             while (q.current != none) {
                 const entry = q.grid.entries.items[q.current];
@@ -339,6 +360,13 @@ pub const Query = struct {
                 const rank = word * 64 + @ctz(bits.*);
                 bits.* &= bits.* - 1;
                 if (bits.* == 0) q.words &= q.words - 1;
+                break :blk rank;
+            } else if (q.upper != 0) blk: {
+                const word = 64 + @as(usize, @ctz(q.upper));
+                const bits = &q.masks[word];
+                const rank = word * 64 + @ctz(bits.*);
+                bits.* &= bits.* - 1;
+                if (bits.* == 0) q.upper &= q.upper - 1;
                 break :blk rank;
             } else blk: {
                 if (q.cursor == q.end) return null;
@@ -358,6 +386,76 @@ pub const Query = struct {
             q.covered = rank == 0 or (q.pos.x - q.radius < cx - extent and cx + extent < q.pos.x + q.radius and
                 q.pos.y - q.radius < cy - extent and cy + extent < q.pos.y + q.radius);
             q.current = bucket.head;
+            if (@TypeOf(world) != @TypeOf(null) and !q.covered and bucket.count >= 8 and world.events == null)
+                q.skipMisses(world, bucket.count);
+        }
+    }
+
+    // A callback may move, kill or split a later actor. Advance only over
+    // definite misses before the first overlap and retain the live link.
+    noinline fn skipMisses(q: *Query, world: anytype, count: u32) void {
+        var left = count;
+        while (left >= 8) : (left -= 8) {
+            var circles: HotBloons = undefined;
+            var links: [8]u32 = undefined;
+            var link = q.current;
+            for (0..8) |lane| {
+                links[lane] = link;
+                const entry = q.grid.entries.items[link];
+                if (entry.actor >= world.bloons.items.len) return;
+                const b = &world.bloons.items[entry.actor];
+                circles.x[lane] = b.pos.x;
+                circles.y[lane] = b.pos.y;
+                circles.radius[lane] = if (q.point) 0 else world.data.layers[b.layer].radius;
+                link = entry.next;
+            }
+            const hits = circles.overlaps(q.pos, q.radius);
+            if (hits != 0) {
+                q.current = links[@ctz(hits)];
+                return;
+            }
+            q.current = link;
         }
     }
 };
+
+// One block of live collision geometry or immutable path proxies. Keep the
+// subtraction, multiply and add separate, just like Vec.sub(...).len2().
+pub const HotBloons = struct {
+    x: [8]f32 align(32),
+    y: [8]f32 align(32),
+    radius: [8]f32 align(32),
+
+    pub inline fn overlaps(group: *const HotBloons, pos: Vec, radius: f32) u8 {
+        const F = @Vector(8, f32);
+        const dx = @as(F, group.x) - @as(F, @splat(pos.x));
+        const dy = @as(F, group.y) - @as(F, @splat(pos.y));
+        const r = @as(F, group.radius) + @as(F, @splat(radius));
+        return @bitCast(dx * dx + dy * dy <= r * r);
+    }
+};
+
+test "eight-way broad phase preserves exact boundaries and reads live positions after contact" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var grid = Grid{};
+    try grid.beginFill(arena.allocator(), 16);
+    const Actor = struct { pos: Vec, layer: u32 = 0 };
+    var actors: [16]Actor = @splat(.{ .pos = .{ .x = 8.000001 } });
+    for (0..actors.len) |i| grid.add(@intCast(i), .{ .x = -11 }, 5);
+    var layers = [_]struct { radius: f32 }{.{ .radius = 5 }};
+    const world = .{
+        .bloons = .{ .items = &actors },
+        .data = .{ .layers = &layers },
+        .events = null,
+    };
+    actors[11].pos.x = 8;
+    var q = grid.query(.{}, 3, false, false);
+    try std.testing.expectEqual(@as(?usize, 11), q.contact(&world));
+    actors[12].pos.x = 0;
+    try std.testing.expectEqual(@as(?usize, 12), q.contact(&world));
+    var point = grid.query(.{}, 3, false, true);
+    try std.testing.expectEqual(@as(?usize, 12), point.contact(&world));
+    var covered = grid.query(.{ .x = -11 }, 3, false, true);
+    try std.testing.expectEqual(@as(?usize, 0), covered.contact(&world));
+}

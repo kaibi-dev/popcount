@@ -44,10 +44,16 @@ fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
         try projectile.checkCollisions(shot, self);
     }
     try self.collisions.beginFill(self.alloc, self.bloons.items.len);
-    var actors = self.factoryOrder();
-    while (actors.next()) |i| {
-        const b = &self.bloons.items[i];
-        if (b.hp != 0) self.collisions.addSlot(i, actors.slot, b.pos, self.data.layers[b.layer].radius);
+    // Fill and Path.Process traverse the same live factory order. Farm
+    // pickups can intervene, so retain the separate snapshot in that case.
+    if (!between_rounds and self.data.firing > 0 and self.economy.pickups.items.len == 0) {
+        try beginTargets(self, &self.collisions);
+    } else {
+        var actors = self.factoryOrder();
+        while (actors.next()) |i| {
+            const b = &self.bloons.items[i];
+            if (b.hp != 0) self.collisions.addSlot(i, actors.slot, b.pos, self.data.layers[b.layer].radius);
+        }
     }
     // Contact callbacks have already emitted their children. Publish
     // them after the factory iterator closes, before weapon emissions.
@@ -154,6 +160,11 @@ fn reserveWave(self: *World) !Scheduled {
     return pending;
 }
 
+fn beginTargets(self: *World, grid: ?*@import("../combat/grid.zig").Grid) !void {
+    const static = self.cached and self.data.firing > 1 and self.hooks == null and self.map_actor == null and self.data.early == 0;
+    try self.targets.begin(Bloon, model.Layer, self.bloons.items, self.factoryOrder(), self.data.layers, self.data.paths, if (static) self.caches else &.{}, self.alloc, grid);
+}
+
 fn combat(self: *World, bound: ?*const Match) !Scheduled {
     if (self.idols.len != 0) try @import("../towers/abilities/idol.zig").advance(self);
     if (self.wards.items.len != 0) @import("../towers/abilities/ward.zig").expire(self);
@@ -190,12 +201,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         try self.process_list.syncShots(self.shots.items);
         economy.collect(&self.economy, self, .farm);
     }
-    // The first proxy must reflect collision survivors. Otherwise two
-    // survivors in one 7-unit bracket can tie behind a destroyed leader.
-    if (self.data.firing > 0) {
-        const static = self.cached and self.data.firing > 1 and self.hooks == null and self.map_actor == null and self.data.early == 0;
-        try self.targets.begin(Bloon, model.Layer, self.bloons.items, self.factoryOrder(), self.data.layers, self.data.paths, if (static) self.caches else &.{}, self.alloc);
-    }
+    if (self.data.firing > 0 and self.targets.count == null) try beginTargets(self, null);
     var pending = try reserveWave(self);
     if (self.hooks) |*hooks| try @import("../towers/grapple.zig").advanceManager(hooks, self);
     if (self.map_actor) |actor| try @import("../maps/map_actor.zig").advance(actor, self);
@@ -464,7 +470,9 @@ fn process(self: *World, comptime between_rounds: bool) !void {
     try list.syncShots(self.shots.items);
     var next_sentry: usize = 0;
     const sentry_end = self.sentries.items.len;
-    for (list.active.items) |*entry| {
+    var cursor: usize = 0;
+    while (cursor < list.active.items.len) : (cursor += 1) {
+        const entry = &list.active.items[cursor];
         if (between_rounds and entry.* != .shot) continue;
         switch (entry.*) {
             .bloon => |id| try moveBloon(self, list.bloons.get(id) orelse continue),
@@ -479,7 +487,16 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                     shot.ttl = 0;
                     continue;
                 }
-                try projectile.travel(shot, self);
+                if (shot.straight) {
+                    if (self.events == null and !list.shots.duplicates and
+                        self.shots.items.len - i >= 8 and list.active.items.len - cursor >= 8 and
+                        projectile.travelGroup(self.shots.items[i..][0..8], list.active.items[cursor..][0..8]))
+                    {
+                        cursor += 7;
+                        continue;
+                    }
+                    projectile.travelStraight(shot);
+                } else try projectile.travel(shot, self);
                 if (self.events != null) self.record(.travel, shot, i, null, null, null);
                 if (between_rounds or shot.straight or shot.pierce <= 0 or shot.ttl == 0) continue;
                 const attack = self.attack(shot.attack);

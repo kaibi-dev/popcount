@@ -393,7 +393,7 @@ fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
         // PathManager snapshot, even if an earlier shot split a blimp.
         if (excludes_moabs and world.targets.only_moabs) return;
         var contacts = world.collisions.query(self.pos, self.radius, excludes_moabs, a.pierce_point);
-        while (contacts.candidate()) |i| {
+        while (contacts.contact(world)) |i| {
             // An inactive pooled object can become a live child during
             // this pass, before the old grid is refilled.
             if (i >= world.bloons.items.len) continue;
@@ -571,15 +571,86 @@ fn checkSpecial(self: *Shot, world: *World) !void {
     self.travel_due = true;
 }
 
-pub fn travel(self: *Shot, world: *World) !void {
+pub inline fn travelStraight(self: *Shot) void {
     self.travel_due = false;
-    if (self.straight) {
-        self.elapsed += 1;
-        // TravelStrait expires before translating on its last turn.
-        if (self.ttl != 1 or self.step == 0) self.pos = self.pos.add(self.dir.scaled(self.step));
-        self.ttl -= 1;
-        return;
+    self.elapsed += 1;
+    // TravelStrait expires before translating on its last turn.
+    if (self.ttl != 1 or self.step == 0) self.pos = self.pos.add(self.dir.scaled(self.step));
+    self.ttl -= 1;
+}
+
+// Only consecutive process delegates with matching dense slots can share
+// a translation. Gather after collision callbacks and publish before the
+// next delegate. Nothing here survives expiry, compaction or a world fork.
+const HotShots = struct {
+    x: [8]f32 align(32),
+    y: [8]f32 align(32),
+    dx: [8]f32 align(32),
+    dy: [8]f32 align(32),
+    step: [8]f32 align(32),
+};
+
+pub fn travelGroup(shots: *[8]Shot, entries: *const [8]@import("../sim/process.zig").Entry) bool {
+    var hot: HotShots = undefined;
+    for (shots, entries, 0..) |*shot, entry, i| {
+        if (entry != .shot or entry.shot != shot.id or !shot.straight or !shot.travel_due) return false;
+        hot.x[i] = shot.pos.x;
+        hot.y[i] = shot.pos.y;
+        hot.dx[i] = shot.dir.x;
+        hot.dy[i] = shot.dir.y;
+        hot.step[i] = shot.step;
     }
+    const F = @Vector(8, f32);
+    const x: [8]f32 = @as(F, hot.x) + @as(F, hot.dx) * @as(F, hot.step);
+    const y: [8]f32 = @as(F, hot.y) + @as(F, hot.dy) * @as(F, hot.step);
+    for (shots, 0..) |*shot, i| {
+        shot.travel_due = false;
+        shot.elapsed += 1;
+        if (shot.ttl != 1 or shot.step == 0) shot.pos = .{ .x = x[i], .y = y[i] };
+        shot.ttl -= 1;
+    }
+    return true;
+}
+
+test "straight travel batch is atomic and preserves scalar expiry and rounding" {
+    var shots: [8]Shot = undefined;
+    var entries: [8]@import("../sim/process.zig").Entry = undefined;
+    for (&shots, &entries, 0..) |*shot, *entry, i| {
+        const id: u32 = @intCast(i + 1);
+        entry.* = .{ .shot = id };
+        shot.* = .{
+            .id = id,
+            .weapon = 0,
+            .attack = 0,
+            .pos = .{ .x = -3.1, .y = 5.3 },
+            .dir = .{ .x = 0.84, .y = -0.93 },
+            .ttl = id,
+            .pierce = 1,
+            .height = 0,
+            .step = if (i == 4) 0 else 3.7,
+            .radius = 1,
+            .origin = .{},
+            .travel_due = true,
+            .straight = true,
+        };
+    }
+    var reference = shots;
+    entries[7] = .{ .bloon = 8 };
+    try std.testing.expect(!travelGroup(&shots, &entries));
+    entries[7] = .{ .shot = 8 };
+    try std.testing.expect(travelGroup(&shots, &entries));
+    for (&reference, &shots) |*expected, *actual| {
+        travelStraight(expected);
+        try std.testing.expectEqual(expected.pos, actual.pos);
+        try std.testing.expectEqual(expected.elapsed, actual.elapsed);
+        try std.testing.expectEqual(expected.ttl, actual.ttl);
+        try std.testing.expect(!actual.travel_due);
+    }
+}
+
+pub fn travel(self: *Shot, world: *World) !void {
+    if (self.straight) return travelStraight(self);
+    self.travel_due = false;
     return travelSpecial(self, world);
 }
 

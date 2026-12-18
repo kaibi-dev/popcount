@@ -509,8 +509,10 @@ pub fn selectRemaining(world: anytype, w: model.Weapon, a: *const model.Attack, 
 }
 
 fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?Cone, visible: ?*u32, seen: []const u32, lineage: bool, preference: []const u64) ?Aim {
-    if (world.targets.range.enabled and world.fires.items.len == 0 and !a.global and !a.shared and
-        a.reach >= 0 and !world.targets.range.overlaps(w.pos, a.reach)) return null;
+    const filtered = world.targets.range.enabled and world.fires.items.len == 0 and
+        !a.global and !a.shared and a.reach >= 0;
+    if (filtered and !world.targets.range.overlaps(w.pos, a.reach)) return null;
+    var scan = world.targets.range.scan();
     var target: ?Aim = null;
     var best: f32 = std.math.inf(f32);
     var danger: f32 = -std.math.inf(f32);
@@ -534,7 +536,7 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
     var grid: ?@import("../combat/grid.zig").Query = null;
     var from_grid = false;
     candidates: while (true) {
-        const index = lead orelse order.next() orelse blk: {
+        const index = lead orelse (if (filtered) scan.next(w.pos, a.reach) else order.next()) orelse blk: {
             from_grid = true;
             const next = if (grid) |*q| q.candidate() else null;
             break :blk @as(u32, @intCast(next orelse break :candidates));
@@ -543,7 +545,8 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
         if (index >= count) continue;
         const b = &world.bloons.items[index];
         if (b.hp == 0 or b.invulnerable) continue;
-        if (world.cached and from_grid != b.offTrack()) {
+        const off_track = world.cached and b.offTrack();
+        if (world.cached and from_grid != off_track) {
             if (!from_grid and grid == null) grid = world.collisions.query(w.pos, if (a.global or a.shared) 404 else a.reach, false, false);
             continue;
         }
@@ -554,10 +557,10 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
         if (layer.camo and !b.revealed and !a.camo and !a.shared) continue;
         // Path.AddBloon (12ac8b0) stores the segment before movement.
         // A later child attack still aims at the live bloon position.
-        const saved = world.cached and !b.offTrack() and index < world.targets.segments.len;
+        const saved = world.cached and !off_track and index < world.targets.segments.len;
         const segment = if (saved) world.targets.segments[index] else @import("../combat/seeking.zig").Bracket{ .path = b.path, .distance = b.distance };
         const path = &world.data.paths[segment.path];
-        const point = if (saved) path.center(world.caches[segment.path], segment.distance) else geometry.center(b, world);
+        const point = if (world.cached and !off_track) path.center(world.caches[segment.path], segment.distance) else b.pos;
         const distance2 = point.sub(w.pos).len2();
         // Attack.GetPathSegmentsInRange and its fast path (10d6ab0,
         // 10d6270) bound the path query before CanHitMoab tests the
@@ -566,6 +569,20 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
             !@import("../combat/seeking.zig").inBlimpQuery(distance2, a.reach)) continue;
         const limit = targetLimit(a.reach, world.cached, b, layer.radius);
         if (layer.circles.len == 0 and !a.global and !a.shared and distance2 > limit * limit) continue;
+        // No lower-ranked target can affect the result unless the caller
+        // also requested a visibility count. Test cheap ranks before LOS
+        // and angular filters, which may require multiple CRT calls.
+        const left = path.remaining(if (world.cached) path.midpoint(segment.distance) else b.distance);
+        // TargetStrongAirUnit.GetTarget (112eeb0) tries the global best
+        // first, then scans the unsorted path segments (130b070).
+        const air_strong = w.air != model.none and a.filter.relative;
+        const score = if (index == preferred) -std.math.inf(f32) else if (off_track) std.math.floatMax(f32) else switch (w.mode) {
+            .Last => -left,
+            .Strong => if (air_strong) -left else left,
+            .Close => distance2,
+            else => left,
+        };
+        if (!ranked and visible == null and score >= best) continue;
         if (!@import("../combat/eval.zig").allows(a.filter, layer.*, b, world)) continue;
         if (a.filter.sector) |s| {
             const angle = s[0] + if (a.filter.relative and w.air != model.none) world.aircraft[w.air].angle else 0;
@@ -576,16 +593,6 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
             if (angle > c.half or (c.center == null and angle == c.half)) continue;
         }
         if (a.minimum > 0 and b.pos.sub(w.pos).len2() < a.minimum * a.minimum) continue;
-        const left = path.remaining(if (world.cached) path.midpoint(segment.distance) else b.distance);
-        // TargetStrongAirUnit.GetTarget (112eeb0) tries the global best
-        // first, then scans the unsorted path segments (130b070).
-        const air_strong = w.air != model.none and a.filter.relative;
-        const score = if (index == preferred) -std.math.inf(f32) else if (world.cached and b.offTrack()) std.math.floatMax(f32) else switch (w.mode) {
-            .Last => -left,
-            .Strong => if (air_strong) -left else left,
-            .Close => distance2,
-            else => left,
-        };
         var rank: f32 = switch (w.mode) {
             .Strong => if (!air_strong) layer.danger else if (index == preferred) std.math.inf(f32) else -@as(f32, @floatFromInt(segment.path)),
             .Elite => if (a.get(.elite)) |threshold| elitePriority(b, path.*, layer.*, threshold) else 0,

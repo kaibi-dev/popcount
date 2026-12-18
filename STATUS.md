@@ -5,17 +5,18 @@
 Run the single authoritative gate:
 
 ```powershell
-python tools/gate.py           # Build + 135 unit tests + arch budgets + 156 core replays (~18s warm; ~8.3s replay)
-python tools/gate.py --fast    # Build + 135 unit tests + arch budgets only
+python tools/gate.py           # Build + unit tests + arch budgets + 183 core replays (alltimers, late, strict, parity_v2, parity_v3)
+python tools/gate.py --fast    # Build + unit tests + arch budgets only
 python tools/gate.py --dev     # Skip LLVM ReleaseFast build for fast edit-loop iteration
-python tools/gate.py --full    # All 8 suites (266 replay cases, ~46s replay)
+python tools/gate.py --full    # All 10 suites (293 replay cases)
 python tools/gate.py --cross   # Parallel x86_64-linux-gnu, aarch64-linux-gnu, aarch64-macos cross-compile
 ```
 
 | Suite | Verified Result | Replay Time (Native Parallel) | Scope |
 | --- | ---: | ---: | --- |
 | `strict` (PCAT 117) | **54 / 54 (100%)** | **1.73s** (was 27.3s) | All 54 complete Round-500 Cubism internal-level captures |
-| `parity_v2` (PCAT 117) | **12 / 12 (100%)** | **~1.1s** | Psi hero (r500 & lvl 20 r60–63), multi-tower buff pairs (Alch+Ninja, Shinobi, Drums overlap, Village MIB, Sniper/Dart target+upgrade), uncovered singles |
+| `parity_v2` (PCAT 117) | **12 / 12 (100%)** | **~1.5s** | Psi hero (r500 & lvl 20 r60–63), multi-tower buff pairs (Alch+Ninja, Shinobi, Drums overlap, Village MIB, Sniper/Dart target+upgrade), uncovered singles |
+| `parity_v3` (PCAT 117) | **15 / 15 (100%)** | **~2.5s** | 10 mid-round active abilities (Psi Blast/Scream, CTA+Homeland, Overclock, Sabo/Grand Sabo, Phoenix/WLP, Spike Storm, Snowstorm/AZ, Glue Strike/Storm, Ground Zero/Tsar, First Strike), 4 multi-tower synergies (Poplust+AoW, Sub Commander+Flagship, Primary Mentoring, Permabrew+GM), and mid-round aim/target/upgrade/ability micro |
 | `strict_legacy116` (PCAT 116) | **47 / 54** | **1.74s** (was 21.9s) | Legacy PCAT 116 backward-compatibility check |
 | `alltimers` | **30 / 30** | **5.37s** (was 37.1s) | Original 30 trace/frame regressions |
 | `age104` | **30 / 30** | **6.25s** (was 41.4s) | Same 30 cases on rebuilt catalogs |
@@ -37,16 +38,15 @@ python tools/gate.py --cross   # Parallel x86_64-linux-gnu, aarch64-linux-gnu, a
 | Sim throughput (`logs-reference`) | ~366k / 1.51M ticks/s | **340k–422k / 1.32M–1.89M ticks/s** | Deterministic hash `7a4d9c8a15a464bb` across 1 and 12 jobs |
 | Strict Round-500 captures | 41 / 54 (13 failures) | **54 / 54 (0 failures)** | **+13 passes**, zero failures remaining |
 
-## Broad-Parity Fixes Landed (`bf56e8a`, `ba28886`)
+## Parity V2 & V3 Fixes Landed (`cace340`, `5f505e3`, `7265d3d`, `6c76372`, `8110076`)
 
-- **Multi-tower supports:** `CallToArms`/`Homeland` source-tower exclusion (`0x114CCA0`/`0x114D5F0`) and `RateSupportModel` priority/uniqueness (`0x10B1E00`).
-- **Boss & projectile gates:** `ExpireProjectileOnBossSpawnedModel` (`0xFE23E0`), `Projectile.get_CanBeReflected` (`0xFB48B0`/`0x1376170` for `CantBeReflected` + `PowerProjectile`), and conditional `IgnoreAllMutatorsTower.FilterMutation` (`0x105DB90`).
-- **Map scripts & audits:** `SellRegenRemovableActionModel` (`0x12CD5A0`), `AdoraSunGodDarkMapTriggerModel` (`0x12B95B0`), and recursive nested child behavior auditing in `solo_audit.zig`.
-- **Observer & capture bridge:** `PrivateTowerSkin` Harmony prefix (`0x13A1F80`) unblocking Psi/hero placement in `observer/HeadlessHost.cs`, cumulative `cashSpent`, unified `--micro`/`--program` timed-action strict frame recording, and distinct stall diagnostics (`RecordingBudgetExhausted`, `RoundTickCeiling`, `HostException`, `ClockFailure`).
+- **Mid-round timed actions & active abilities:** Added `during` mid-round replay and `(tower, name)` ability resolution (`7265d3d`, `ff0187f`), tower-scoped `ActivateAttack` scheduling (`0x1129860`, `0x112a930`), fractional volley RNG sequencing (`0x00f42d40`, `0x00fb5840`), summoned `Phoenix`/`LordPhoenix` child lifecycle & detached-shot ownership (`0x01121710`, `0x00fb3260`), per-child `AddPoppedCash` float staging for planes & orbiting children (`0x00d08c40`, `0x00bfc570`), and First Strike Instant expiry/trajectory (`0xfac0c0`, `0xfe79d0`, `0xfca970`, `0xfc6540`).
+- **Status, Wind, Slow & Psi parity:** Psi first-child health & `Mutable.ProcessMute` expiry (`0x13081A0`, `0xFF96F0`), `MoveWithWind` process ordering, split inheritance & off-track seeker grid fallback (`0x135A3E0`, `0x135A620`, `0x1309FB0`), Sabotage cast-relative duration (`0x010045e0`), overlapping Snowstorm zones & freeze immunity (`0x01362320`, `0x029ab3a0`, `0x00fe4020`), and Glue Storm cascading mutation priority (`0x01508030`, `0x01277880`).
+- **Multi-tower supports, targeting & precision:** Shinobi delayed zone & duplicate-name pierce (`0x10CE610`, `0x10BAD90`), supported crit lifetime (`0xF96120`, `0x10A3210`), knockback entrance threshold (`0x12F28A0`), Poplust/Avatar of Wrath single-path `damageUsed` momentum (`0x1045600`, `0x12f43d0`, `0x1308e40`), Advanced Intel shared sight (`0x11153e0`, `0x1130850`), Primary Mentoring projectile speed & cluster target refresh (`0x10ad450`, `0x1550300`), and Mortar/Dartling `randomOffset` & reload-rotation precision (`0x1287b90`, `0x111d130`).
 
-## Next Frontier for Full 1:1 Parity (Requires Fresh BTD6 Captures)
+## Next Frontier for Full 1:1 Parity (V4 Candidates)
 
-All 266 existing offline recordings pass (100% of complete captures). Reaching full whole-engine parity now requires collecting **new live-game BTD6 captures** using the freshly built `observer/PopcountObserver.dll` and unified timed-action frame bridge:
-1. **Heroes & abilities:** Psi (levels 1/10/20, unblocked by `PrivateTowerSkin`), Corvus, Geraldo, Silas, Adora, Benjamin, Brickell — with timed mid-round ability activations.
-2. **Multi-tower pairs & synergies:** Overlapping Brew/Stim/Permabrew, Drums/MIB/CTA/Homeland, Overclock/Ultraboost, Shinobi/Poplust/Sub Commander, Temple sacrifices.
-3. **Stalling & multi-round holdouts:** Retry `Druid-502`, `Glue-205`, `Sniper-520` with `--record-limit 1000000` (or fixed-horizon prefix comparison) plus cross-round freeplay, Paragons, and boss encounters.
+All **293** real-game recordings across all 10 suites pass (**100%** of complete captures). Remaining untested BTD6 surfaces for V4 live captures:
+1. **Additional Heroes:** Geraldo (shop items), Corvus (spells/mana), Adora (Blood Sacrifice/Sun God), Brickell (Naval Tactics/Mega Mine), Silas, Benjamin, Ezili, Pat Fusty, Etienne, Sauda, Rosalia.
+2. **Hard Standard / Economy & Selling:** Banana Farms (top/mid Bank+IMF/bottom Marketplace), mid-round tower selling, lives leak & Mana Shield, Monkey Knowledge.
+3. **Endgame / Special Rules:** Paragons (degree calculation + paragon abilities), True Sun God / VTSG sacrifices, Boss encounters, and stalling holdouts (`Druid-502`, `Glue-205`, `Sniper-520` with `--record-limit 1000000`).

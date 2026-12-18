@@ -50,6 +50,11 @@ SUITES = {
         "min_pass": 12,
         "total": 12,
     },
+    "parity_v3": {
+        "manifest": "runs/parity-v3/suite-v3.json",
+        "min_pass": 15,
+        "total": 15,
+    },
 }
 
 LONG_SUITES = {

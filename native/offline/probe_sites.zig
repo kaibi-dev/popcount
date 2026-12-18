@@ -30,9 +30,9 @@ pub const Sites = struct {
         const d = &c.data;
         const item = d.shop[id];
         const handler = std.mem.eql(u8, item.name, "BeastHandler");
-        var points: std.ArrayList(Ranked) = .empty;
+        var points = try std.ArrayList(Ranked).initCapacity(alloc, c.grid[id].len);
         for (c.grid[id]) |q| {
-            if (q.valid) try points.append(alloc, .{ .pos = q.pos, .score = std.math.inf(f64) });
+            if (q.valid) points.appendAssumeCapacity(.{ .pos = q.pos, .score = std.math.inf(f64) });
         }
         if (points.items.len == 0) return error.NoValidSites;
         var result = Sites{ .pos = points.items[0].pos, .distance = 0 };
@@ -66,22 +66,30 @@ pub const Sites = struct {
         const reach: f64 = if (handler) 60 else @min(d.profiles[item.base].range, 60);
         const first = @trunc(path.spawn) + 1;
         const end = @trunc(path.leak);
+        // All candidates use the same cursor sequence. Store the original
+        // f32 cursor with each sample to retain nearest-point tie breaking.
+        const Sample = struct { pos: Vec, distance: f32 };
+        var samples: std.ArrayList(Sample) = .empty;
+        defer samples.deinit(alloc);
+        var cursor = if (first < end) first else path.spawn;
+        while (true) {
+            try samples.append(alloc, .{ .pos = path.point(cache, cursor), .distance = cursor });
+            cursor += 6;
+            if (cursor >= end) break;
+        }
         var best: u32 = 0;
         var near = std.math.inf(f64);
         for (candidates) |q| {
             var count: u32 = 0;
             var nearest = std.math.inf(f64);
             var at: f32 = 0;
-            var cursor = if (first < end) first else path.spawn;
-            while (true) {
-                const dist = distSquared(q.pos, path.point(cache, cursor));
+            for (samples.items) |sample| {
+                const dist = distSquared(q.pos, sample.pos);
                 count += @intFromBool(dist <= reach * reach);
                 if (dist < nearest) {
                     nearest = dist;
-                    at = cursor;
+                    at = sample.distance;
                 }
-                cursor += 6;
-                if (cursor >= end) break;
             }
             if (count > best or (count == best and nearest < near)) {
                 best = count;

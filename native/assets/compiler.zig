@@ -53,6 +53,51 @@ pub const Compiler = struct {
     }
 };
 
+const Projection = struct {
+    tower: Record,
+    result: anyerror!struct { profile: anyerror!Node, upgrades: Node } = undefined,
+
+    fn project(c: *const Compiler, t: Record) @FieldType(Projection, "result") {
+        const raw = try c.tower(t);
+        return .{
+            .profile = @import("resolve.zig").profile(c.a, raw),
+            .upgrades = raw.get("upgrades"),
+        };
+    }
+
+    const Queue = struct {
+        jobs: []Projection,
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn work(q: *Queue, compiler: *const Compiler, arena: *std.heap.ArenaAllocator) void {
+            var c = compiler.*;
+            c.a = arena.allocator();
+            while (true) {
+                const i = q.next.fetchAdd(1, .monotonic);
+                if (i >= q.jobs.len) return;
+                const job = &q.jobs[i];
+                job.result = project(&c, job.tower);
+            }
+        }
+    };
+
+    fn run(jobs: []Projection, c: *const Compiler) !void {
+        var queue = Queue{ .jobs = jobs };
+        var threads: [7]std.Thread = undefined;
+        const count = @min(threads.len + 1, std.Thread.getCpuCount() catch 1, 1 + jobs.len / 64);
+        // The outer scratch arena owns both the worker arenas and their
+        // backing blocks. JSON arrays retain their allocator through linking.
+        const arenas = try c.a.alloc(std.heap.ArenaAllocator, count);
+        for (arenas) |*arena| arena.* = .init(c.a);
+        var n: usize = 0;
+        while (n + 1 < count) : (n += 1) {
+            threads[n] = std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, Queue.work, .{ &queue, c, &arenas[n] }) catch break;
+        }
+        queue.work(c, &arenas[n]);
+        for (threads[0..n]) |t| t.join();
+    }
+};
+
 /// Use the installed order for records. Link upgrade edges after every
 /// eligible tower is known so order cannot hide a missing upgrade.
 pub fn populate(a: Allocator, g: *const graph.Graph, setup: *@import("preset.zig").Setup) !void {
@@ -68,12 +113,20 @@ pub fn populate(a: Allocator, g: *const graph.Graph, setup: *@import("preset.zig
     var edges = out.object();
     var paragons = out.object();
     var it = try c.g.root().children("towers");
+    var jobs = try std.ArrayList(Projection).initCapacity(a, it.items.len);
     while (try it.next()) |t| {
         if (t.truth("isSubTower") or !sites.has(try t.text("baseId"))) continue;
         if (try t.int("towerSet") == 64 and try t.behavior("PowerProTowerModel") != null) continue;
+        jobs.appendAssumeCapacity(.{ .tower = t });
+    }
+    try Projection.run(jobs.items, &c);
+    try towers.v.object.ensureTotalCapacity(a, jobs.items.len);
+    try edges.v.object.ensureTotalCapacity(a, jobs.items.len);
+    for (jobs.items) |*job| {
+        const t = job.tower;
         errdefer std.log.err("Cannot compile {s} (record {d})", .{ t.name(), t.id });
-        const raw = try c.tower(t);
-        const profile = @import("resolve.zig").profile(a, raw) catch |e| {
+        const result = try job.result;
+        const profile = result.profile catch |e| {
             if (@import("resolve.zig").unsupported(e)) {
                 if (t.truth("isParagon")) {
                     try out.append(a, &setup.models, "unresolved", .{ .name = t.name(), .reason = @errorName(e) });
@@ -94,7 +147,7 @@ pub fn populate(a: Allocator, g: *const graph.Graph, setup: *@import("preset.zig
             try out.append(a, try out.field(&paragons, family), "sources", t.name());
         }
         try out.put(a, &towers, t.name(), profile);
-        try out.put(a, &edges, t.name(), raw.get("upgrades"));
+        try out.put(a, &edges, t.name(), result.upgrades);
     }
     try @import("power_inventory.zig").compile(&c, setup, &towers, &edges);
     try @import("map_towers.zig").attach(&c, setup.models, &towers, &edges);

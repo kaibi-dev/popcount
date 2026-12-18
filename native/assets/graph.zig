@@ -71,10 +71,12 @@ pub const Class = struct {
         const names = try a.alloc(Text, n);
         const links = try a.alloc(bool, n);
         var class = Class{ .name = spec.name, .names = names, .links = links };
+        try class.offsets.ensureTotalCapacity(a, @intCast(n));
         var i: u32 = 0;
         for (spec.passes) |fields| for (fields) |field| {
-            if (class.offsets.contains(field.name)) return error.DuplicateField;
-            try class.offsets.put(a, field.name, i);
+            const entry = class.offsets.getOrPutAssumeCapacity(field.name);
+            if (entry.found_existing) return error.DuplicateField;
+            entry.value_ptr.* = i;
             names[i] = field.name;
             // Collection and record links share the integer encoding used
             // for scalar ids, enums and counters. Follow declarations only.
@@ -283,7 +285,8 @@ pub const Index = struct {
     pub fn init(a: Allocator, g: *const Graph, key: Text) !Index {
         var index = Index{};
         var it = try g.root().children(key);
-        while (try it.next()) |r| try index.by_name.put(a, r.name(), r);
+        try index.by_name.ensureTotalCapacity(a, @intCast(it.items.len));
+        while (try it.next()) |r| index.by_name.putAssumeCapacity(r.name(), r);
         return index;
     }
     pub fn get(index: *const Index, name: Text) !Record {

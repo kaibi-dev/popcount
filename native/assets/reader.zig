@@ -31,22 +31,22 @@ pub const Reader = struct {
     bytes: Text,
     budget: usize = 12000000,
 
-    fn take(r: *Reader, n: usize) !Text {
+    inline fn take(r: *Reader, n: usize) !Text {
         if (n > r.bytes.len) return error.TruncatedModel;
         const result = r.bytes[0..n];
         r.bytes = r.bytes[n..];
         return result;
     }
-    fn read(r: *Reader, comptime T: type) !T {
+    inline fn read(r: *Reader, comptime T: type) !T {
         const raw = try r.take(@sizeOf(T));
         return mem.readInt(T, raw[0..@sizeOf(T)], .little);
     }
-    fn count(r: *Reader, limit: usize) !usize {
+    inline fn count(r: *Reader, limit: usize) !usize {
         const n = try r.read(u32);
         if (n > limit) return error.InvalidCount;
         return n;
     }
-    fn boolean(r: *Reader) !bool {
+    inline fn boolean(r: *Reader) !bool {
         return switch (try r.read(u8)) {
             0 => false,
             1 => true,
@@ -71,7 +71,7 @@ pub const Reader = struct {
         r.budget -= n;
         return r.a.alloc(Value, n);
     }
-    fn scalar(r: *Reader, fmt: u8) !Value {
+    inline fn scalar(r: *Reader, fmt: u8) !Value {
         return switch (fmt) {
             'i' => .{ .int = try r.read(i32) },
             'H' => .{ .int = try r.read(u16) },
@@ -82,7 +82,7 @@ pub const Reader = struct {
             else => error.UnknownFormat,
         };
     }
-    fn value(r: *Reader, fmt: Text) !Value {
+    inline fn value(r: *Reader, fmt: Text) !Value {
         if (fmt.len == 0) return error.UnknownFormat;
         if (fmt.len == 1) return r.scalar(fmt[0]);
         const tuple = try r.cells(fmt.len);
@@ -90,16 +90,34 @@ pub const Reader = struct {
         return .{ .tuple = tuple };
     }
     fn allocate(r: *Reader, spec: @import("dispatch.zig").Collection, slots: []Slot, total: usize) !void {
+        const kind: @FieldType(Slot, "kind") = switch (spec.kind) {
+            .array => .array,
+            .list => .list,
+            .dictionary => .dictionary,
+        };
+        // Reference collections store all lengths together. Reserve one
+        // contiguous block per group instead of an arena allocation per list.
+        if (spec.fmt == null) {
+            const lengths = try r.take(slots.len * 4);
+            var cell_count: usize = 0;
+            for (0..slots.len) |i| {
+                const n = mem.readInt(u32, lengths[i * 4 ..][0..4], .little);
+                if (n > total) return error.InvalidCount;
+                if (n > r.budget - cell_count) return error.ModelTooLarge;
+                cell_count += n;
+            }
+            var remaining = try r.cells(cell_count);
+            for (slots, 0..) |*node, i| {
+                const n = mem.readInt(u32, lengths[i * 4 ..][0..4], .little);
+                node.* = .{ .kind = kind, .refs = true, .values = remaining[0..n] };
+                remaining = remaining[n..];
+            }
+            return;
+        }
         for (slots) |*node| {
             const items = try r.cells(try r.count(total));
-            node.* = .{ .kind = switch (spec.kind) {
-                .array => .array,
-                .list => .list,
-                .dictionary => .dictionary,
-            }, .refs = spec.fmt == null, .values = items };
-            if (spec.fmt) |fmt| for (items) |*v| {
-                v.* = try r.value(fmt);
-            };
+            node.* = .{ .kind = kind, .values = items };
+            for (items) |*v| v.* = try r.value(spec.fmt.?);
         }
     }
     fn group(r: *Reader, spec: layout.Record, range: Range, nodes: []Slot) !void {
@@ -128,8 +146,7 @@ pub const Reader = struct {
                 for (slot.values) |*v| {
                     const pair = try r.cells(2);
                     const key = try r.string();
-                    if (keys.contains(key)) return error.DuplicateKey;
-                    try keys.put(r.a, key, {});
+                    if ((try keys.getOrPut(r.a, key)).found_existing) return error.DuplicateKey;
                     pair[0] = .{ .string = key };
                     pair[1] = .{ .int = @intCast(try r.count(nodes.len - 1)) };
                     v.* = .{ .tuple = pair };

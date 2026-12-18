@@ -42,8 +42,19 @@ const changes = [_]Change{
 pub fn apply(a: std.mem.Allocator, g: *const graph.Graph) !*const graph.Graph {
     var e = try Editor.init(a, g);
     // Records can be shared across upgrades. Apply each mutation once.
+    // The reader groups records by class. Resolve the mutation once per
+    // run, including the many classes that need no changes.
+    var previous: ?*const graph.Class = null;
+    var change: ?Change = null;
     for (g.nodes, 0..) |slot, id| {
         if (slot.kind != .record) continue;
+        if (slot.class != previous) {
+            previous = slot.class;
+            const kind = slot.class.?.name;
+            change = for (changes) |candidate| {
+                if (std.mem.eql(u8, kind, candidate.kind)) break candidate;
+            } else null;
+        }
         const r = try e.view.record(@intCast(id));
         if (r.is("AbilityModel")) {
             if (try hidden(&e, r)) try e.set(r, "isHidden", .{ .boolean = true });
@@ -56,11 +67,9 @@ pub fn apply(a: std.mem.Allocator, g: *const graph.Graph) !*const graph.Graph {
             try e.set(r, "extraCashPerTier", try e.array(&zero, false));
             continue;
         }
-        for (changes) |change| {
-            if (!r.is(change.kind)) continue;
-            for (change.zero) |field| try e.number(r, field, 0);
-            if (change.one) |field| try e.number(r, field, 1);
-            break;
+        if (change) |mutation| {
+            for (mutation.zero) |field| try e.number(r, field, 0);
+            if (mutation.one) |field| try e.number(r, field, 1);
         }
     }
     return e.view;

@@ -316,6 +316,32 @@ pub const Catalog = struct {
         return @as(f32, @floatFromInt(covered)) * 4;
     }
 
+    // Score eight positions per route sample. Each lane uses the scalar
+    // distance expression and counts at most one million hits, exactly
+    // representable in f32. Ignore unused lanes in the final batch.
+    fn scoreSites(points: []Point, samples: []const track.Vec, radius: f32) void {
+        const V = @Vector(8, f32);
+        const limit: V = @splat(radius * radius);
+        var start: usize = 0;
+        while (start < points.len) : (start += 8) {
+            const batch = points[start..@min(start + 8, points.len)];
+            var x: [8]f32 = @splat(0);
+            var y: [8]f32 = @splat(0);
+            for (batch, 0..) |p, i| {
+                x[i] = p.pos.x;
+                y[i] = p.pos.y;
+            }
+            var hits: V = @splat(0);
+            for (samples) |v| {
+                const dx = @as(V, x) - @as(V, @splat(v.x));
+                const dy = @as(V, y) - @as(V, @splat(v.y));
+                hits += @select(f32, dx * dx + dy * dy <= limit, @as(V, @splat(1)), @as(V, @splat(0)));
+            }
+            const scores: [8]f32 = hits * @as(V, @splat(4));
+            for (batch, 0..) |*p, i| p.coverage = scores[i];
+        }
+    }
+
     fn prepareGrid(c: *Catalog) ![]const []const Point {
         const a = c.arena.allocator();
         const d = &c.data;
@@ -336,8 +362,9 @@ pub const Catalog = struct {
             const points = try a.alloc(Point, item.sites.len);
             for (item.sites, points) |p, *q| {
                 const valid = p.valid and (d.surfaces.len == 0 or place.location(d.setup.terrain.areas, d.surfaces, @intCast(shop), item.shape, &.{}, p.pos, .{}) != null);
-                q.* = .{ .pos = p.pos, .valid = valid, .coverage = coverage(c, shop, p.pos) };
+                q.* = .{ .pos = p.pos, .valid = valid, .coverage = 0 };
             }
+            scoreSites(points, c.route_samples, d.profiles[item.base].range);
             Point.sort(points);
             out.* = points;
         }
@@ -358,3 +385,19 @@ pub const Catalog = struct {
         }
     }
 };
+
+test "batched site coverage matches scalar distances at boundaries and tails" {
+    const samples = [_]track.Vec{ .{ .x = 13, .y = -7 }, .{ .x = 3, .y = -4 }, .{ .x = -1, .y = -7 } };
+    var points: [23]Catalog.Point = undefined;
+    for (&points, 0..) |*point, i| {
+        point.* = .{ .pos = .{ .x = @floatFromInt(i), .y = if (i % 3 == 0) -11 else -7 }, .valid = true, .coverage = 0 };
+    }
+    Catalog.scoreSites(&points, &samples, 5);
+    for (points) |point| {
+        var expected: f32 = 0;
+        for (samples) |v| {
+            if (v.sub(point.pos).len2() <= 25) expected += 4;
+        }
+        try std.testing.expectEqual(expected, point.coverage);
+    }
+}

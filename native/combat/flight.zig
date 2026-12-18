@@ -66,29 +66,34 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
     var candidates = if (brackets) |saved| world.factory.order(saved.len) else world.factoryOrder();
     var off_track = false;
     while (candidates.next()) |i| {
-        const b = world.bloons.items[i];
+        const b = &world.bloons.items[i];
         if (b.offTrack()) {
             off_track = true;
             continue;
         }
-        if (!valid(self, world, shot, b)) {
-            if (world.events != null) world.record(.consider, shot, null, i, null, if (shot.hasHit(b.id)) .history else .filter);
+        // Diagnostics report filter failures even for distant candidates.
+        // Otherwise defer the sight ray and angle tests until a bracket
+        // could actually win. Equal ranks retain the first factory entry.
+        if (world.events == null and (b.hp == 0 or b.invulnerable)) continue;
+        if (world.events != null and !valid(self, world, shot, b.*)) {
+            world.record(.consider, shot, null, i, null, if (shot.hasHit(b.id)) .history else .filter);
             continue;
         }
         if (minimum > 0 and b.pos.sub(shot.pos).len2() < minimum * minimum) continue;
         const center = if (brackets) |saved| blk: {
             const q = saved[i];
             break :blk if (world.cached) world.data.paths[q.path].center(world.caches[q.path], q.distance) else b.pos;
-        } else geometry.center(&b, world);
+        } else geometry.center(b, world);
         const d = center.sub(shot.pos).len2();
-        const layer = world.data.layers[b.layer];
+        if (world.events == null and nearest and d >= search.best) continue;
+        const layer = &world.data.layers[b.layer];
         // GetClosestTarget (1309fb0) collects brackets before it
         // checks additional circles. A circle alone cannot register
         // a segment outside Path.IsSegmentInRange (12af0a0).
         const inside = (!world.cached or seeking.inBlimpQuery(d, range)) and
             search.contains(d, b.pos, world.collisionAxis(b.layer).*, if (layer.moab) layer.circles else &.{});
         if (world.events) |buf| buf.record(.{ .kind = .consider, .shot = shot.id, .bloon = b.id, .x = b.pos.x, .y = b.pos.y, .range = range, .distance2 = d, .rejected = if (!inside) .distance else null, .draws = world.rng.draws });
-        if (inside) search.consider(i, d, b.distance);
+        if (inside and (world.events != null or valid(self, world, shot, b.*))) search.consider(i, d, b.distance);
     }
     // Path.Process (12af4b0) omits off-track bloons. GetClosestTarget
     // (1309fb0) only tries the grid in bucket order if no proxy qualified.
@@ -140,7 +145,7 @@ pub fn process(self: Seek, world: *World, shot: *Shot, brackets: []const Bracket
     if (world.attack(shot.attack).get(.acceleration)) |v| {
         shot.motion.turn_speed = accelerated(shot.motion.turn_speed orelse self.turn, v[2], v[3]);
     }
-    world.record(.steer, shot, null, world.indexOf(shot.target), null, null);
+    if (world.events != null) world.record(.steer, shot, null, world.indexOf(shot.target), null, null);
 }
 
 fn acquire(self: Seek, world: *World, shot: *Shot, brackets: ?[]const Bracket) ?usize {

@@ -532,6 +532,42 @@ test "removing fortification credits effective health including descendants" {
     try equal(43, w.cycles[0].damage);
 }
 
+test "static range masks keep boundary hits and fall back for off-track targets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var points: [1100]@import("../core/track.zig").Vec = @splat(.{ .x = 50 });
+    points[350].x = 12;
+    w.caches = &.{.{ .count = points.len, .points = &points, .heights = null, .height_count = 0 }};
+    w.cached = true;
+    var slots = [_]model.Weapon{ w.data.weapons[0], w.data.weapons[0] };
+    slots[1].pos.x = 100;
+    w.data.weapons = &slots;
+    w.data.firing = 2;
+    var cycles = [_]weapons.Cycle{ w.cycles[0], w.cycles[0] };
+    w.cycles = &cycles;
+    w.weapon_order.slots = try w.alloc.dupe(u32, &.{ 0, 1 });
+    for (&cycles, 0..) |*c, i| c.ordinary = weapons.ordinary(&w, i);
+    try w.targets.coverage.prepare(&w);
+    const b = &w.bloons.items[0];
+    b.distance = 6.9;
+    cycles[1].had_valid_target = true;
+    try rounds.advance(&w);
+    try expect(!w.targets.coverage.misses(0));
+    try expect(w.targets.coverage.misses(1));
+    try expect(cycles[0].had_valid_target);
+    try expect(w.shots.items[0].straight);
+    try expect(cycles[1].initialized and !cycles[1].had_valid_target);
+    cycles[1].ready = w.tick + 10;
+    cycles[1].had_valid_target = true;
+    try rounds.advance(&w);
+    try expect(w.targets.coverage.misses(0));
+    try expect(cycles[1].had_valid_target);
+    b.lift = .{};
+    try rounds.advance(&w);
+    try expect(!w.targets.coverage.misses(0) and !w.targets.coverage.misses(1));
+}
+
 test "an attack after movement selects the old segment and aims at the live actor" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1312,6 +1348,43 @@ test "exhaust pierce enables the collision clock before landing" {
     w.tick += 1;
     try projectile.checkCollisions(shot, &w);
     try equal(w.tick - 1, shot.last_collision_check);
+}
+
+test "straight shots age before expiry and a nearest search retains the first valid tie" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var shot = projectile.Shot{
+        .straight = projectile.straightFlight(&attack),
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .origin = .{},
+        .dir = .{ .x = 1 },
+        .ttl = 2,
+        .pierce = 1,
+        .height = 0,
+        .step = 3,
+        .radius = 1,
+    };
+    for (0..2) |_| {
+        try projectile.checkCollisions(&shot, &w);
+        try expect(shot.travel_due);
+        try projectile.travel(&shot, &w);
+        try equal(3, shot.pos.x);
+    }
+    try equal(0, shot.ttl);
+    try equal(2, shot.elapsed);
+    try shot.remember(w.alloc, host.id);
+    for ([_]f32{ 7, -1 }, 2..) |x, id| {
+        var other = host;
+        other.id = @intCast(id);
+        other.pos.x = x;
+        try w.addBloon(other);
+    }
+    const bounce = flight.Bounce{ .distance = 10, .minimum = 0, .limit = 1, .delay = 0, .expire = false };
+    try equal(@as(?usize, 1), flight.select(bounce, &shot, &w, false));
 }
 
 test "refresh and collision history reset on the projectile turn at the interval" {

@@ -360,7 +360,24 @@ fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
     }
 }
 
+// Ordinary darts have no pre-contact delegates or expiry callbacks.
+// They still use the full collision, damage and hit-history logic.
+pub fn straightFlight(a: *const model.Attack) bool {
+    return a.behaviors.len == 0 and a.triggers.len == 0 and a.collidable and !a.instant and
+        !a.at_target and !a.follow_target and !a.owner_required and a.clear == 0 and a.refresh == 0;
+}
+
 pub fn checkCollisions(self: *Shot, world: *World) !void {
+    if (self.straight) {
+        const a = world.attack(self.attack);
+        if (self.pierce > 0 and self.collisionDue(world.tick, a.collision_interval)) try collide(self, world, a);
+        if (self.ttl != 0 and self.pierce != 0) self.travel_due = true;
+        return;
+    }
+    return checkSpecial(self, world);
+}
+
+fn checkSpecial(self: *Shot, world: *World) !void {
     if (self.motion.spirit) |link| {
         if (!@import("../towers/heroes/corvus.zig").sync(world, self, link)) {
             self.ttl = 0;
@@ -483,6 +500,17 @@ pub fn checkCollisions(self: *Shot, world: *World) !void {
 
 pub fn travel(self: *Shot, world: *World) !void {
     self.travel_due = false;
+    if (self.straight) {
+        self.elapsed += 1;
+        // TravelStrait expires before translating on its last turn.
+        if (self.ttl != 1 or self.step == 0) self.pos = self.pos.add(self.dir.scaled(self.step));
+        self.ttl -= 1;
+        return;
+    }
+    return travelSpecial(self, world);
+}
+
+fn travelSpecial(self: *Shot, world: *World) !void {
     // Lightning.Process runs in registration order. A target spawned
     // before the bolt has already moved when its position is sampled.
     if (world.attack(self.attack).get(.lightning)) |rule| {

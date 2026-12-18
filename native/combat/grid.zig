@@ -57,6 +57,7 @@ const Bounds = struct {
     right: i32 = -1,
     top: i32 = height,
     bottom: i32 = -1,
+    max_span: i32 = 0,
 };
 
 // Map a sparse set of cells back into the game's distance/tie order.
@@ -147,6 +148,7 @@ pub const Grid = struct {
         } else grid.entries.items[bucket.tail].next = link;
         bucket.tail = link;
         bucket.span = @max(bucket.span, span(radius));
+        grid.bounds.max_span = @max(grid.bounds.max_span, bucket.span);
     }
 
     // CollisionChecker.Process (1271b20) queries the same grid type for
@@ -185,7 +187,11 @@ pub const Grid = struct {
         const y = cell(pos.y, 168);
         const r = query_reach[half];
         const b = grid.bounds;
-        const outside = x + r < b.left or x - r > b.right or y + r < b.top or y - r > b.bottom;
+        // MoveNext tests the signed maximum of dx and dy. Only the
+        // positive edges can be clipped by the widest occupied bucket.
+        const radius_span = span(size);
+        const positive = @min(r, radius_span + b.max_span);
+        const outside = x + positive < b.left or x - r > b.right or y + positive < b.top or y - r > b.bottom;
         var q = Query{
             .grid = grid,
             .pos = pos,
@@ -193,10 +199,10 @@ pub const Grid = struct {
             .y = y,
             .radius = size,
             .point = point,
-            .span = span(size),
-            .end = if (grid.count == 0 or outside) 0 else @min(side * side, order.neighbors.len),
+            .span = radius_span,
+            .end = if (b.max_span == 0 or outside) 0 else @min(side * side, order.neighbors.len),
         };
-        if (q.end >= 25 and q.end <= 256) q.collect(r);
+        if (q.end >= 25 and q.end <= 256) q.collect(r, positive);
         return q;
     }
 };
@@ -213,6 +219,24 @@ test "MOAB exclusion changes the search before distance filtering" {
     try std.testing.expect(narrow.candidate() == null);
     try std.testing.expectEqual(@as(?usize, 0), wide.candidate());
     try std.testing.expectEqual(@as(?usize, 0), threshold.candidate());
+}
+
+test "the largest bucket clips only positive offsets and resets on refill" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var grid = Grid{};
+    try grid.beginFill(a, 2);
+    grid.add(0, .{ .x = 30 }, 30);
+    var wide = grid.query(.{}, 1, false, false);
+    try std.testing.expectEqual(@as(?usize, 0), wide.candidate());
+    try grid.beginFill(a, 2);
+    grid.add(0, .{ .x = 30 }, 5);
+    grid.add(1, .{ .x = -30 }, 5);
+    var narrow = grid.query(.{}, 1, false, false);
+    try std.testing.expectEqual(@as(?usize, 1), narrow.candidate());
+    try std.testing.expectEqual(null, narrow.candidate());
+    try std.testing.expectEqual(1, grid.bounds.max_span);
 }
 
 test "occupied masks preserve neighbor ties, clipped shells and covered cells" {
@@ -263,13 +287,13 @@ pub const Query = struct {
     masks: [4]u64 = @splat(0),
     words: u4 = 0,
 
-    fn collect(q: *Query, r: i32) void {
+    fn collect(q: *Query, r: i32, positive: i32) void {
         const b = q.grid.bounds;
         const left: u6 = @intCast(@max(b.left, q.x - r));
-        const right: u6 = @intCast(@min(b.right, q.x + r) + 1);
+        const right: u6 = @intCast(@min(b.right, q.x + positive) + 1);
         const columns = (@as(u64, 1) << right) - (@as(u64, 1) << left);
         var y = @max(b.top, q.y - r);
-        const bottom = @min(b.bottom, q.y + r);
+        const bottom = @min(b.bottom, q.y + positive);
         while (y <= bottom) : (y += 1) {
             var row = q.grid.rows[@intCast(y)] & columns;
             while (row != 0) : (row &= row - 1) {

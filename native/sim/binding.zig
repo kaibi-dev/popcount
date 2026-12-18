@@ -1101,5 +1101,9 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         try @import("../towers/abilities/idol.zig").bind(&w, &m.geraldo, old);
         try @import("../towers/rabbit.zig").bind(&w, m, old);
     }
+    for (w.cycles[0..data.firing], 0..) |*cycle, i| {
+        cycle.ordinary = @import("../towers/weapon.zig").ordinary(&w, i);
+    }
+    try w.targets.coverage.prepare(&w);
     return w;
 }

@@ -105,7 +105,57 @@ pub const Range = struct {
     }
 };
 
+// Static weapons query the same seven-unit path brackets every tick.
+// Each bit is a conservative candidate, never a target selection. Keep
+// this binding-local so moving, selling or upgrading rebuilds the table.
+const Coverage = struct {
+    const Masks = struct { normal: u64 = 0, blimp: u64 = 0 };
+    segments: []const Masks = &.{},
+    possible: u64 = 0,
+
+    pub fn prepare(c: *Coverage, world: anytype) !void {
+        const n = world.data.firing;
+        if (!world.cached or world.data.paths.len != 1 or n < 2 or n > 64 or
+            world.hooks != null or world.map_actor != null or world.rabbit != null or
+            world.corvus != null or world.gunners.len != 0) return;
+        const path = &world.data.paths[0];
+        // Bound scratch space even for a custom track with a long tail.
+        if (!(path.length > 0 and path.length < 7 * 4096)) return;
+        for (world.cycles[0..n], world.data.weapons[0..n]) |*cycle, *w| {
+            if (!cycle.ordinary or cycle.delayed != null or w.fragments.len != 0 or world.attack(w.attack).instant) return;
+        }
+        const masks = try world.alloc.alloc(Masks, @intFromFloat(@ceil(path.length / 7)));
+        for (masks, 0..) |*mask, i| {
+            mask.* = .{};
+            const point = path.center(world.caches[0], @floatFromInt(i * 7));
+            for (world.data.weapons[0..n], 0..) |*w, slot| {
+                const reach = world.attack(w.attack).reach;
+                const d = point.sub(w.pos).len2();
+                const bit = @as(u64, 1) << @intCast(slot);
+                if (d <= (reach + 2) * (reach + 2)) mask.normal |= bit;
+                if (d <= (reach + 40) * (reach + 40)) mask.blimp |= bit;
+            }
+        }
+        c.segments = masks;
+    }
+
+    fn include(c: *Coverage, distance: f32, blimp: bool) void {
+        const segment = @trunc(distance / 7);
+        if (segment < 0 or segment >= @as(f32, @floatFromInt(c.segments.len))) {
+            c.possible = std.math.maxInt(u64);
+            return;
+        }
+        const mask = c.segments[@intFromFloat(segment)];
+        c.possible |= if (blimp) mask.blimp else mask.normal;
+    }
+
+    pub fn misses(c: *const Coverage, slot: u32) bool {
+        return c.segments.len != 0 and c.possible & (@as(u64, 1) << @intCast(slot)) == 0;
+    }
+};
+
 pub const Frame = struct {
+    coverage: Coverage = .{},
     lanes: []Lane,
     heads: Lane = @splat(.{}),
     count: ?usize = null,
@@ -122,7 +172,8 @@ pub const Frame = struct {
         self.count = items.len;
         self.heads = @splat(.{});
         self.range.enabled = false;
-        if (caches.len != 0) try self.range.reset(a, items.len);
+        self.coverage.possible = 0;
+        if (caches.len != 0 and self.coverage.segments.len == 0) try self.range.reset(a, items.len);
         if (items.len == 0) return;
         @memset(self.lanes, @splat(.{}));
         var order = factory;
@@ -133,10 +184,13 @@ pub const Frame = struct {
             if (b.hp == 0) continue;
             if (b.offTrack()) {
                 self.range.enabled = false;
+                self.coverage.possible = std.math.maxInt(u64);
                 continue;
             }
             const layer = &layers[b.layer];
-            if (self.range.enabled) {
+            if (self.coverage.segments.len != 0) {
+                self.coverage.include(b.distance, layer.circles.len != 0);
+            } else if (self.range.enabled) {
                 self.range.add(n, paths[b.path].center(caches[b.path], b.distance), layer.circles.len != 0);
                 n += 1;
             }

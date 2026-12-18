@@ -65,7 +65,7 @@ fn finishTravel(self: *World) !void {
         // CarryProjectile.OnDestroy (1320a10) also cancels an icicle
         // attached and stripped by the very same damage event. A new
         // projectile has no travel turn on which to notice this.
-        const attached = if (shot.carrier) |host| Shot.carrierBloon(self, host) != null else true;
+        const attached = shot.straight or if (shot.carrier) |host| Shot.carrierBloon(self, host) != null else true;
         if (attached and shot.ttl > 0 and (shot.shred_hit or shot.pierce > 0 or self.attack(shot.attack).value(.keep_empty))) {
             if (i != count) {
                 self.shots.items[count] = shot.*;
@@ -214,6 +214,19 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         if (self.boss.actors.items.len != 0 and self.boss.stunned(w.owner, self.clock)) continue;
         if (self.strike) |c| if (c.owner == w.owner) continue;
         if (self.single_out) |c| if (c.owner == w.owner) continue;
+        if (cycle.ordinary and cycle.pending == null and cycle.delayed == null and
+            self.rabbit == null and self.corvus == null)
+        {
+            if (self.tick < cycle.ready or self.tick < cycle.psi_ready) continue;
+            if (self.targets.coverage.misses(i) or
+                (self.targets.range.enabled and !self.targets.range.overlaps(w.pos, self.attack(w.attack).reach)))
+            {
+                cycle.initialized = true;
+                cycle.pending_target = .{};
+                cycle.had_valid_target = false;
+                continue;
+            }
+        }
         if (cycle.bird) |*bird| {
             try @import("../towers/falcon.zig").advance(bird, self, @intCast(i));
             continue;
@@ -332,6 +345,7 @@ fn compactBloons(world: *World) !factory_order.Remap {
     // Towers and leaks can remove an arc's target after travel.
     // Resolve those events before overwriting the final positions.
     for (world.shots.items) |*shot| {
+        if (shot.straight) continue;
         flight.beforeCompact(&shot.motion.emission_target, world);
         if (shot.target == 0 or shot.motion.landed) continue;
         if (world.attack(shot.attack).get(.arrival)) |arc| flight.updateTarget(arc, world, shot, false);
@@ -410,13 +424,13 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                 // An older damage callback can replace the endpoint.
                 // CreateGreatWhiteEffect.Process (fc7870) expires the bite on
                 // its first registered turn, independent of its Age model.
-                if (self.attack(shot.attack).has(.shark)) {
+                if (!shot.straight and self.attack(shot.attack).has(.shark)) {
                     shot.ttl = 0;
                     continue;
                 }
                 try projectile.travel(shot, self);
                 if (self.events != null) self.record(.travel, shot, i, null, null, null);
-                if (between_rounds or shot.pierce <= 0 or shot.ttl == 0) continue;
+                if (between_rounds or shot.straight or shot.pierce <= 0 or shot.ttl == 0) continue;
                 const seek = self.attack(shot.attack).get(.seek) orelse continue;
                 if (flight.deferred(seek)) flight.process(seek, self, shot, self.brackets.items);
             },
@@ -470,7 +484,7 @@ fn move(self: *World, pending: Scheduled) !void {
     // Seekers and late attacks use the old segment and the live transform.
     self.brackets.clearRetainingCapacity();
     const needs_segments = late_attacks or for (self.shots.items) |*shot| {
-        if (shot.pierce <= 0) continue;
+        if (shot.straight or shot.pierce <= 0) continue;
         const a = self.attack(shot.attack);
         // A collision can query this segment list before the
         // following tick's Path.Process rebuilds it.

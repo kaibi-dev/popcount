@@ -21,6 +21,8 @@ pub const Plane = struct {
 };
 
 pub const Cycle = struct {
+    // Recomputed after restoring the cycle on each binding.
+    ordinary: bool = false,
     plane: ?*Plane = null,
     sentry: u32 = model.none,
     sentry_rotation: f32 = 0,

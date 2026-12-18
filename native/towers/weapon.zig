@@ -180,6 +180,24 @@ pub fn refreshRate(self: *Cycle, world: *const World, w: model.Weapon) void {
     self.last_period = period;
 }
 
+// Only a stationary, bloon-targeting weapon can bypass fireAs on a range
+// miss. Special suppliers, controllers and off-hand pairs need their turn.
+pub fn ordinary(world: *const World, i: usize) bool {
+    const w = &world.data.weapons[i];
+    const a = world.attack(w.attack);
+    if (i < world.data.early or w.air != model.none or w.variants != null or w.nest != null or
+        w.scrapper != model.none or w.shove != null or w.sky != null or w.momentum != model.none or
+        w.activation != null or w.orbit != null or w.grave != model.none or w.follow_cursor or
+        w.gate != model.none or w.peels != 0 or w.marks or a.behaviors.len != 0 or
+        a.global or a.shared or a.airborne or a.continuous or a.reach < 0 or
+        std.mem.eql(u8, a.attack_name, off_hand)) return false;
+    if (w.controller and i + 1 < world.data.firing) {
+        const next = &world.data.weapons[i + 1];
+        if (next.owner == w.owner and std.mem.eql(u8, world.attack(next.attack).attack_name, off_hand)) return false;
+    }
+    return true;
+}
+
 pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !void {
     const w = &world.data.weapons[index];
     const attack = world.attack(w.attack);
@@ -877,6 +895,7 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
     world.next_shot += 1;
     var shot = Shot{
         .id = id,
+        .straight = world.map_actor == null and b.ally == 0 and projectile.straightFlight(a),
         .weapon = slot,
         .attack = w.attack,
         .pos = pos,

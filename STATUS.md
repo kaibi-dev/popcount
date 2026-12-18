@@ -5,38 +5,40 @@
 Run the single authoritative gate:
 
 ```powershell
-python tools/gate.py           # Build + unit tests + arch budgets + 183 core replays (alltimers, late, strict, parity_v2, parity_v3)
-python tools/gate.py --fast    # Build + unit tests + arch budgets only
+python tools/gate.py           # Arch + build + unit tests + 183 core replays (~6.4s warm total; ~4.9s replay)
+python tools/gate.py --fast    # Build + unit tests + arch budgets only (~0.4s warm)
 python tools/gate.py --dev     # Skip LLVM ReleaseFast build for fast edit-loop iteration
-python tools/gate.py --full    # All 10 suites (293 replay cases)
-python tools/gate.py --cross   # Parallel x86_64-linux-gnu, aarch64-linux-gnu, aarch64-macos cross-compile
+python tools/gate.py --full    # All 10 suites / 293 replays in one LPT process (~13.6s warm total; ~11.6s replay)
+python tools/gate.py --cross   # Parallel x86_64-linux-gnu, aarch64-linux-gnu, aarch64-macos cross-compile (~58s)
 ```
 
-| Suite | Verified Result | Replay Time (Native Parallel) | Scope |
+| Suite | Verified Result | Warm ReleaseFast Span | Scope |
 | --- | ---: | ---: | --- |
-| `strict` (PCAT 117) | **54 / 54 (100%)** | **1.73s** (was 27.3s) | All 54 complete Round-500 Cubism internal-level captures |
-| `parity_v2` (PCAT 117) | **12 / 12 (100%)** | **~1.5s** | Psi hero (r500 & lvl 20 r60–63), multi-tower buff pairs (Alch+Ninja, Shinobi, Drums overlap, Village MIB, Sniper/Dart target+upgrade), uncovered singles |
-| `parity_v3` (PCAT 117) | **15 / 15 (100%)** | **~2.5s** | 10 mid-round active abilities (Psi Blast/Scream, CTA+Homeland, Overclock, Sabo/Grand Sabo, Phoenix/WLP, Spike Storm, Snowstorm/AZ, Glue Strike/Storm, Ground Zero/Tsar, First Strike), 4 multi-tower synergies (Poplust+AoW, Sub Commander+Flagship, Primary Mentoring, Permabrew+GM), and mid-round aim/target/upgrade/ability micro |
-| `strict_legacy116` (PCAT 116) | **47 / 54** | **1.74s** (was 21.9s) | Legacy PCAT 116 backward-compatibility check |
-| `alltimers` | **30 / 30** | **5.37s** (was 37.1s) | Original 30 trace/frame regressions |
-| `age104` | **30 / 30** | **6.25s** (was 41.4s) | Same 30 cases on rebuilt catalogs |
-| `extratimers` | **2 / 2** | **2.04s** (was 23.1s) | Detailed round-61 Cubism & Logs recordings |
-| `extendedtimers` | **4 / 4** | **22.52s** (was 232.4s) | Detailed round-100 same-seed follow-ups |
-| `late` (`boundaries`) | **72 / 72** | **1.17s** (was 7.3s) | Isolated late-round starts up to round 500 |
-| `late_frames` | **27 / 27** | **4.14s** (was 30.1s) | Detailed late-round frame captures |
+| `strict` (PCAT 117) | **54 / 54 (100%)** | **0.78s** standalone (was 27.3s) | All 54 complete Round-500 Cubism internal-level captures |
+| `parity_v2` (PCAT 117) | **12 / 12 (100%)** | **0.82s** standalone | Psi hero (r500 & lvl 20 r60–63), multi-tower buff pairs (Alch+Ninja, Shinobi, Drums overlap, Village MIB, Sniper/Dart target+upgrade), uncovered singles |
+| `parity_v3` (PCAT 117) | **15 / 15 (100%)** | **1.06s** standalone | 10 mid-round active abilities (Psi Blast/Scream, CTA+Homeland, Overclock, Sabo/Grand Sabo, Phoenix/WLP, Spike Storm, Snowstorm/AZ, Glue Strike/Storm, Ground Zero/Tsar, First Strike), 4 multi-tower synergies (Poplust+AoW, Sub Commander+Flagship, Primary Mentoring, Permabrew+GM), and mid-round aim/target/upgrade/ability micro |
+| `strict_legacy116` (PCAT 116) | **47 / 54** | **3.02s** batch span (was 21.9s) | Legacy PCAT 116 backward-compatibility check |
+| `alltimers` | **30 / 30** | **4.85s** batch span (was 37.1s) | Original 30 trace/frame regressions |
+| `age104` | **30 / 30** | **5.81s** standalone (was 41.4s) | Same 30 cases on rebuilt catalogs |
+| `extratimers` | **2 / 2** | **1.40s** standalone (was 23.1s) | Detailed round-61 Cubism & Logs recordings |
+| `extendedtimers` | **4 / 4** | **11.61s** batch span (was 232.4s) | Detailed round-100 same-seed follow-ups (6.75 GB raw JSONL) |
+| `late` (`boundaries`) | **72 / 72** | **0.81s** standalone (was 7.3s) | Isolated late-round starts up to round 500 |
+| `late_frames` | **27 / 27** | **0.85s** standalone (was 30.1s) | Detailed late-round frame captures |
 
 ## Architecture & Performance Scoreboard
 
-| Metric | Pre-Refactor (`093f29b`) | Current (`bf56e8a`) | Change |
+| Metric | Pre-Refactor (`093f29b`) | Current (`2e990c2`) | Change |
 | --- | ---: | ---: | --- |
 | `World` SCC cycle size | 116 files | **13 files** | **-88.8%** (`catalog/`, `assets/`, `ingest/`, `combat/`, `bloons/`, `boss/`, `economy/`, `maps/`, `powers/` all 0) |
 | `model.Attack` flat fields | 191 fields | **69 fields** | **-63.9%** (129+ tagged `AttackBehavior` variants, 64 B union, O(1) presence bitmask) |
-| `World` fields & scheduling | 96 fields, 5-stream merge | **94 fields, unified `ProcessList`** | Locked creation-ordered `ProcessList` + incremental actor indexing |
+| `World` fields & scheduling | 96 fields, 5-stream merge | **94 fields, unified `ProcessList`** | Locked creation-ordered `ProcessList` + dense process-effect arrays |
 | Cross-platform math & builds | Windows `ucrtbase` only | **Pure-Zig UCRT-exact f32 (0 ULP)** | Bit-exact on `x86_64-windows`, `x86_64-linux-gnu`, `aarch64-linux-gnu`, `aarch64-macos` |
-| All 8 suites (266 replays) | ~420.7s | **46.1s** | **9.1× faster** (single catalog load + native `compare-suite --jobs` + zero-alloc `evidence.zig`) |
-| `strict` 54-case replay | 27.3s (13.8s Rel 1T) | **1.78s** | **15.3× faster** (10.2× over Rel 1T) |
-| Sim throughput (`logs-reference`) | ~366k / 1.51M ticks/s | **340k–422k / 1.32M–1.89M ticks/s** | Deterministic hash `7a4d9c8a15a464bb` across 1 and 12 jobs |
-| Strict Round-500 captures | 41 / 54 (13 failures) | **54 / 54 (0 failures)** | **+13 passes**, zero failures remaining |
+| Full replay gate (293 cases, 13.55 GB JSONL) | ~420.7s (266 cases) / 854s dev | **11.64s replay (13.63s total)** | **36.1× faster** (PEVD v2 lossless 768 MB cache + multiset matching + single-process LPT) |
+| Default core gate (183 cases) | ~80s (156 cases) | **4.88s replay (6.42s total)** | **~12.5× faster** (`[build+unit]` **0.43s** warm) |
+| Sim throughput (`logs-reference`, 12 lanes) | 330k / 1.49M ticks/s | **690k / 3.12M ticks/s** | **2.09× faster** (hash `7a4d9c8a15a464bb`; catalog load **2.08ms**, **7.2×**) |
+| `assemble` (`dev117.pcat`, 5.71 MB) | 5.15s | **1.05s** | **4.90× faster** (parallel projection + canonical digest + SIMD grid, byte-identical SHA-256) |
+| ReleaseFast `zig build cli` & 3-target cross | >362.8s timeout / 358.4s cross | **90.22s cold (~60s inc) / 58.4s cross** | **4.0× / 6.1× faster** (3 parallel LLVM `.o` units, 0 cold→sim imports, hot IR -81% bytes) |
+| Complete live-game captures passing | 41 / 54 (13 failures) | **293 / 293 (0 failures)** | **+27 new V2+V3 hero/ability/multi-tower cohorts**, 0 failures remaining |
 
 ## Parity V2 & V3 Fixes Landed (`cace340`, `5f505e3`, `7265d3d`, `6c76372`, `8110076`)
 

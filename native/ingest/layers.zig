@@ -3,7 +3,7 @@
 const std = @import("std");
 const json = @import("json.zig");
 const model = @import("../catalog/model.zig");
-const schedule = @import("../sim/schedule.zig");
+const schedule = @import("../catalog/types/schedule.zig");
 const Allocator = std.mem.Allocator;
 const Text = json.Text;
 const Node = json.Node;
@@ -130,7 +130,7 @@ pub const Table = struct {
             .vigilante_exempt = exempt,
             .unliftable = t.any(bits, &.{ "Golden", "Boss", "Miniboss", "Bad" }),
             .unpullable = (try r.value(i32, "legendsType", -1)) == 1 or t.any(bits, &.{ "Tombstone", "Boss" }),
-            .kind = std.meta.stringToEnum(@import("../towers/sentry.zig").Kind, base) orelse .other,
+            .kind = std.meta.stringToEnum(@import("../catalog/types/deployments.zig").Sentry.Kind, base) orelse .other,
             .vine_bonus = @as(f32, if (lead) 5 else 0) + @as(f32, if (ceramic) 10 else 0),
             .morphable = ids.len > 0 and !bad and !exempt,
             .slow_immune = try r.flag("isImmuneToSlow"),
@@ -144,7 +144,7 @@ pub const Table = struct {
             .children = ids,
             .grow_frames = @intFromFloat(@as(f32, @floatCast(grow * 60))),
             .grow_to = if (to.exists()) t.lookup(try to.string()) orelse model.none else model.none,
-            .override_child = if (r.get("overrideChild").exists() and !r.get("overrideChild").is("")) std.meta.stringToEnum(@import("../towers/sentry.zig").Kind, try r.read(Text, "overrideChild")) orelse return error.UnsupportedLayerBehavior else null,
+            .override_child = if (r.get("overrideChild").exists() and !r.get("overrideChild").is("")) std.meta.stringToEnum(@import("../catalog/types/deployments.zig").Sentry.Kind, try r.read(Text, "overrideChild")) orelse return error.UnsupportedLayerBehavior else null,
             .shield_hits = shield_hits,
             .revive_frames = revive_frames,
             .revive_as = if (revive.exists()) try t.index(try revive.string()) else model.none,
@@ -193,15 +193,15 @@ pub fn load(a: Allocator, source: Node) !Table {
     return t;
 }
 
-pub fn freeplay(t: *const Table, m: Node, end: u32) !@import("../sim/freeplay.zig").Program {
+pub fn freeplay(t: *const Table, m: Node, end: u32) !@import("../catalog/types/freeplay.zig").Program {
     const src = m.get("freeplay");
     if (!src.exists()) return .{};
-    const play = @import("../sim/freeplay.zig");
+    const play = @import("../catalog/types/freeplay.zig");
     // FreeplayBloonGroupModel.CalculateScore (13fb1d0) consults the
     // progressive model's leak totals, independently of scaled combat HP.
     const first = try src.read(u32, "first");
     const priced = if (try m.flag("progressiveDifficulty"))
-        try schedule.scale(t.a, t.layers, t.info, t.order, 0, first)
+        try @import("../catalog/rounds.zig").scale(t.a, t.layers, t.info, t.order, 0, first)
     else
         t.layers;
     defer if (priced.ptr != t.layers.ptr) t.a.free(priced);

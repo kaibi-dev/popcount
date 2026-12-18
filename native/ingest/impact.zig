@@ -7,7 +7,7 @@ const Node = json.Node;
 const Allocator = std.mem.Allocator;
 const Builder = @import("attacks.zig").Builder;
 const model = @import("../catalog/model.zig");
-const impact = @import("../combat/impact.zig");
+const impact = @import("../catalog/types/impact.zig");
 
 pub fn cashRules(a: Allocator, inputs: []const Node) ![]const impact.Cash {
     if (inputs.len > 128) return error.InvalidCashScale;

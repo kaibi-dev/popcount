@@ -7,7 +7,7 @@ const src = @import("assets/source.zig");
 const Text = src.Text;
 const reader = @import("assets/reader.zig");
 const graph = @import("assets/graph.zig");
-const line = @import("offline/rollout.zig").line;
+const line = @import("core/jsonl.zig").line;
 pub const data = @import("assets/data.zig");
 pub const Layout = reader.Layout;
 pub const Graph = graph.Graph;
@@ -175,7 +175,7 @@ pub fn assemble(a: Allocator, io: Io, args: []const [:0]const u8, w: *Io.Writer)
     const dest = args[3];
     var options = preset.Options{ .map = args[2] };
     var knowledge: std.ArrayList(Text) = .empty;
-    const inventory = @import("powers/power_inventory.zig");
+    const inventory = @import("catalog/types/power_inventory.zig");
     var powers: std.ArrayList(inventory.Grant) = .empty;
     var export_path: ?Text = null;
     var flags: std.StringHashMapUnmanaged(void) = .empty;
@@ -203,11 +203,11 @@ pub fn assemble(a: Allocator, io: Io, args: []const [:0]const u8, w: *Io.Writer)
         }
         if ((try flags.getOrPut(a, flag)).found_existing) return error.RepeatedOption;
         if (src.eq(flag, "--boss")) {
-            options.boss = try @import("boss/calendar.zig").resolve(v);
+            options.boss = try @import("catalog/types/calendar.zig").resolve(v);
             continue;
         }
         if (src.eq(flag, "--grid")) {
-            options.grid = std.meta.stringToEnum(@import("maps/grid.zig").Layout, v) orelse return error.UnknownPlacementGrid;
+            options.grid = std.meta.stringToEnum(@import("catalog/types/grid.zig").Layout, v) orelse return error.UnknownPlacementGrid;
             continue;
         }
         if (src.eq(flag, "--probe")) {
@@ -304,4 +304,68 @@ pub fn importModels(a: Allocator, io: Io, args: []const [:0]const u8, w: *Io.Wri
         .excludedTowers = result.get("excludedTowers").v,
         .modelsHash = validated.data.models_hash,
     });
+}
+
+// Standalone object roots must never import main.zig, even for unused
+// declarations. Zig includes every file import in the object cache key.
+const cli = @import("core/cli.zig");
+pub const assetMain = cli.entryPoint(command);
+pub const catalogMain = cli.entryPoint(@import("offline/preview.zig").command);
+
+pub fn isAssetCommand(name: []const u8) bool {
+    for ([_][]const u8{ "schema", "models", "scenes", "assemble", "roster", "audit-models", "import-models", "pack" }) |cmd| {
+        if (std.mem.eql(u8, name, cmd)) return true;
+    }
+    return false;
+}
+
+pub fn command(init: std.process.Init, args: []const [:0]const u8, w: *Io.Writer) !void {
+    const a = init.arena.allocator();
+    const io = init.io;
+    if (std.mem.eql(u8, args[1], "schema")) {
+        if (args.len != 5) return error.InvalidArguments;
+        try schema(a, io, args[2], args[3], args[4], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "models")) {
+        if (args.len < 4) return error.InvalidArguments;
+        try inspect(a, io, args[2], args[3], args[4..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "scenes")) {
+        if (args.len < 3 or args.len > 4) return error.InvalidArguments;
+        try scenes(a, io, args[2], if (args.len == 4) args[3] else null, w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "assemble")) {
+        try assemble(a, io, args[2..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "audit-models")) {
+        return @import("model_audit.zig").audit(init, args[1..], w);
+    }
+    if (std.mem.eql(u8, args[1], "roster")) {
+        if (args.len != 5) return error.InvalidArguments;
+        try roster(a, io, args[2..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "import-models")) {
+        if (args.len < 5 or args.len > 6) return error.InvalidArguments;
+        try importModels(a, io, args[2..], w);
+        return w.flush();
+    }
+    if (std.mem.eql(u8, args[1], "pack")) {
+        if (args.len != 5) return error.InvalidArguments;
+        const cwd = Io.Dir.cwd();
+        const start = Io.Clock.awake.now(io);
+        const snapshot = try cwd.readFileAlloc(io, args[2], a, .limited(128 * 1024 * 1024));
+        const model_bytes = try cwd.readFileAlloc(io, args[3], a, .limited(128 * 1024 * 1024));
+        const out = try @import("ingest.zig").pack(snapshot, model_bytes);
+        defer std.heap.page_allocator.free(out);
+        try save(io, args[4], out);
+        const elapsed = Io.Clock.awake.now(io).nanoseconds - start.nanoseconds;
+        try line(w, .{ .file = args[4], .bytes = out.len, .seconds = @as(f64, @floatFromInt(elapsed)) / 1e9 });
+        return w.flush();
+    }
+    return error.UnknownMode;
 }

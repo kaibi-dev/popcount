@@ -29,7 +29,7 @@ pub const Selection = struct {
     camo: ?Record = null,
     beams: ?Record = null,
     streams: ?Record = null,
-    team: ?@import("../sim/knowledge.zig").Spec = null,
+    team: ?@import("../catalog/types/knowledge.zig").Spec = null,
     sale_bonuses: std.StringHashMapUnmanaged(f32) = .empty,
     prep: Node = .{},
     restrictions: Node,

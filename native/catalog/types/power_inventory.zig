@@ -88,3 +88,5 @@ pub fn validate(d: *const @import("../catalog.zig").Definition) !void {
         try s.validate(d);
     }
 }
+
+pub const Grant = struct { kind: Kind, count: u32 };

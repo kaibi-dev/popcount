@@ -1,8 +1,8 @@
 //! Stack keys are independent between range, discount and economy systems.
 //! This keeps textual names out of the inner loops for support resolution.
 const std = @import("std");
-const support = @import("../towers/support.zig");
-const commerce = @import("../economy/commerce.zig");
+const support = @import("../catalog/types/support.zig");
+const commerce = @import("../catalog/types/income.zig").Commerce;
 const json = @import("json.zig");
 const Node = json.Node;
 const Text = json.Text;
@@ -14,7 +14,7 @@ const kind = enum { buff, zone, discount, stack, cashback };
 // Compile BAD immunity into the same tag test as explicit filters.
 pub fn zoneExclusions(layers: *@import("layers.zig").Table, q: Node) !u64 {
     var exclude = try layers.mask(q.get("exclude"));
-    if (!try q.flag("grow") and @import("../bloons/status.zig").badRejects(try q.str("name"))) {
+    if (!try q.flag("grow") and @import("../catalog/types/status.zig").badRejects(try q.str("name"))) {
         exclude |= try layers.tag("Bad");
     }
     return exclude;
@@ -90,7 +90,7 @@ pub const Groups = struct {
         cfg.discounts = discounts;
         const winter = t.get("winter");
         if (winter.exists()) {
-            const frost = @import("../towers/frost.zig");
+            const frost = @import("../catalog/types/weapons.zig").Frost;
             var w = try winter.record(b.a, frost.Winter, .{
                 .ice = b.shop.family("IceMonkey"),
                 .xp = null,
@@ -108,7 +108,7 @@ pub const Groups = struct {
         }
         const workshop = t.get("workshop");
         if (workshop.exists()) {
-            const Workshop = @import("../towers/air/jet.zig").Workshop;
+            const Workshop = @import("../catalog/types/aircraft.zig").Jet.Workshop;
             const rows = try workshop.items("rules");
             const rules = try b.a.alloc(Workshop.Rule, rows.len);
             for (rules, rows) |*rule, row| rule.* = try row.record(b.a, Workshop.Rule, .{ .bases = try b.shop.mask(row.get("bases")) });

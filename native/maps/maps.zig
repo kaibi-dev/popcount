@@ -184,11 +184,7 @@ pub const State = struct {
     }
 };
 
-pub const inactive = track.Area{
-    .height = 0,
-    .outer = .{ .bounds = .{ 1, 1, 0, 0 }, .edges = &.{} },
-    .holes = &.{},
-};
+pub const inactive = specs.inactive;
 
 pub fn regionAt(m: *const Match, t: *const sim.Tower) ?u32 {
     if (t.lifted or t.terrain.platform != null) return null;

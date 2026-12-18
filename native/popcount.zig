@@ -23,11 +23,11 @@ export fn pc_catalog_drop(c: *Catalog) void {
 }
 
 const archive = @import("catalog/archive.zig");
+extern fn popcount_compile_bytes(snapshot: [*]const u8, n_snapshot: usize, models: [*]const u8, n_models: usize, bytes: *[*]u8, length: *usize) ?[*:0]const u8;
+
 export fn pc_catalog_compile(snapshot: [*]const u8, n_snapshot: usize, models: [*]const u8, n_models: usize, bytes: *[*]u8, length: *usize) ?[*:0]const u8 {
-    const encoded = @import("ingest.zig").pack(snapshot[0..n_snapshot], models[0..n_models]) catch |err| return @errorName(err);
-    bytes.* = encoded.ptr;
-    length.* = encoded.len;
-    return null;
+    const compile = if (@import("builtin").output_mode == .Obj) popcount_compile_bytes else @import("ingest.zig").compileBytes;
+    return compile(snapshot, n_snapshot, models, n_models, bytes, length);
 }
 
 export fn pc_env_sweep(m: *Match, frames: u32, checkpoint: u32, shops: [*]const u32, count: usize, jobs: u32, bytes: *[*]const u8, length: *usize) ?[*:0]const u8 {

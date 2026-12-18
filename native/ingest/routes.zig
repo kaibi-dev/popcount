@@ -2,7 +2,7 @@
 //! order and may assign a single lane more than one turn.
 const std = @import("std");
 const track = @import("../core/track.zig");
-const Splitter = @import("../sim/schedule.zig").Splitter;
+const Splitter = @import("../catalog/types/schedule.zig").Splitter;
 const json = @import("json.zig");
 const digest = @import("digest.zig").digest;
 const Allocator = std.mem.Allocator;

@@ -26,9 +26,9 @@ pub const Options = struct {
     end_round: ?u32 = null,
     hero: ?Text = null,
     knowledge: []const Text = &.{},
-    powers: []const @import("../powers/power_inventory.zig").Grant = &.{},
+    powers: []const @import("../catalog/types/power_inventory.zig").Grant = &.{},
     points: ?[]const Vec = null,
-    grid: @import("../maps/grid.zig").Layout = .wide,
+    grid: @import("../catalog/types/grid.zig").Layout = .wide,
     wave_overrides: ?Node = null,
     boss: ?@import("../boss/spec.zig").Family = null,
     elite: bool = false,
@@ -50,7 +50,7 @@ pub const Setup = struct {
         const map = try game.map(name);
         var r = try rules.Rules.resolve(a, game, options.difficulty, if (src.eq(options.mode, "CHIMPS")) "Clicks" else options.mode);
         r.first = options.start_round orelse r.first;
-        const calendar = @import("../boss/calendar.zig");
+        const calendar = @import("../catalog/types/calendar.zig");
         r.last = options.end_round orelse if (options.boss != null) calendar.last else r.last;
         if (options.probe) |probe| {
             if (options.start_round != null or options.end_round != null) return error.ConflictingRounds;

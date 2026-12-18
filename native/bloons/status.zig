@@ -61,20 +61,7 @@ fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
     return .{ .speed = power, .frames = frames };
 }
 
-// BadImmunity.FilterMutation (131d2a0) reads the two string lists from
-// BloonMutatorData in the build 27219645 game_data_assets_all bundle.
-pub fn badRejects(id: []const u8) bool {
-    if (std.mem.startsWith(u8, id, "Wind")) return true;
-    const tags = [_][]const u8{
-        "Slow",                         "Knockback",                "Stun",              "Ice:Regular",       "Ice:Super",               "AbsoluteZero:Regular",
-        "Snowstorm:Regular",            "Permafrost",               "ArcticWind",        "PermaEliteFrost",   "Silas:Rime",              "Silas:Regular:Freeze",
-        "FrozenCascade:Regular:Freeze", "ObynGreenfoot-Totem-Slow", "VineRuptureSlow",   "LotusTreeStun",     "Freeze:Popseidon:Normal", "IceParagon:MainFreeze",
-        "IceParagon:Snowstorm",         "IceParagon:Arctic",        "IceParagon:Frozen", "Permafrost:Normal", "Glue",                    "GlueTrap",
-        "leaping_smash_stun",
-    };
-    for (tags) |tag| if (std.mem.indexOf(u8, id, tag) != null) return true;
-    return false;
-}
+pub const badRejects = status_specs.badRejects;
 
 fn scaled(frames: u32, factor: f32) u32 {
     return @intFromFloat(@min(2147483648, @as(f32, @floatFromInt(frames)) * factor));

@@ -79,7 +79,7 @@ pub const Report = struct {
         }
         const group = entry.value_ptr;
         group.count += 1;
-        if (r.detail) |w| try @import("../offline/rollout.zig").line(w, .{
+        if (r.detail) |w| try @import("../core/jsonl.zig").line(w, .{
             .section = section,
             .field = key,
             .kind = kind,

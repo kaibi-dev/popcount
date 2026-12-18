@@ -6,8 +6,8 @@ const Text = json.Text;
 const Node = json.Node;
 const Builder = @import("attacks.zig").Builder;
 const terrain = @import("terrain.zig");
-const air = @import("../towers/air/air.zig");
-const child = @import("../towers/subtower.zig");
+const air = @import("../catalog/types/air.zig");
+const child = @import("../catalog/types/deployments.zig").Subtower;
 const Target = @import("../catalog/model.zig").Target;
 
 // Child attacks are flattened into weapon indices during ingestion. Inspect
@@ -73,14 +73,14 @@ pub fn aircraft(b: *Builder, r: Node) !?air.Config {
             out.* = .{ .mode = std.meta.stringToEnum(Target, key) orelse return error.InvalidAircraft, .plane = .{ .width = try (try spec.at(0)).number(f32), .height = try (try spec.at(1)).number(f32), .reverse = try (try spec.at(2)).scalar(bool), .catch_up = try r.read(f32, "catchUp"), .take_off = try r.read(f32, "takeOff"), .exponent = try r.read(f32, "exponent") } };
         }
         cfg.patterns = patterns;
-        if (r.get("wing").exists()) cfg.wing = try r.get("wing").decode(b.a, @import("../towers/air/wingmonkey.zig").Config);
+        if (r.get("wing").exists()) cfg.wing = try r.get("wing").decode(b.a, @import("../catalog/types/aircraft.zig").Wingmonkey.Config);
     } else if (kind.is("jet")) {
-        cfg.jet = try r.get("jet").decode(b.a, @import("../towers/air/jet.zig").Config);
+        cfg.jet = try r.get("jet").decode(b.a, @import("../catalog/types/aircraft.zig").Jet.Config);
         cfg.lock = true;
     } else if (kind.is("heli")) {
         cfg.heli = try r.record(b.a, air.Heli, .{ .switch_distance = try r.read(f32, "switch"), .repel_radius = try r.read(f32, "repelRadius"), .repel_force = try r.read(f32, "repelForce"), .end_force = try r.read(f32, "endForce") });
     } else if (kind.is("hover")) {
-        cfg.hover = try r.get("hover").record(b.a, @import("../towers/air/hover.zig").Setup, .{ .reach = 0 });
+        cfg.hover = try r.get("hover").record(b.a, @import("../catalog/types/aircraft.zig").Hover.Setup, .{ .reach = 0 });
         cfg.lock = try r.get("hover").flag("lock");
     } else if (kind.is("circle")) {
         cfg.circle = try r.read(f32, "radius");
@@ -101,8 +101,8 @@ pub fn unit(b: *Builder, r: Node) !child.Spec {
     return r.record(b.a, child.Spec, .{ .landing = landing, .weapons = try b.weapons(q), .aircraft = try aircraft(b, q.get("traits").get("air")), .mode = try (try q.get("targets").at(0)).scalar(Target), .height = try q.value(f32, "ejectZ", 0) });
 }
 
-pub fn drones(b: *Builder, r: Node) !@import("../towers/air/drones.zig").Fleet {
-    return r.record(b.a, @import("../towers/air/drones.zig").Fleet, .{
+pub fn drones(b: *Builder, r: Node) !@import("../catalog/types/aircraft.zig").Drones.Fleet {
+    return r.record(b.a, @import("../catalog/types/aircraft.zig").Drones.Fleet, .{
         .unit = try unit(b, r.get("unit")),
     });
 }
@@ -116,18 +116,18 @@ pub fn squadron(b: *Builder, r: Node) !graph.Squadron {
     });
 }
 
-pub fn handler(b: *Builder, t: Node) !?@import("../towers/handler.zig").Config {
+pub fn handler(b: *Builder, t: Node) !?@import("../catalog/types/companions.zig").Handler.Config {
     const r = t.get("leashes");
     if (!r.exists()) return null;
     var omit: std.ArrayList(u32) = .empty;
     for (b.layers.info, 0..) |l, i| if (std.mem.indexOf(u8, l.base, "Zomg") != null) {
         try omit.append(b.a, @intCast(i));
     };
-    return .{ .layouts = .{ if (r.has("0")) try b.deployment(r.get("0")) else null, if (r.has("1")) try b.deployment(r.get("1")) else null }, .reach = try r.get("2").value(f32, "reach", 0), .pets = try t.get("pets").decode(b.a, []const @import("../towers/handler.zig").Model), .large = try b.layers.tag("Bfb") | try b.layers.tag("Ddt") | try b.layers.tag("Zomg"), .excluded = omit.items };
+    return .{ .layouts = .{ if (r.has("0")) try b.deployment(r.get("0")) else null, if (r.has("1")) try b.deployment(r.get("1")) else null }, .reach = try r.get("2").value(f32, "reach", 0), .pets = try t.get("pets").decode(b.a, []const @import("../catalog/types/companions.zig").Handler.Model), .large = try b.layers.tag("Bfb") | try b.layers.tag("Ddt") | try b.layers.tag("Zomg"), .excluded = omit.items };
 }
 
-pub fn sequence(b: *Builder, r: Node) !@import("../towers/engineer.zig").Sequence {
-    const engine = @import("../towers/engineer.zig");
+pub fn sequence(b: *Builder, r: Node) !@import("../catalog/types/deployments.zig").Engineer.Sequence {
+    const engine = @import("../catalog/types/deployments.zig").Engineer;
     const list = try r.items("towers");
     const designs = try b.a.alloc(engine.Design, list.len);
     for (designs, list) |*d, z| d.* = .{ .unit = try unit(b, z), .explosion = try b.register(z.get("explosion"), .payload) };

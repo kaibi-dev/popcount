@@ -8,10 +8,10 @@ const graph = @import("../catalog/catalog.zig");
 const model = @import("../catalog/model.zig");
 const units = @import("units.zig");
 const terrain = @import("terrain.zig");
-const temple = @import("../towers/temple.zig");
-const forest = @import("../towers/forest.zig");
-const scrapper = @import("../towers/scrapper.zig");
-const Farm = @import("../economy/economy.zig").Farm;
+const temple = @import("../catalog/types/temple.zig");
+const forest = @import("../catalog/types/forest.zig");
+const scrapper = @import("../catalog/types/scrapper.zig");
+const Farm = @import("../catalog/types/economy.zig").Farm;
 const Builder = @import("attacks.zig").Builder;
 
 pub const Profiles = struct {
@@ -89,7 +89,7 @@ pub const Profiles = struct {
         });
         const book = t.get("corvus");
         if (book.exists()) {
-            const spells = @import("../towers/heroes/spells.zig");
+            const spells = @import("../catalog/types/spells.zig");
             const list = try book.items("spells");
             const compiled = try b.a.alloc(spells.Spell, list.len);
             for (list, compiled) |s, *field| field.* = try s.record(b.a, spells.Spell, .{
@@ -109,7 +109,7 @@ pub const Profiles = struct {
         };
         if (t.get("scrapper").exists()) p.scrapper = try machine(b, t.get("scrapper"));
         if (t.get("focusWeapon").exists()) {
-            var sky = p.sky orelse @import("../towers/sky.zig").Config{};
+            var sky = p.sky orelse @import("../catalog/types/sky.zig").Config{};
             sky.long = try b.register(t.get("focusWeapon"), .weapon);
             p.sky = sky;
         }
@@ -119,10 +119,10 @@ pub const Profiles = struct {
             try self.farms.append(b.a, try farm.record(b.a, Farm, .{ .arrival = try @import("travel.zig").arrival(b.a, farm.get("arrival")) }));
         }
         try t.assign(b.a, &p, .{ .round_rate = "roundRate", .streak = "streak" });
-        if (t.get("magus").exists()) p.magus = try t.get("magus").decode(b.a, @import("../towers/magus.zig").Config);
-        if (t.get("crates").exists()) p.crates = try t.get("crates").decode(b.a, @import("../economy/resupply.zig").Burst);
+        if (t.get("magus").exists()) p.magus = try t.get("magus").decode(b.a, @import("../catalog/types/weapons.zig").Magus.Config);
+        if (t.get("crates").exists()) p.crates = try t.get("crates").decode(b.a, @import("../catalog/types/income.zig").Resupply.Burst);
         const pool = t.get("hookPool");
-        if (pool.exists()) p.hooks = try pool.record(b.a, @import("../towers/grapple.zig").Pool, .{
+        if (pool.exists()) p.hooks = try pool.record(b.a, @import("../catalog/types/weapons.zig").Grapple.Pool, .{
             .spec = try @import("abilities.zig").grapple(b, try pool.need("spec")),
         });
         if (t.get("preemptive").exists()) {
@@ -130,23 +130,23 @@ pub const Profiles = struct {
             b.attacks.items[p.preemptive].follow_target = true;
         }
         const shove = t.get("shove");
-        if (shove.exists()) p.shove = try shove.record(b.a, @import("../towers/air/comanche.zig").Shove, .{
+        if (shove.exists()) p.shove = try shove.record(b.a, @import("../catalog/types/aircraft.zig").Comanche.Shove, .{
             .exclude = try b.layers.mask(shove.get("exclude")),
             .small = try b.layers.tag("Moab"),
             .medium = try b.layers.tag("Bfb"),
             .large = try b.layers.tag("Ddt") | try b.layers.tag("Zomg"),
         });
         const reinforcements = t.get("reinforcements");
-        if (reinforcements.exists()) p.reinforcements = try reinforcements.record(b.a, @import("../towers/air/comanche.zig").Config, .{ .unit = try units.unit(b, reinforcements.get("unit")) });
+        if (reinforcements.exists()) p.reinforcements = try reinforcements.record(b.a, @import("../catalog/types/aircraft.zig").Comanche.Config, .{ .unit = try units.unit(b, reinforcements.get("unit")) });
         const vig = t.get("vigilante");
         if (vig.exists()) {
             const highest = vig.get("highest");
-            p.vigilante = try vig.record(b.a, @import("../towers/heroes/vigilante.zig").Spec, .{ .highest = if (highest.nonempty()) b.layers.layers[try b.layers.index(try highest.string())].number else null });
+            p.vigilante = try vig.record(b.a, @import("../catalog/types/heroes.zig").Vigilante.Spec, .{ .highest = if (highest.nonempty()) b.layers.layers[try b.layers.index(try highest.string())].number else null });
         }
         p.support = try self.groups.buffs(b, t);
         const parts = try t.items("platforms");
-        const platforms = try b.a.alloc(@import("../maps/placement.zig").Platform, parts.len);
-        for (parts, platforms) |q, *v| v.* = try q.record(b.a, @import("../maps/placement.zig").Platform, .{
+        const platforms = try b.a.alloc(@import("../catalog/types/placement.zig").Platform, parts.len);
+        for (parts, platforms) |q, *v| v.* = try q.record(b.a, @import("../catalog/types/placement.zig").Platform, .{
             .local = try terrain.ring(b.a, q.get("points")),
             .targets = try terrain.allowed(q, b.shop.rules),
         });
@@ -167,7 +167,7 @@ pub const Profiles = struct {
             }
         };
         const momentum = t.get("momentum");
-        if (momentum.exists()) p.momentum = try momentum.record(b.a, @import("../towers/timing.zig").Momentum, .{ .amount = 0, .pending = 0, .quiet = 0, .stacks = 0 });
+        if (momentum.exists()) p.momentum = try momentum.record(b.a, @import("../catalog/types/timing.zig").Momentum, .{ .amount = 0, .pending = 0, .quiet = 0, .stacks = 0 });
         p.aircraft = try units.aircraft(b, t.get("air"));
         if (t.get("drones").exists()) p.drones = try units.drones(b, t.get("drones"));
         if (t.get("permanent").exists()) p.permanent = try units.unit(b, t.get("permanent"));
@@ -198,7 +198,7 @@ pub const Profiles = struct {
             } else if (kind.is("carrier")) {
                 out.carrier = try units.squadron(b, value);
             } else {
-                out.modifier = try kind.scalar(@import("../towers/variants.zig").Kind);
+                out.modifier = try kind.scalar(@import("../catalog/types/variants.zig").Kind);
                 out.value = try value.number(f32);
             }
         }

@@ -1,5 +1,5 @@
 //! Link power stock to hidden tower families and shared projectile profiles.
-const inventory = @import("../powers/power_inventory.zig");
+const inventory = @import("../catalog/types/power_inventory.zig");
 const Node = @import("json.zig").Node;
 const Builder = @import("attacks.zig").Builder;
 

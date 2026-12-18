@@ -241,7 +241,7 @@ pub fn profile(a: Allocator, t: Node) !Node {
         try out.put(a, &traits, "pets", pets);
     }
     if (rows.items.len == 0) {
-        const power = std.meta.stringToEnum(@import("../powers/power_inventory.zig").Kind, try t.value([]const u8, "BaseId", ""));
+        const power = std.meta.stringToEnum(@import("../catalog/types/power_inventory.zig").Kind, try t.value([]const u8, "BaseId", ""));
         if (!(power != null and power.?.tower()) and !traits.has("drones") and !farm and !truth(traits.get("roundCash")) and (!truth(traits.get("buffs")) or !t.get("BaseId").is("MonkeyVillage"))) return error.NoWeapon;
         try rows.append(a, try out.node(a, .{ .unarmed = true, .targets = if (traits.has("drones")) t.get("targets") else out.array(a), .range = t.get("range"), .camo = try traits.get("drones").get("unit").get("attack").flag("camo"), .rate = 1, .damage = 0, .pierce = 1, .stationary = true, .lifespanFrames = 1, .projectileRadius = 0, .upgrades = out.array(a) }));
     }

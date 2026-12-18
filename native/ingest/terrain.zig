@@ -146,7 +146,7 @@ pub fn load(a: Allocator, geo: Node, terrain: Node) !Scene {
     if (has_counts and blockers.len != circles.items.len) return error.MismatchedBlockers;
     std.mem.sortUnstable(Zone, zones.items, {}, Zone.first);
     const areas = try a.alloc(track.Area, zones.items.len);
-    for (areas, zones.items) |*ar, z| ar.* = if (z.enabled) z.area else @import("../maps/maps.zig").inactive;
+    for (areas, zones.items) |*ar, z| ar.* = if (z.enabled) z.area else @import("../catalog/types/maps.zig").inactive;
     return .{ .terrain = .{ .walls = walls.items, .areas = areas, .circles = circles.items }, .zones = zones.items };
 }
 

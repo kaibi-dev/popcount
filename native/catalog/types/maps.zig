@@ -126,3 +126,9 @@ pub const Spec = struct {
         }
     }
 };
+
+pub const inactive = track.Area{
+    .height = 0,
+    .outer = .{ .bounds = .{ 1, 1, 0, 0 }, .edges = &.{} },
+    .holes = &.{},
+};

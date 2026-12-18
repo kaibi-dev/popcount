@@ -10,18 +10,7 @@ pub const Critical = specs.Critical;
 pub const Rules = specs.Rules;
 pub const Heat = specs.Heat;
 
-pub const Rate = struct {
-    period: u32,
-    missed: f32,
-
-    pub fn fromSeconds(seconds: f32) Rate {
-        const frames = @max(seconds, @as(f32, 0.008333333767950535)) * 60;
-        if (seconds > 0.10000000894069672) return .{ .period = @intFromFloat(model.roundEven(frames)), .missed = 0 };
-        const full = @ceil(frames);
-        return .{ .period = @intFromFloat(full), .missed = (full - frames) / frames };
-    }
-};
-
+pub const Rate = specs.Rate;
 pub const Alternate = specs.Alternate;
 pub const Combo = specs.Combo;
 pub const Streak = @import("../sim/state/towers.zig").Timing.Streak;

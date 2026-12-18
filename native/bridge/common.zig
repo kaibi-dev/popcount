@@ -27,7 +27,7 @@ pub const Context = struct {
     }
     pub fn line(c: Context, value: anytype) !void {
         if (@TypeOf(value) == Node) return @import("../ingest/digest.zig").exportJson(c.a, c.w, value);
-        return @import("../offline/rollout.zig").line(c.w, value);
+        return @import("../core/jsonl.zig").line(c.w, value);
     }
     pub fn exists(c: Context, dir: Io.Dir, path: Text) !bool {
         dir.access(c.io, path, .{}) catch |err| switch (err) {

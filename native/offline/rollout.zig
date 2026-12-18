@@ -16,10 +16,7 @@ const Writer = std.Io.Writer;
 const Allocator = std.mem.Allocator;
 const limit = micro.max_steps;
 
-pub fn line(w: *Writer, value: anytype) !void {
-    try std.json.Stringify.value(value, .{ .emit_null_optional_fields = false }, w);
-    try w.writeByte('\n');
-}
+pub const line = @import("../core/jsonl.zig").line;
 
 pub const Result = struct {
     phase: sim.Phase,

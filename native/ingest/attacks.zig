@@ -8,8 +8,8 @@ const Node = json.Node;
 const Allocator = std.mem.Allocator;
 const graph = @import("../catalog/catalog.zig");
 const model = @import("../catalog/model.zig");
-const status = @import("../bloons/status.zig");
-const timing = @import("../towers/timing.zig");
+const status = @import("../catalog/types/status.zig");
+const timing = @import("../catalog/types/timing.zig");
 const terrain = @import("terrain.zig");
 const travel = @import("travel.zig");
 const fx = @import("effects.zig");
@@ -94,9 +94,9 @@ pub const Builder = struct {
         }
         return list;
     }
-    pub fn deployment(b: *Builder, r: Node) !@import("../towers/deployment.zig").Layout {
+    pub fn deployment(b: *Builder, r: Node) !@import("../catalog/types/deployments.zig").Deployment.Layout {
         const rule = terrain.SiteRule{ .name = "", .radius = try r.read(f32, "radius"), .category = try r.read(u32, "category"), .types = &.{ try r.value(Text, "area", "land"), "shallowWater" } };
-        return r.record(b.a, @import("../towers/deployment.zig").Layout, .{ .surfaces = try b.scene.surfaces(b.a, &.{rule}) });
+        return r.record(b.a, @import("../catalog/types/deployments.zig").Deployment.Layout, .{ .surfaces = try b.scene.surfaces(b.a, &.{rule}) });
     }
 
     fn fill(b: *Builder, id: u32, r: Node, role: Role, is_variant: bool) anyerror!void {
@@ -124,14 +124,14 @@ pub const Builder = struct {
         }
         x.triggers = actions;
         if (r.has("gateMana")) {
-            slots.magus = try r.read(@import("../towers/magus.zig").Gate, "gateMana");
+            slots.magus = try r.read(@import("../catalog/types/weapons.zig").Magus.Gate, "gateMana");
             slots.mana_change = try r.read(i32, "manaChange");
         }
         const zombie = r.get("zombie");
         if (zombie.exists()) slots.zombie = .{ .cost = try zombie.read(u32, "cost"), .shot = try b.register(zombie.get("shot"), .payload) };
         slots.sky = try b.sky(r);
         if (r.has("emitters")) slots.emitters = try b.shop.mask(r.get("emitters"));
-        if (r.get("frostTracking").exists()) slots.frost_tracking = try r.get("frostTracking").decode(b.a, @import("../towers/frost.zig").Tracking);
+        if (r.get("frostTracking").exists()) slots.frost_tracking = try r.get("frostTracking").decode(b.a, @import("../catalog/types/weapons.zig").Frost.Tracking);
         if (r.get("rime").exists()) {
             const q = r.get("rime");
             slots.rime = .{
@@ -150,7 +150,7 @@ pub const Builder = struct {
             const spec = r.get("psi");
             const kill = try b.periodic(1, 0, true, &.{});
             b.attacks.items[kill].override_distribution = true;
-            slots.psi = try spec.record(b.a, @import("../towers/heroes/psi.zig").Spec, .{
+            slots.psi = try spec.record(b.a, @import("../catalog/types/heroes.zig").Psi.Spec, .{
                 .super = try b.layers.tag("Super"),
                 .kill = kill,
                 .resonance = try b.register(spec.get("resonance"), .payload),
@@ -163,7 +163,7 @@ pub const Builder = struct {
         try @import("impact.zig").apply(b, r, &slots);
         slots.rules = try b.rules(r, role, is_variant);
         const line = r.get("line");
-        if (line.exists()) slots.line = try line.record(b.a, @import("../combat/line.zig").Line, .{
+        if (line.exists()) slots.line = try line.record(b.a, @import("../catalog/types/projectiles.zig").Beam.Line, .{
             .to_target = try line.flag("toTarget"),
             .tower_rotation = try line.flag("towerRotation"),
             .from_target = try line.read(f32, "length"),
@@ -178,16 +178,16 @@ pub const Builder = struct {
         if (buff.exists()) {
             var tags: std.ArrayList(model.Modifier) = .empty;
             if (buff.get("tag").exists()) try tags.append(b.a, try fx.modifier(b.layers, buff.get("tag")));
-            slots.heat_buff = try buff.record(b.a, @import("../towers/abilities/heat.zig").Buff, .{ .tags = tags.items });
+            slots.heat_buff = try buff.record(b.a, @import("../catalog/types/abilities.zig").Heat.Buff, .{ .tags = tags.items });
         }
         const bonus = r.get("bonusProjectile");
-        if (bonus.exists()) slots.bonus_projectile = try bonus.record(b.a, @import("../towers/abilities/heat.zig").Bonus, .{ .attack = try b.register(bonus.get("shot"), .weapon) });
+        if (bonus.exists()) slots.bonus_projectile = try bonus.record(b.a, @import("../catalog/types/abilities.zig").Heat.Bonus, .{ .attack = try b.register(bonus.get("shot"), .weapon) });
         slots.other = try b.register(r.get("other"), .weapon);
-        if (r.get("duplicates").exists()) slots.duplicates = try r.get("duplicates").decode(b.a, @import("../towers/air/jet.zig").Duplicate);
+        if (r.get("duplicates").exists()) slots.duplicates = try r.get("duplicates").decode(b.a, @import("../catalog/types/aircraft.zig").Jet.Duplicate);
         slots.paired = try b.register(r.get("paired"), .weapon);
         const alternates = try r.items("alternates");
         if (alternates.len > 0) {
-            const items = try b.a.alloc(@import("../towers/timing.zig").Alternate, alternates.len);
+            const items = try b.a.alloc(@import("../catalog/types/timing.zig").Alternate, alternates.len);
             for (items, alternates) |*item, alt| item.* = try alt.record(b.a, @TypeOf(item.*), .{ .attack = try b.register(alt.get("shot"), .weapon) });
             slots.alternates = items;
         }
@@ -205,12 +205,12 @@ pub const Builder = struct {
         slots.force_carry = try b.layers.mask(r.get("forceCarry"));
         if (r.get("morph").exists()) slots.morph = try b.layers.index(try r.str("morph"));
         const mix = r.get("mixture");
-        if (mix.exists()) slots.mixture = try mix.record(b.a, @import("../towers/mixture.zig").Recipe, .{
+        if (mix.exists()) slots.mixture = try mix.record(b.a, @import("../catalog/types/mixture.zig").Recipe, .{
             .exclude = try b.shop.mask(mix.get("exclude")),
             .modifiers = try fx.modifiers(b.layers, mix.get("modifiers")),
         });
         const shark = r.get("shark");
-        if (shark.exists()) slots.shark = try shark.record(b.a, @import("../towers/shark.zig").Rules, .{ .thrash = try b.register(shark.get("thrash"), .payload) });
+        if (shark.exists()) slots.shark = try shark.record(b.a, @import("../catalog/types/companions.zig").Shark.Rules, .{ .thrash = try b.register(shark.get("thrash"), .payload) });
         if (r.get("deployment").exists()) slots.deployment = try b.deployment(r.get("deployment"));
         const carrier = r.get("carrier");
         if (carrier.exists()) {
@@ -234,7 +234,7 @@ pub const Builder = struct {
             slots.deployment = try b.deployment(sentry);
             const options = try sentry.items("options");
             if (options.len != 1 and options.len != 4) return error.InvalidSentry;
-            const designs = try b.a.alloc(@import("../towers/sentry.zig").Design, options.len);
+            const designs = try b.a.alloc(@import("../catalog/types/deployments.zig").Sentry.Design, options.len);
             for (options, designs) |q, *d| d.* = .{ .inherit_rotation = try q.flag("inheritRotation"), .position_at_target = try q.value(bool, "positionAtTarget", false), .height = try q.value(f32, "height", 0), .name = if (q.has("name")) try b.a.dupe(u8, try q.str("name")) else "", .attack = try b.register(q.get("attack"), .weapon), .lifespan = try q.read(u32, "lifespan"), .expiry = try b.register(q.get("expiry"), .payload) };
             slots.sentries = designs;
         }
@@ -252,7 +252,7 @@ pub const Builder = struct {
         const shot = try r.need("shot");
         return .{
             .kind = code,
-            .rail_split = try r.get("splitRail").decode(b.a, ?@import("../towers/magus.zig").Split),
+            .rail_split = try r.get("splitRail").decode(b.a, ?@import("../catalog/types/weapons.zig").Magus.Split),
             .minimum = try r.value(u32, "minimum", 0),
             .child = try b.register(shot, .payload),
             .at_bloon = try r.flag("atBloon"),
@@ -274,8 +274,8 @@ pub const Builder = struct {
         };
     }
 
-    fn sky(b: *Builder, r: Node) anyerror![]const @import("../towers/sky.zig").Rule {
-        const Rule = @import("../towers/sky.zig").Rule;
+    fn sky(b: *Builder, r: Node) anyerror![]const @import("../catalog/types/sky.zig").Rule {
+        const Rule = @import("../catalog/types/sky.zig").Rule;
         const rows = try r.items("sky");
         const rules_out = try b.a.alloc(Rule, rows.len);
         for (rows, rules_out) |q, *v| {
@@ -489,7 +489,7 @@ fn base(a: Allocator, r: Node, role: Role, slots: *model.AttackBehavior.Builder)
         if ((slots.multi_instant == 0 and max != 1) or slots.multi_instant > max) return error.InvalidVine;
         slots.vine = try std.math.add(u32, try r.read(u32, "vineAge"), try (try limit.at(1)).number(u32));
     }
-    if (r.get("undead").exists() and (!try r.get("undead").flag("prince") or r.get("alternate").exists())) slots.undead = try r.get("undead").decode(a, @import("../towers/necro.zig").Wave);
+    if (r.get("undead").exists() and (!try r.get("undead").flag("prince") or r.get("alternate").exists())) slots.undead = try r.get("undead").decode(a, @import("../catalog/types/necro.zig").Wave);
     try travel.apply(a, r, &x, slots);
     return x;
 }

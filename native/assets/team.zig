@@ -1,7 +1,7 @@
 //! Decode the simulation-level knowledge models independently from ordinary
 //! tower mutations. Their values must survive assembly for later team changes.
 const Record = @import("graph.zig").Record;
-const Spec = @import("../sim/knowledge.zig").Spec;
+const Spec = @import("../catalog/types/knowledge.zig").Spec;
 const src = @import("source.zig");
 
 fn uint(q: Record, key: src.Text) !u32 {

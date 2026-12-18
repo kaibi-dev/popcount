@@ -1,3 +1,4 @@
+const std = @import("std");
 const model = @import("../model.zig");
 
 pub const Adjustment = struct {
@@ -104,3 +105,18 @@ pub const Registration = struct {
     bloon: u32 = 0,
     shot: u32 = 0,
 };
+
+// BadImmunity.FilterMutation (131d2a0) reads the two string lists from
+// BloonMutatorData in the build 27219645 game_data_assets_all bundle.
+pub fn badRejects(id: []const u8) bool {
+    if (std.mem.startsWith(u8, id, "Wind")) return true;
+    const tags = [_][]const u8{
+        "Slow",                         "Knockback",                "Stun",              "Ice:Regular",       "Ice:Super",               "AbsoluteZero:Regular",
+        "Snowstorm:Regular",            "Permafrost",               "ArcticWind",        "PermaEliteFrost",   "Silas:Rime",              "Silas:Regular:Freeze",
+        "FrozenCascade:Regular:Freeze", "ObynGreenfoot-Totem-Slow", "VineRuptureSlow",   "LotusTreeStun",     "Freeze:Popseidon:Normal", "IceParagon:MainFreeze",
+        "IceParagon:Snowstorm",         "IceParagon:Arctic",        "IceParagon:Frozen", "Permafrost:Normal", "Glue",                    "GlueTrap",
+        "leaping_smash_stun",
+    };
+    for (tags) |tag| if (std.mem.indexOf(u8, id, tag) != null) return true;
+    return false;
+}

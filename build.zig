@@ -11,20 +11,37 @@ pub fn build(b: *std.Build) void {
         if (backend orelse false) .debug else .fast;
     const strip = b.option(bool, "strip", "Omit debug symbols") orelse
         (optimize == .fast or optimize == .small or (backend orelse false));
+    const split = !dev and optimize == .fast;
     const lib = b.addLibrary(.{
         .name = name,
         .linkage = .dynamic,
         .use_llvm = backend,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("native/popcount.zig"),
+            .root_source_file = if (split) b.addWriteFiles().add("library.zig", "") else b.path("native/popcount.zig"),
             .strip = strip,
             .target = target,
             .optimize = optimize,
         }),
     });
-    // Independent objects let LLVM optimize the simulation while compiling
-    // the offline model compiler for size. Only raw OS arguments cross over.
-    const split = !dev and optimize == .fast;
+    if (split) {
+        // Linking an object directly into a Zig compile would serialize
+        // the two optimizers. Leave only DLL startup for the link step.
+        const api = b.addObject(.{
+            .name = "popcount-api",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("native/popcount.zig"),
+                .target = target,
+                .optimize = .fast,
+                .strip = strip,
+                .pic = true,
+            }),
+        });
+        if (target.result.os.tag == .windows) api.dll_export_fns = true;
+        const compiler = coldObject(b, target, strip, "ingest", "native/ingest.zig", "compileBytes", "popcount_compile_bytes");
+        compiler.root_module.pic = true;
+        lib.root_module.addObject(api);
+        lib.root_module.addObject(compiler);
+    }
     const exe = b.addExecutable(.{
         .name = name,
         .use_llvm = backend,
@@ -45,27 +62,19 @@ pub fn build(b: *std.Build) void {
                 .strip = strip,
             }),
         });
-        const wrapper = b.addWriteFiles().add("assets_root.zig",
-            \\comptime { @export(&@import("driver").assetMain, .{ .name = "popcount_assets_cli" }); }
-        );
-        const compiler = b.addObject(.{
-            .name = "popcount-assets",
-            .root_module = b.createModule(.{
-                .root_source_file = wrapper,
-                .target = target,
-                .optimize = .small,
-                .strip = strip,
-            }),
-        });
-        compiler.root_module.addAnonymousImport("driver", .{ .root_source_file = b.path("native/main.zig") });
+        // Keep all commands that actually step a Match in one optimizer.
+        // Otherwise each object would rebuild the entire simulation on edits.
         exe.root_module.addObject(runtime);
-        exe.root_module.addObject(compiler);
+        exe.root_module.addObject(coldObject(b, target, strip, "assets", "native/assets.zig", "assetMain", "popcount_assets_cli"));
+        exe.root_module.addObject(coldObject(b, target, strip, "catalog", "native/assets.zig", "catalogMain", "popcount_catalog_cli"));
         exe.bundle_compiler_rt = true;
-        // With no Zig source in the link step, Windows imports from std.Io
-        // and the process entry point need to be listed explicitly.
+        // Object-only Windows imports from std.Io are invisible to the
+        // final link steps. Supply their system libraries explicitly.
         if (target.result.os.tag == .windows) {
-            exe.root_module.linkSystemLibrary("ntdll", .{});
-            exe.root_module.linkSystemLibrary("kernel32", .{});
+            for ([_]*Build.Module{ exe.root_module, lib.root_module }) |module| {
+                module.linkSystemLibrary("ntdll", .{});
+                module.linkSystemLibrary("kernel32", .{});
+            }
         }
     }
     const library = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .prefix } });
@@ -94,6 +103,26 @@ pub fn build(b: *std.Build) void {
 
 const Build = std.Build;
 const Step = Build.Step;
+
+// @export only the raw C entry point. The driver module must itself be
+// independent of main.zig, since Zig hashes even unused file imports.
+fn coldObject(b: *Build, target: Build.ResolvedTarget, strip: bool, comptime name: []const u8, source: []const u8, comptime entry: []const u8, comptime symbol: []const u8) *Step.Compile {
+    const wrapper = b.addWriteFiles().add(
+        name ++ "_root.zig",
+        "comptime { @export(&@import(\"driver\")." ++ entry ++ ", .{ .name = \"" ++ symbol ++ "\" }); }",
+    );
+    const obj = b.addObject(.{
+        .name = "popcount-" ++ name,
+        .root_module = b.createModule(.{
+            .root_source_file = wrapper,
+            .target = target,
+            .optimize = .small,
+            .strip = strip,
+        }),
+    });
+    obj.root_module.addAnonymousImport("driver", .{ .root_source_file = b.path(source) });
+    return obj;
+}
 
 fn command(b: *Build, exe: *Step.Compile, name: []const u8) *Step.Run {
     const task = b.addRunArtifact(exe);

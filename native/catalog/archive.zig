@@ -522,10 +522,11 @@ const Reader = struct {
             .void => return {},
             .@"union" => |info| {
                 const tag = try r.read(info.tag_type.?);
-                inline for (info.field_names, info.field_types) |name, Field| {
-                    if (tag == @field(info.tag_type.?, name)) return @unionInit(T, name, try r.read(Field));
-                }
-                return error.InvalidCode;
+                // read(enum) has already checked the wire code. Dispatch once,
+                // even for the large AttackBehavior and power effect unions.
+                return switch (tag) {
+                    inline else => |field| @unionInit(T, @tagName(field), try r.read(@FieldType(T, @tagName(field)))),
+                };
             },
             .bool => return switch (try r.read(u8)) {
                 0 => false,

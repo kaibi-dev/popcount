@@ -102,10 +102,10 @@ pub const Index = struct {
             }
             const price = try q.read(f32, "price");
             const specific = m.get("placements").get(name);
-            const footprint: @import("../maps/placement.zig").Shape = if (m.has("terrain")) try specific.get("footprint").decode(index.a, @import("../maps/placement.zig").Shape) else .{ .radius = try q.read(f32, "radius") };
+            const footprint: @import("../catalog/types/placement.zig").Shape = if (m.has("terrain")) try specific.get("footprint").decode(index.a, @import("../catalog/types/placement.zig").Shape) else .{ .radius = try q.read(f32, "radius") };
             r.* = .{ .name = name, .radius = footprint.radius, .category = try specific.value(u32, "category", 0), .types = try specific.get("types").strings(index.a) };
             const rows = try s.get("placements").items(name);
-            const sites = try index.a.alloc(@import("../maps/placement.zig").Site, rows.len);
+            const sites = try index.a.alloc(@import("../catalog/types/placement.zig").Site, rows.len);
             for (rows, sites) |site, *p| p.* = .{ .pos = try json.point(site), .valid = try site.read(bool, "valid") };
             const exclusive = m.get("free").get(name).get("exclusive");
             entry.* = .{

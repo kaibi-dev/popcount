@@ -2,8 +2,8 @@
 const std = @import("std");
 const Node = @import("json.zig").Node;
 const Builder = @import("attacks.zig").Builder;
-const actor = @import("../maps/map_actor.zig");
-const powers = @import("../maps/map_towers.zig");
+const actor = @import("../catalog/types/map_features.zig").Actor;
+const powers = @import("../catalog/types/map_features.zig").Towers;
 const track = @import("../core/track.zig");
 const Vec = track.Vec;
 

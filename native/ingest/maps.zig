@@ -3,8 +3,8 @@
 const std = @import("std");
 const json = @import("json.zig");
 const terrain = @import("terrain.zig");
-const map = @import("../maps/maps.zig");
-const events = @import("../maps/map_events.zig");
+const map = @import("../catalog/types/maps.zig");
+const events = @import("../catalog/types/map_events.zig");
 const Node = json.Node;
 const Allocator = std.mem.Allocator;
 
@@ -62,11 +62,11 @@ pub fn load(a: Allocator, script: Node, scene: terrain.Scene, rules: []const ter
         }
     }
     const raw_shots = try script.items("shots");
-    const Shot = @import("../maps/map_fire.zig").Spec;
+    const Shot = @import("../catalog/types/map_features.zig").Fire.Spec;
     const shots = try a.alloc(Shot, raw_shots.len);
     for (raw_shots, shots) |r, *q| q.* = try r.record(a, Shot, .{ .attack = try b.register(try r.need("attack"), .payload) });
     const raw_motion = try script.items("motions");
-    const Motion = @import("../maps/map_motion.zig").Spec;
+    const Motion = @import("../catalog/types/map_features.zig").Motion.Spec;
     const motions = try a.alloc(Motion, raw_motion.len);
     for (raw_motion, motions) |r, *q| q.* = try r.record(a, Motion, .{ .regions = try regions(a, r, index) });
     const raw_obstacles = try script.items("obstacles");
@@ -77,9 +77,9 @@ pub fn load(a: Allocator, script: Node, scene: terrain.Scene, rules: []const ter
             all[i].replacement = try terrain.surface(try row.str("replacement"), scene.zones[i].rule, rules);
         };
     }
-    const controls: []const @import("../maps/map_controls.zig").Control = if (script.has("controls")) try script.get("controls").decode(a, []const @import("../maps/map_controls.zig").Control) else &.{};
+    const controls: []const @import("../catalog/types/map_features.zig").Controls.Control = if (script.has("controls")) try script.get("controls").decode(a, []const @import("../catalog/types/map_features.zig").Controls.Control) else &.{};
     const raw_gizmos = try script.items("gizmos");
-    const Gizmo = @import("../maps/map_gizmos.zig").Spec;
+    const Gizmo = @import("../catalog/types/map_features.zig").Gizmos.Spec;
     const gizmos = try a.alloc(Gizmo, raw_gizmos.len);
     for (raw_gizmos, gizmos) |r, *q| q.* = try r.record(a, Gizmo, .{
         .control = try target(controls, try r.read(i64, "id")),

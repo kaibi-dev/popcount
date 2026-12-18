@@ -4,7 +4,7 @@ const std = @import("std");
 const json = @import("json.zig");
 const Node = json.Node;
 const Allocator = std.mem.Allocator;
-const flight = @import("../combat/flight.zig");
+const flight = @import("../catalog/types/flight.zig");
 const Attack = @import("../catalog/model.zig").Attack;
 pub const step: f32 = 1.0 / 60.0;
 

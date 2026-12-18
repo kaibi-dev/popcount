@@ -133,7 +133,7 @@ pub fn compile(a: Allocator, s: Node, m: Node) !Compiled {
     };
     if (m.has("streams")) {
         const streams = m.get("streams");
-        setup.streams = try streams.record(a, @import("combat/streams.zig").Spec, .{
+        setup.streams = try streams.record(a, @import("catalog/types/projectiles.zig").Streams.Spec, .{
             .attack = try b.register(streams.get("shot"), .payload),
         });
     }
@@ -143,7 +143,7 @@ pub fn compile(a: Allocator, s: Node, m: Node) !Compiled {
     setup.attacks = b.attacks.items;
     const play = try layers.freeplay(&table, m, try state.read(u32, "endRound"));
     const waves = try layers.rounds(&table, s, m);
-    try @import("sim/freeplay.zig").fill(&play, a, try state.read(u32, "round"), waves, setup.seed);
+    try @import("catalog/rounds.zig").fill(&play, a, try state.read(u32, "round"), waves, setup.seed);
     const def = graph.Definition{
         .schema = 1,
         .snapshot_hash = hash,
@@ -174,10 +174,10 @@ pub fn compile(a: Allocator, s: Node, m: Node) !Compiled {
         .profiles = profiles,
         .geraldo = inventory,
         .powers = powers,
-        .degrees = if (m.has("degrees")) try m.get("degrees").decode(a, @import("towers/paragon.zig").Rules) else null,
+        .degrees = if (m.has("degrees")) try m.get("degrees").decode(a, @import("catalog/types/paragon.zig").Rules) else null,
         .shop = shop.shop,
         .surfaces = try scene.surfaces(a, shop.rules),
-        .knowledge = if (m.has("teamKnowledge")) try m.get("teamKnowledge").decode(a, @import("sim/knowledge.zig").Spec) else null,
+        .knowledge = if (m.has("teamKnowledge")) try m.get("teamKnowledge").decode(a, @import("catalog/types/knowledge.zig").Spec) else null,
         .discounts = try shop.discounts(m),
         .initial = try shop.initial(state, m),
         .abilities = if (state.get("abilities").exists()) try state.get("abilities").decode(a, []const @import("powers/powers.zig").Captured) else &.{},
@@ -203,4 +203,13 @@ pub fn pack(snapshot: Text, models: Text) ![]u8 {
 pub fn encode(a: Allocator, c: *const Compiled) ![]u8 {
     const metadata = try @import("ingest/metadata.zig").encode(a, c);
     return archive.write(&c.data, c.caches, metadata);
+}
+
+// The DLL exposes these bytes with pc_catalog_free. Only raw buffers and
+// a static error name cross the object boundary.
+pub fn compileBytes(snapshot: [*]const u8, n_snapshot: usize, models: [*]const u8, n_models: usize, bytes: *[*]u8, length: *usize) callconv(.c) ?[*:0]const u8 {
+    const encoded = pack(snapshot[0..n_snapshot], models[0..n_models]) catch |err| return @errorName(err);
+    bytes.* = encoded.ptr;
+    length.* = encoded.len;
+    return null;
 }

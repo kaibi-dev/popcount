@@ -563,100 +563,120 @@ pub const Inputs = struct {
             } else if (layer.shield_hits != 0 or layer.revive_as >= inputs.layers.len or
                 inputs.layers[layer.revive_as].revive_frames != 0) return error.InvalidRevival;
         }
-        for (inputs.attacks) |a| {
-            try a.validateBehaviors();
-            if (a.value(.burst_angles).len != 0 and (a.value(.burst_angles).len != a.burst or !a.has(.spread))) return error.InvalidBurst;
-            for (a.value(.sky)) |r| {
-                try r.validate(inputs.attacks.len);
-                if (r == .chill) if (r.chill.slows) |ids| {
-                    for (ids) |id| if (id >= inputs.effects.len) return error.InvalidSkyProjectile;
-                };
-            }
-            if (a.get(.carry)) |q| if (!a.value(.rail_bound) or q.targets == 0 or q.step < 0) return error.InvalidCarry;
-            if (a.value(.alternates).len > 4) return error.TooManyAlternates;
-            for (a.value(.alternates)) |q| if (q.interval == 0 or q.attack >= inputs.attacks.len) return error.InvalidAttack;
-            if (a.get(.undead)) |q| if (!q.valid() or q.prince and a.value(.alternate) == none) return error.InvalidGrave;
-            for (a.value(.levels)) |level| if (level >= inputs.attacks.len) return error.InvalidGrave;
-            if (a.get(.trance)) |r| if (r.speed <= 0 or r.duration == 0 or r.radius < 0) return error.InvalidTrance;
-            if (a.get(.falcon)) |f| if (f.idle_max < f.idle_min or f.interval == 0 or f.speed <= 0 or f.snap < 0) return error.InvalidFalcon;
-            if (a.get(.shark)) |s| {
-                if (s.thrash >= inputs.attacks.len or s.latch_age == 0 or s.max_time < 0 or s.dps < 0 or
-                    s.rate == 0 or s.interval == 0 or s.post > max_frames) return error.InvalidShark;
-            }
-            if (a.value(.multi_instant) > 128 or a.value(.multi_instant) != 0 and !a.has(.vine)) return error.InvalidVolley;
-            if (a.get(.mixture)) |r| if (r.level > 3 or !r.acid and r.level == 0 or r.rate > 1) return error.InvalidRecipe;
-            if (a.value(.sentries).len != 0 and a.value(.sentries).len != 1 and a.value(.sentries).len != 4) return error.InvalidSentry;
-            if (a.get(.deployment)) |cfg| try cfg.validate(inputs.terrain.areas.len);
-            if (a.get(.carrier)) |c| {
-                if (c.count == 0 or c.count > 64 or c.name.len == 0 or c.weapons.len == 0 or c.weapons.len > 64) return error.InvalidAircraft;
-                _ = try c.config().setup(c.mode, .{}, 0, &.{}, 0);
-                for (c.weapons) |part| {
-                    if (part.attack >= inputs.attacks.len or (part.gate != none and part.gate >= inputs.attacks.len) or
-                        inputs.attacks[part.attack].has(.carrier)) return error.InvalidWeapon;
-                }
-            }
-            for (a.value(.sentries)) |v| {
-                if (v.attack >= inputs.attacks.len or v.expiry != none and v.expiry >= inputs.attacks.len or v.lifespan == 0) return error.InvalidSentry;
-                const child = inputs.attacks[v.attack];
-                if (child.animation > 0 or child.value(.sentries).len != 0 or child.has(.supply) or child.airborne or child.has(.mixture)) return error.InvalidSentry;
-            }
-            if (a.value(.morph) != none and a.value(.morph) >= inputs.layers.len) return error.InvalidMorph;
-            if (a.get(.lightning)) |rule| {
-                if (rule.splits > 32 or rule.reach < 0) return error.InvalidLightning;
-            }
-            if (a.get(.line)) |line| {
-                for ([_]u32{ line.first, line.end }) |id| {
-                    if (id != none and id >= inputs.attacks.len) return error.InvalidLine;
-                }
-            }
-            if (a.get(.scrap_collection)) |c| {
-                if (c.layers.len != inputs.layers.len) return error.InvalidScrapper;
-                for (c.layers) |id| if (id != none and id >= inputs.layers.len) return error.InvalidScrapper;
-            }
-            for (a.value(.cleanses)) |c| {
-                if (c.layers.len != inputs.layers.len or (c.lead != 0 and c.pop >= inputs.attacks.len)) return error.InvalidCleanse;
-                for (c.layers) |id| if (id != none and id >= inputs.layers.len) return error.InvalidCleanse;
-            }
-            if (a.get(.fall)) |fall| if (fall.duration <= 0) return error.InvalidDuration;
-            if (!validRate(a.rate)) return error.InvalidRate;
-            if (a.get(.rules)) |rules| {
-                if (rules.heat) |heat| {
-                    if (heat.burn >= inputs.effects.len or heat.area >= inputs.attacks.len or
-                        1 + @as(f32, @floatFromInt(heat.limit)) * heat.bonus <= 0) return error.InvalidHeat;
-                }
-                if (rules.critical) |crit| if (crit.lower == 0 or crit.upper < crit.lower or crit.upper == none or
-                    crit.payload >= inputs.attacks.len) return error.InvalidCritical;
-            }
-            for (a.effects) |id| if (id >= inputs.effects.len) return error.InvalidStatus;
-            if (a.get(.arrival)) |arrival| if (arrival.samples.len < 2) return error.InvalidTrajectory;
-            if (a.get(.curve)) |curve| if (!curve.path.valid() or
-                curve.ease != null and !curve.ease.?.valid()) return error.InvalidTrajectory;
-            if (a.get(.bonus_projectile)) |q| if (q.attack >= inputs.attacks.len or q.interval == 0) return error.InvalidBonusProjectile;
-            if (a.get(.heat_buff)) |q| if (q.duration == 0 or q.tags.len > 8) return error.InvalidHeatBuff;
-            if (a.get(.rime)) |q| if (q.slow >= inputs.effects.len or q.freeze >= inputs.effects.len or q.burst >= inputs.attacks.len) return error.InvalidFrost;
-            if (a.get(.frost_tracking)) |q| if (q.minimum <= 0 or q.acceleration <= 0 or q.delay >= a.lifetime) return error.InvalidFrost;
-            if (a.get(.missile)) |q| if (!q.valid(inputs.attacks.len)) return error.InvalidMissile;
-            if (a.get(.duplicates)) |q| if (q.count == 0 or q.count > 64 or q.interval == 0) return error.InvalidAttack;
-            if (a.value(.other) != none and (a.value(.other) >= inputs.attacks.len or !a.airborne)) return error.InvalidAttack;
-            if (a.value(.paired) != none and a.value(.paired) >= inputs.attacks.len or
-                a.value(.alternate) != none and (a.value(.alternate) >= inputs.attacks.len or a.value(.swap_every) == 0)) return error.InvalidAttack;
-            if (a.get(.trap)) |q| {
-                if (q.capacity <= 0) return error.InvalidTrap;
-                if (q.scatter) |s| if (s.count == 0 or s.count > 1000 or s.speed <= 0 or s.distance < 0) return error.InvalidTrap;
-            }
-            if (a.get(.psi)) |q| try q.validate(inputs.attacks.len);
-            if (a.get(.ward)) |q| if (q.duration == 0 or q.limit == 0 or q.limit > 1000 or q.radius <= 0 or
-                q.normal < 0 or q.moab < 0 or !a.has(.supply)) return error.InvalidWard;
-            if (a.get(.random_age)) |span| if (span[0] == 0 or span[0] > span[1]) return error.InvalidDuration;
-            if (a.get(.random_range)) |span| if (span[0] < 0 or span[0] > span[1] or span[2] <= 0) return error.InvalidDuration;
-            if (a.get(.zombie)) |z| if (z.cost == 0 or z.shot >= inputs.attacks.len) return error.InvalidZombie;
-            for (a.triggers) |trigger| {
-                if (trigger.rail_split) |q| if (q.count == 0 or q.count > 1000 or q.spacing < 0) return error.InvalidRailSplit;
-                if (trigger.child >= inputs.attacks.len or trigger.every == 0 or trigger.kind == .cluster and trigger.minimum == 0) return error.InvalidTrigger;
-            }
-            if (a.lifetime == 0 or a.pierce <= 0 or a.count == 0 or a.count > 1000 or a.period == 0 or
-                a.burst == 0 or a.missed_rate < 0 or a.missed_rate > 1) return error.InvalidAttack;
+        for (inputs.attacks) |*a| {
+            try inputs.validateBehaviors(a);
+            try inputs.validatePayloads(a);
+            try inputs.validateTiming(a);
+            try inputs.validateTriggers(a);
         }
+        try inputs.validateWeapons(caches);
+    }
+
+    noinline fn validateBehaviors(inputs: *const Inputs, a: *const Attack) !void {
+        try a.validateBehaviors();
+        if (a.value(.burst_angles).len != 0 and (a.value(.burst_angles).len != a.burst or !a.has(.spread))) return error.InvalidBurst;
+        for (a.value(.sky)) |r| {
+            try r.validate(inputs.attacks.len);
+            if (r == .chill) if (r.chill.slows) |ids| {
+                for (ids) |id| if (id >= inputs.effects.len) return error.InvalidSkyProjectile;
+            };
+        }
+        if (a.get(.carry)) |q| if (!a.value(.rail_bound) or q.targets == 0 or q.step < 0) return error.InvalidCarry;
+        if (a.value(.alternates).len > 4) return error.TooManyAlternates;
+        for (a.value(.alternates)) |q| if (q.interval == 0 or q.attack >= inputs.attacks.len) return error.InvalidAttack;
+        if (a.get(.undead)) |q| if (!q.valid() or q.prince and a.value(.alternate) == none) return error.InvalidGrave;
+        for (a.value(.levels)) |level| if (level >= inputs.attacks.len) return error.InvalidGrave;
+        if (a.get(.trance)) |r| if (r.speed <= 0 or r.duration == 0 or r.radius < 0) return error.InvalidTrance;
+        if (a.get(.falcon)) |f| if (f.idle_max < f.idle_min or f.interval == 0 or f.speed <= 0 or f.snap < 0) return error.InvalidFalcon;
+        if (a.get(.shark)) |s| {
+            if (s.thrash >= inputs.attacks.len or s.latch_age == 0 or s.max_time < 0 or s.dps < 0 or
+                s.rate == 0 or s.interval == 0 or s.post > max_frames) return error.InvalidShark;
+        }
+        if (a.value(.multi_instant) > 128 or a.value(.multi_instant) != 0 and !a.has(.vine)) return error.InvalidVolley;
+        if (a.get(.mixture)) |r| if (r.level > 3 or !r.acid and r.level == 0 or r.rate > 1) return error.InvalidRecipe;
+        if (a.value(.sentries).len != 0 and a.value(.sentries).len != 1 and a.value(.sentries).len != 4) return error.InvalidSentry;
+        if (a.get(.deployment)) |cfg| try cfg.validate(inputs.terrain.areas.len);
+    }
+
+    noinline fn validatePayloads(inputs: *const Inputs, a: *const Attack) !void {
+        if (a.get(.carrier)) |c| {
+            if (c.count == 0 or c.count > 64 or c.name.len == 0 or c.weapons.len == 0 or c.weapons.len > 64) return error.InvalidAircraft;
+            _ = try c.config().setup(c.mode, .{}, 0, &.{}, 0);
+            for (c.weapons) |part| {
+                if (part.attack >= inputs.attacks.len or (part.gate != none and part.gate >= inputs.attacks.len) or
+                    inputs.attacks[part.attack].has(.carrier)) return error.InvalidWeapon;
+            }
+        }
+        for (a.value(.sentries)) |v| {
+            if (v.attack >= inputs.attacks.len or v.expiry != none and v.expiry >= inputs.attacks.len or v.lifespan == 0) return error.InvalidSentry;
+            const child = &inputs.attacks[v.attack];
+            if (child.animation > 0 or child.value(.sentries).len != 0 or child.has(.supply) or child.airborne or child.has(.mixture)) return error.InvalidSentry;
+        }
+        if (a.value(.morph) != none and a.value(.morph) >= inputs.layers.len) return error.InvalidMorph;
+        if (a.get(.lightning)) |rule| {
+            if (rule.splits > 32 or rule.reach < 0) return error.InvalidLightning;
+        }
+        if (a.get(.line)) |line| {
+            for ([_]u32{ line.first, line.end }) |id| {
+                if (id != none and id >= inputs.attacks.len) return error.InvalidLine;
+            }
+        }
+        if (a.get(.scrap_collection)) |c| {
+            if (c.layers.len != inputs.layers.len) return error.InvalidScrapper;
+            for (c.layers) |id| if (id != none and id >= inputs.layers.len) return error.InvalidScrapper;
+        }
+        for (a.value(.cleanses)) |c| {
+            if (c.layers.len != inputs.layers.len or (c.lead != 0 and c.pop >= inputs.attacks.len)) return error.InvalidCleanse;
+            for (c.layers) |id| if (id != none and id >= inputs.layers.len) return error.InvalidCleanse;
+        }
+        if (a.get(.fall)) |fall| if (fall.duration <= 0) return error.InvalidDuration;
+    }
+
+    noinline fn validateTiming(inputs: *const Inputs, a: *const Attack) !void {
+        if (!validRate(a.rate)) return error.InvalidRate;
+        if (a.get(.rules)) |rules| {
+            if (rules.heat) |heat| {
+                if (heat.burn >= inputs.effects.len or heat.area >= inputs.attacks.len or
+                    1 + @as(f32, @floatFromInt(heat.limit)) * heat.bonus <= 0) return error.InvalidHeat;
+            }
+            if (rules.critical) |crit| if (crit.lower == 0 or crit.upper < crit.lower or crit.upper == none or
+                crit.payload >= inputs.attacks.len) return error.InvalidCritical;
+        }
+        for (a.effects) |id| if (id >= inputs.effects.len) return error.InvalidStatus;
+        if (a.get(.arrival)) |arrival| if (arrival.samples.len < 2) return error.InvalidTrajectory;
+        if (a.get(.curve)) |curve| if (!curve.path.valid() or
+            curve.ease != null and !curve.ease.?.valid()) return error.InvalidTrajectory;
+        if (a.get(.bonus_projectile)) |q| if (q.attack >= inputs.attacks.len or q.interval == 0) return error.InvalidBonusProjectile;
+        if (a.get(.heat_buff)) |q| if (q.duration == 0 or q.tags.len > 8) return error.InvalidHeatBuff;
+        if (a.get(.rime)) |q| if (q.slow >= inputs.effects.len or q.freeze >= inputs.effects.len or q.burst >= inputs.attacks.len) return error.InvalidFrost;
+        if (a.get(.frost_tracking)) |q| if (q.minimum <= 0 or q.acceleration <= 0 or q.delay >= a.lifetime) return error.InvalidFrost;
+        if (a.get(.missile)) |q| if (!q.valid(inputs.attacks.len)) return error.InvalidMissile;
+        if (a.get(.duplicates)) |q| if (q.count == 0 or q.count > 64 or q.interval == 0) return error.InvalidAttack;
+        if (a.value(.other) != none and (a.value(.other) >= inputs.attacks.len or !a.airborne)) return error.InvalidAttack;
+        if (a.value(.paired) != none and a.value(.paired) >= inputs.attacks.len or
+            a.value(.alternate) != none and (a.value(.alternate) >= inputs.attacks.len or a.value(.swap_every) == 0)) return error.InvalidAttack;
+    }
+
+    noinline fn validateTriggers(inputs: *const Inputs, a: *const Attack) !void {
+        if (a.get(.trap)) |q| {
+            if (q.capacity <= 0) return error.InvalidTrap;
+            if (q.scatter) |s| if (s.count == 0 or s.count > 1000 or s.speed <= 0 or s.distance < 0) return error.InvalidTrap;
+        }
+        if (a.get(.psi)) |q| try q.validate(inputs.attacks.len);
+        if (a.get(.ward)) |q| if (q.duration == 0 or q.limit == 0 or q.limit > 1000 or q.radius <= 0 or
+            q.normal < 0 or q.moab < 0 or !a.has(.supply)) return error.InvalidWard;
+        if (a.get(.random_age)) |span| if (span[0] == 0 or span[0] > span[1]) return error.InvalidDuration;
+        if (a.get(.random_range)) |span| if (span[0] < 0 or span[0] > span[1] or span[2] <= 0) return error.InvalidDuration;
+        if (a.get(.zombie)) |z| if (z.cost == 0 or z.shot >= inputs.attacks.len) return error.InvalidZombie;
+        for (a.triggers) |trigger| {
+            if (trigger.rail_split) |q| if (q.count == 0 or q.count > 1000 or q.spacing < 0) return error.InvalidRailSplit;
+            if (trigger.child >= inputs.attacks.len or trigger.every == 0 or trigger.kind == .cluster and trigger.minimum == 0) return error.InvalidTrigger;
+        }
+        if (a.lifetime == 0 or a.pierce <= 0 or a.count == 0 or a.count > 1000 or a.period == 0 or
+            a.burst == 0 or a.missed_rate < 0 or a.missed_rate > 1) return error.InvalidAttack;
+    }
+
+    noinline fn validateWeapons(inputs: *const Inputs, caches: []const track.Cache) !void {
         for (inputs.effects) |spec| {
             if (spec.haunt) |h| if (h.attack >= inputs.attacks.len or h.mana > 800) return error.InvalidHaunt;
             if (spec.dot != none and spec.dot >= inputs.attacks.len) return error.InvalidStatus;

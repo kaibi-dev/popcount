@@ -6,7 +6,7 @@ const Node = json.Node;
 const Text = json.Text;
 const Table = @import("layers.zig").Table;
 const model = @import("../catalog/model.zig");
-const status = @import("../bloons/status.zig");
+const status = @import("../catalog/types/status.zig");
 const Builder = @import("attacks.zig").Builder;
 
 pub fn condition(t: *Table, r: Node) !model.Filter {
@@ -144,7 +144,7 @@ pub fn mutation(b: *Builder, r: Node) anyerror!status.Spec {
         .glue = try r.value(u32, "glue", 0),
         .speed = try r.value(f32, "speed", 1),
         .moabs = try r.flag("moabs"),
-        .haunt = if (r.get("haunt").exists()) try r.get("haunt").record(b.a, @import("../towers/heroes/corvus.zig").Haunt, .{
+        .haunt = if (r.get("haunt").exists()) try r.get("haunt").record(b.a, @import("../catalog/types/heroes.zig").Corvus.Haunt, .{
             .attack = try b.register(r.get("haunt").get("shot"), .payload),
         }) else null,
         .leak_multiplier = try r.value(f32, "leakMultiplier", 1),

@@ -5,7 +5,7 @@ const specs = @import("../catalog/types/power_inventory.zig");
 
 pub const Kind = specs.Kind;
 pub const limit = specs.limit;
-pub const Grant = struct { kind: Kind, count: u32 };
+pub const Grant = specs.Grant;
 pub const Spec = specs.Spec;
 pub const validate = specs.validate;
 

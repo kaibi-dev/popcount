@@ -11,10 +11,10 @@ const Text = json.Text;
 const fx = @import("effects.zig");
 const units = @import("units.zig");
 
-pub fn grapple(b: *Builder, r: Node) !@import("../towers/grapple.zig").Spec {
+pub fn grapple(b: *Builder, r: Node) !@import("../catalog/types/weapons.zig").Grapple.Spec {
     const attack = try b.periodic(1000000000, 0, true, &.{});
     b.attacks.items[attack].override_distribution = true;
-    return r.record(b.a, @import("../towers/grapple.zig").Spec, .{
+    return r.record(b.a, @import("../catalog/types/weapons.zig").Grapple.Spec, .{
         .attack = attack,
         .excluded = try b.layers.mask(r.get("excluded")),
         .large = try b.layers.tag("Zomg"),
@@ -27,7 +27,7 @@ pub fn load(b: *Builder, t: Node) ![]const powers.Spec {
     const abilities = try b.a.alloc(powers.Spec, rows.len);
     for (rows, abilities) |r, *out| {
         const passive = try r.items("passive");
-        const events = try b.a.alloc(@import("../towers/abilities/ability.zig").Event, passive.len);
+        const events = try b.a.alloc(@import("../catalog/types/ability.zig").Event, passive.len);
         for (passive, events) |p, *v| v.* = if (p.is("PreLeak")) .pre else if (p.is("Leak")) .leak else if (p.is("LivesLost")) .lost else if (p.is("RoundEnd")) .end else return error.UnsupportedPassive;
         const list = try r.items("effects");
         const effects = try b.a.alloc(Effect, list.len);
@@ -79,11 +79,11 @@ fn effect(b: *Builder, r: Node) !Effect {
             .attack = try b.register(r.get("shot"), .payload),
             .filter = try fx.condition(b.layers, r.get("filter")),
         }) },
-        .singleOut => .{ .singleOut = try r.record(b.a, @import("../towers/sniper.zig").Config, .{ .attack = try b.periodic(1, 0, true, &.{}) }) },
-        .ammo => .{ .ammo = try r.record(b.a, @import("../economy/resupply.zig").Ammo, .{
+        .singleOut => .{ .singleOut = try r.record(b.a, @import("../catalog/types/weapons.zig").Sniper.Config, .{ .attack = try b.periodic(1, 0, true, &.{}) }) },
+        .ammo => .{ .ammo = try r.record(b.a, @import("../catalog/types/income.zig").Resupply.Ammo, .{
             .maim = if (r.get("maim").exists()) try b.effect(r.get("maim")) else @import("../catalog/model.zig").none,
         }) },
-        .rebirth => .{ .rebirth = try r.record(b.a, @import("../towers/magus.zig").Rebirth, .{
+        .rebirth => .{ .rebirth = try r.record(b.a, @import("../catalog/types/weapons.zig").Magus.Rebirth, .{
             .explosion = try b.register(r.get("explosion"), .payload),
             .zombie = try b.register(r.get("zombie"), .payload),
         }) },
@@ -107,7 +107,7 @@ fn effect(b: *Builder, r: Node) !Effect {
             const payload = try b.register(r.get("payload"), .payload);
             const id = try b.periodic(0, 0, false, &.{});
             const a = &b.attacks.items[id];
-            const missile = try r.record(b.a, @import("../combat/missile.zig").Spec, .{ .payload = payload });
+            const missile = try r.record(b.a, @import("../catalog/types/projectiles.zig").Missile.Spec, .{ .payload = payload });
             a.setBehaviors(try b.a.dupe(@import("../catalog/model.zig").AttackBehavior, &.{.{ .missile = missile }}));
             a.camo = false;
             a.through = true;

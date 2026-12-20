@@ -60,6 +60,45 @@ fn setup(a: std.mem.Allocator, layers: []const model.Layer, effects: []const sta
     }, &.{.{ .count = 0, .height_count = 0, .heights = null, .points = &.{} }});
 }
 
+test "a split sibling with two Rime timers thaws with one slow and one cold bonus" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const base = try setup(arena.allocator(), &.{layer}, &.{});
+    var slow = status.grow_block;
+    slow.kind = .SlowModel;
+    slow.name = "mark";
+    slow.speed = 0.5;
+    slow.cold_bonus = 5;
+    slow.frames = std.math.maxInt(i32);
+    slow.layers = std.math.maxInt(i32);
+    var ice = status.grow_block;
+    ice.kind = .FreezeModel;
+    ice.name = "Freeze";
+    ice.speed = 0;
+    ice.frames = 150;
+    ice.layers = 3;
+    var shard = attack;
+    shard.setBehaviors(&.{.{ .rime = .{ .slow = 0, .freeze = 1, .burst = 0 } }});
+    var data = base.data;
+    data.attacks = &.{shard};
+    data.effects = &.{ slow, ice };
+    var w = try World.initPrepared(base.alloc, data, base.caches);
+    const b = &w.bloons.items[0];
+    try status.attach(&w, b, 0, 0, 0);
+    b.elapsed = 79;
+    try status.degrade(&w, b, false, true);
+    try status.publish(&w, b, true);
+    try status.attach(&w, b, 1, 0, 0);
+    try status.attach(&w, b, 0, 0, 0);
+    try status.update(&w, 0, 228, .before_move);
+    try expect(b.frozen);
+    try status.update(&w, 0, 229, .before_move);
+    try expect(!b.frozen);
+    try equal(2, b.effects.len);
+    try equal(@as(f32, 0.5), b.speed.?);
+    try equal(5, b.cold_bonus);
+}
+
 test "offset attack aims from its independent origin and can eject there" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

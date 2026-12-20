@@ -87,7 +87,7 @@ pub fn growthZone(world: *World, b: *Bloon, inside: bool) !void {
         const effects = try world.alloc.alloc(Active, b.effects.len + 1);
         @memcpy(effects[0..b.effects.len], b.effects);
         insertMutation(world.data.effects, effects, b.effects.len, .{
-            .spec = world.grow_block,
+            .spec = world.mutators.grow_block,
             .weapon = model.none,
             .start = b.elapsed,
             .expires = model.none,
@@ -99,7 +99,7 @@ pub fn growthZone(world: *World, b: *Bloon, inside: bool) !void {
     } else {
         // RemoveMutator (1277250) stops after the first identity match.
         for (b.effects, 0..) |e, i| {
-            if (e.weapon != model.none or e.spec != world.grow_block) continue;
+            if (e.weapon != model.none or e.spec != world.mutators.grow_block) continue;
             const kept = try world.alloc.alloc(Active, b.effects.len - 1);
             @memcpy(kept[0..i], b.effects[0..i]);
             @memcpy(kept[i..], b.effects[i + 1 ..]);
@@ -205,14 +205,14 @@ pub fn refresh(b: *Bloon, world: *const World) void {
     if (world.boss.cloned_speed.get(b.id)) |clone| {
         if (clone.layer == b.layer) layer.speed = clone.speed;
     }
-    applyMutations(b, layer, world.data.effects);
+    applyMutations(b, layer, world.data.effects, world.mutators.last_unique);
     if (b.speed == null and layer.speed != world.data.layers[b.layer].speed) b.speed = layer.speed;
 }
 
 // RemoveExpiredMutators (1277070) drops the whole expired cohort before
 // ApplyMutation (12758b0) walks the remaining timers in priority order.
 // A unique mutator claims its ID only once in each such walk.
-fn applyMutations(b: *Bloon, layer: model.Layer, specs: []const Spec) void {
+fn applyMutations(b: *Bloon, layer: model.Layer, specs: []const Spec, last_unique: []const bool) void {
     b.frozen = false;
     b.strip = 0;
     b.glue = 0;
@@ -223,7 +223,13 @@ fn applyMutations(b: *Bloon, layer: model.Layer, specs: []const Spec) void {
     b.speed = null;
     entries: for (b.effects, 0..) |e, i| {
         const spec = &specs[e.spec];
-        if (spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.unique) {
+        // ApplyMutation (12758b0) checks later sorted slots for a
+        // lastAppliesFirst limiter. Both non-cascading timers survive.
+        if (e.spec < last_unique.len and last_unique[e.spec]) {
+            for (b.effects[i + 1 ..]) |later| {
+                if (std.mem.eql(u8, specs[later.spec].name, spec.name)) continue :entries;
+            }
+        } else if (spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.unique) {
             for (b.effects[0..i]) |prev| {
                 const old = &specs[prev.spec];
                 if (!std.mem.eql(u8, old.name, spec.name)) continue;
@@ -1114,6 +1120,31 @@ test "knockback starts ten units past the first on-map segment centre" {
     try std.testing.expect(pastEntrance(&path, cache, 0));
 }
 
+test "lastAppliesFirst picks the last sorted timer by ID across different payloads" {
+    var first = grow_block;
+    first.kind = .SlowModel;
+    first.name = "mark";
+    first.speed = 0.75;
+    var last = first;
+    last.speed = 0.5;
+    const specs = [_]Spec{ first, last };
+    var timers = [_]Active{
+        .{ .spec = 0, .weapon = 0, .start = 9, .expires = 20, .layers = 0, .due = null },
+        .{ .spec = 1, .weapon = 1, .start = 0, .expires = 10, .layers = 0, .due = null },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    w.data.effects = &specs;
+    w.mutators.last_unique = &.{ true, true };
+    const b = &w.bloons.items[0];
+    b.effects = &timers;
+    refresh(b, &w);
+    try std.testing.expectEqual(@as(f32, 60), b.speed.?);
+    try update(&w, 0, 10, .before_move);
+    try std.testing.expectEqual(@as(f32, 90), b.speed.?);
+}
+
 test "mutator priority and unique slots survive a freeze cohort expiring" {
     var freeze = grow_block;
     freeze.kind = .FreezeModel;
@@ -1134,13 +1165,13 @@ test "mutator priority and unique slots survive a freeze cohort expiring" {
     try std.testing.expectEqual(@as(u32, 1), timers[1].spec);
     const layer = model.Layer{ .kind = .Bfb, .hp = 1, .step = 1, .speed = 48, .radius = 1, .danger = 1, .cash = 1, .leak = 1, .properties = 0, .camo = false, .moab = true, .distribute = true, .grow_frames = 180 };
     var b = Bloon{ .id = 1, .path = 0, .layer = 0, .hp = 1, .pos = .{}, .distance = 0, .effects = &timers };
-    applyMutations(&b, layer, &specs);
+    applyMutations(&b, layer, &specs, &.{});
     try std.testing.expectEqual(@as(f32, 2.5), b.speed.?);
     b.effects = timers[2..];
-    applyMutations(&b, layer, &specs);
+    applyMutations(&b, layer, &specs, &.{});
     try std.testing.expect(!b.frozen);
     try std.testing.expectEqual(@as(f32, 24), b.speed.?);
     b.effects = timers[3..];
-    applyMutations(&b, layer, &specs);
+    applyMutations(&b, layer, &specs, &.{});
     try std.testing.expectEqual(@as(f32, 24), b.speed.?);
 }

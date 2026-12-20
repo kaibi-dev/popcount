@@ -24,6 +24,12 @@ const ability = @import("../catalog/types/ability.zig");
 const diagnostics = @import("events.zig");
 const status = @import("../catalog/types/status.zig");
 
+// Runtime mutator metadata absent from the serialized effect table.
+const Mutators = struct {
+    grow_block: u32 = model.none,
+    last_unique: []const bool = &.{},
+};
+
 // PCAT 96 stores masks without the tag dictionary. Recover Moabs only
 // when exactly one bit distinguishes all MOAB classes from other layers.
 fn moabTag(layers: []const model.Layer) u64 {
@@ -124,7 +130,7 @@ pub const World = struct {
     lives: f64,
     next_bloon: u32,
     process_list: ProcessList,
-    grow_block: u32 = model.none,
+    mutators: Mutators,
     next_shot: u32,
     cursor: usize = 0,
     bloons: std.ArrayList(Bloon) = .empty,
@@ -183,14 +189,15 @@ pub const World = struct {
     // A catalog has already checked the immutable graph. Match bindings
     // contain only indices constructed in this library.
     pub fn initPrepared(alloc: std.mem.Allocator, data: model.Inputs, caches: []const track.Cache) !World {
-        return initBound(alloc, data, caches, null);
+        return initBound(alloc, data, caches, try data.lastUniqueMutators(alloc), null);
     }
 
-    pub fn initBound(alloc: std.mem.Allocator, data: model.Inputs, caches: []const track.Cache, prior: ?*const ProcessList) !World {
+    pub fn initBound(alloc: std.mem.Allocator, data: model.Inputs, caches: []const track.Cache, last_unique: []const bool, prior: ?*const ProcessList) !World {
         var world = World{
             .process_list = if (prior) |list| try list.clone(alloc) else .{ .alloc = alloc },
             .alloc = alloc,
             .data = data,
+            .mutators = .{ .last_unique = last_unique },
             .caches = caches,
             .cached = caches[0].count != 0,
             .collision_axes = try alloc.alloc(track.Vec, data.layers.len),
@@ -224,8 +231,8 @@ pub const World = struct {
             if (!zone.grow) continue;
             const specs = try alloc.alloc(status.Spec, data.effects.len + 1);
             @memcpy(specs[0..data.effects.len], data.effects);
-            world.grow_block = @intCast(data.effects.len);
-            specs[world.grow_block] = status.grow_block;
+            world.mutators.grow_block = @intCast(data.effects.len);
+            specs[world.mutators.grow_block] = status.grow_block;
             world.data.effects = specs;
             break;
         }

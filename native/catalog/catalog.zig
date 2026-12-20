@@ -303,6 +303,7 @@ pub const Catalog = struct {
     caches: []const track.Cache,
     grid: []const []const @import("types/grid.zig").Point = &.{},
     route_samples: []const track.Vec = &.{},
+    last_unique: []const bool = &.{},
     refs: std.atomic.Value(usize) = .init(1),
 
     const placement_grid = @import("types/grid.zig");
@@ -373,6 +374,7 @@ pub const Catalog = struct {
 
     pub fn prepare(c: *Catalog) !void {
         try c.data.validate(c.arena.allocator(), c.caches);
+        c.last_unique = try c.data.setup.lastUniqueMutators(c.arena.allocator());
         c.grid = try c.prepareGrid();
     }
     pub fn retain(c: *Catalog) void {

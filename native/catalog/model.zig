@@ -516,6 +516,22 @@ pub const Inputs = struct {
     shots: []const ExistingShot,
     sentries: []const deployments.Sentry.Unit = &.{},
 
+    // PCAT 117 represents Rime as a generic slow. Its constructor
+    // (1541b20) sets isUnique and lastAppliesFirst. BehaviorMutator
+    // (1271650, 126ffd0) installs a one-stack limiter for that ID.
+    pub fn lastUniqueMutators(inputs: *const Inputs, alloc: std.mem.Allocator) ![]const bool {
+        var flags: []bool = &.{};
+        for (inputs.attacks) |*attack| {
+            const rime = attack.get(.rime) orelse continue;
+            if (flags.len == 0) {
+                flags = try alloc.alloc(bool, inputs.effects.len);
+                @memset(flags, false);
+            }
+            flags[rime.slow] = true;
+        }
+        return flags;
+    }
+
     pub fn validate(inputs: Inputs, caches: []const track.Cache) !void {
         if (inputs.paths.len != caches.len or caches.len == 0 or inputs.firing > inputs.weapons.len) return error.InvalidInputs;
         if (inputs.early > inputs.firing) return error.InvalidAbility;

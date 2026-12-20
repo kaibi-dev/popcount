@@ -926,7 +926,7 @@ const Slots = struct {
             var n: usize = 0;
             for (effects) |e| {
                 effects[n] = e;
-                if (e.weapon == none and e.spec == w.grow_block) {
+                if (e.weapon == none and e.spec == w.mutators.grow_block) {
                     if (grow_block == none) continue;
                     effects[n].spec = grow_block;
                 } else effects[n].weapon = try s.owner(e.weapon);
@@ -1142,7 +1142,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     data.allies = slots.allies.items;
     // World construction and slot population are cold, large routines.
     // Keep their allocation and error paths out of this caller's IR.
-    var w = try @call(.never_inline, World.initBound, .{ a, data, m.catalog.caches, if (old) |source| &source.process_list else null });
+    var w = try @call(.never_inline, World.initBound, .{ a, data, m.catalog.caches, m.catalog.last_unique, if (old) |source| &source.process_list else null });
     w.targets.arctic_zones = slots.arctic_zones;
     w.cursor_active = m.cursor != null;
     for (slots.reordered.items) |group| {

@@ -195,16 +195,26 @@ pub const Waves = struct {
         return out.node(a, .{ .first = first, .entries = entries });
     }
 
-    pub fn load(a: Allocator, base: *const graph.Graph, g: *const data.Game, r: *const Rules) !Waves {
+    // SimulationTestUtilities.CreateSimulation (beda70) installs the default
+    // manager even in Apopalypse. Only the UI starts with generated rounds.
+    // CheckRoundManager (12b1ec0) switches after GetMaxRound (12a48c0).
+    // OnRoundEmissionEnd (bf4fc0) can start later waves while bloons
+    // from the victory round remain. Keep the authored tail available.
+    const Preview = struct { authored: usize, last: usize };
+    fn preview(mode: Text, probe: bool, count: usize, last: u32) Preview {
+        if (!eq(mode, "Apopalypse")) return .{ .authored = count, .last = last };
+        if (!probe) return .{ .authored = 0, .last = last };
+        return .{ .authored = count, .last = @max(last, count) };
+    }
+
+    pub fn load(a: Allocator, base: *const graph.Graph, g: *const data.Game, r: *const Rules, probe: bool) !Waves {
         const set = g.rounds.get(r.round_set) orelse return error.UnknownRoundSet;
         var w = Waves{ .rounds = out.array(a), .cash = out.object(), .income = out.object() };
-        // UI.ApplyExtraNotInSimModelSettings selects FreeplayRoundManager in
-        // Apopalypse. Other modes exhaust their own authored set first.
-        const authored = if (eq(r.mode, "Apopalypse")) 0 else set.rows.len;
-        if (r.last > authored) w.freeplay = try program(a, base, authored + 1);
-        for (r.first..r.last + 1) |i| {
+        const span = preview(r.mode, probe, set.rows.len, r.last);
+        if (span.last > span.authored) w.freeplay = try program(a, base, span.authored + 1);
+        for (r.first..span.last + 1) |i| {
             const n: u32 = @intCast(i);
-            const rows = if (i <= authored) try set.rows[i - 1].items("bloonGroups") else &.{};
+            const rows = if (i <= span.authored) try set.rows[i - 1].items("bloonGroups") else &.{};
             const groups = try a.alloc(Group, rows.len);
             for (rows, groups) |q, *group| {
                 const start = try q.read(f32, "start");
@@ -226,6 +236,14 @@ pub const Waves = struct {
         return w;
     }
 };
+
+test "Apopalypse probes keep the authored tail for overlapping emissions" {
+    const Preview = Waves.Preview;
+    try std.testing.expectEqual(Preview{ .authored = 140, .last = 140 }, Waves.preview("Apopalypse", true, 140, 63));
+    try std.testing.expectEqual(Preview{ .authored = 140, .last = 145 }, Waves.preview("Apopalypse", true, 140, 145));
+    try std.testing.expectEqual(Preview{ .authored = 0, .last = 63 }, Waves.preview("Apopalypse", false, 140, 63));
+    try std.testing.expectEqual(Preview{ .authored = 140, .last = 63 }, Waves.preview("Standard", true, 140, 63));
+}
 
 test "Reverse mirrors authored frame intervals without changing emission order" {
     var groups = [_]Waves.Group{

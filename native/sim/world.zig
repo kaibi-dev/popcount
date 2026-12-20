@@ -283,6 +283,14 @@ pub const World = struct {
         return world;
     }
 
+    // DistributeCash.PostDegrade (1328e30) queries the bloon's spawnRound,
+    // inherited by its children (1362320), even after the next wave starts.
+    pub fn waveIncome(self: *const World, wave: u32) ?f32 {
+        const flow = self.overlap orelse return null;
+        for (flow.pending.items) |r| if (r.n == wave) return r.income;
+        return null;
+    }
+
     pub fn attack(self: *const World, id: u32) *const model.Attack {
         const base = self.data.attacks;
         return if (id < base.len) &base[id] else &self.variants[id - base.len];

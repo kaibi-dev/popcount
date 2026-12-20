@@ -231,6 +231,15 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
     }
     if (self.data.firing > 0 and self.targets.count == null) try beginTargets(self, null);
     var pending = try reserveWave(self);
+    // Spawner.Process (12b3e60) calls OnRoundEmissionEnd (bf4fc0)
+    // before the weapons process this tick. Weapon.RoundStart (f42b30)
+    // clears missedRate, leaving lastEmission and fractionalPierce intact.
+    if (self.overlap) |flow| {
+        if (self.cursor == self.data.schedule.len and flow.spawned < flow.last) {
+            for (self.cycles[0..self.data.firing]) |*cycle| cycle.fraction = 0;
+            for (self.sentries.items) |*s| s.fraction = 0;
+        }
+    }
     if (self.hooks) |*hooks| try @import("../towers/grapple.zig").advanceManager(hooks, self);
     if (self.map_actor) |actor| try @import("../maps/map_actor.zig").advance(actor, self);
     if (self.frame == 1) {

@@ -199,8 +199,10 @@ pub const Definition = struct {
         try d.maps.validate(d, a);
         try @import("types/power_inventory.zig").validate(d);
         try d.freeplay.validate(d.info.len, d.end);
+        // Apopalypse previews can include emissions after the victory round.
+        const preview_end = if (std.mem.eql(u8, d.mode, "Apopalypse")) @max(d.end, 9999) else d.end;
         if (d.schema != 1 or d.shop.len > 64 or d.start == 0 or d.start > d.end or d.end > 1000000 or d.rounds.len == 0 or
-            d.rounds.len > d.end - d.start + 1 or d.initial.len > max_towers or d.setup.terrain.areas.len != d.surfaces.len or
+            d.rounds.len > preview_end - d.start + 1 or d.initial.len > max_towers or d.setup.terrain.areas.len != d.surfaces.len or
             base.paths.len != d.lanes.len or base.paths.len == 0) return error.InvalidMatch;
         try base.validate(caches);
         try paragon.validate(d);

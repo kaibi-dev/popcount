@@ -7,6 +7,7 @@ const World = @import("world.zig").World;
 
 const Round = struct {
     n: u32,
+    income: f32 = 1,
     held: bool = true,
 };
 
@@ -65,5 +66,11 @@ pub const State = struct {
 
     pub fn current(s: *const State) ?u32 {
         return if (s.pending.items.len == 0) null else s.pending.items[0].n;
+    }
+
+    // CheckForRoundEnd (12b1a70) passes the highest contiguous completion
+    // to Simulation.RoundEnd (bf7d60), even with later waves still active.
+    pub fn completed(s: *const State) u32 {
+        return if (s.current()) |n| n - 1 else s.spawned;
     }
 };

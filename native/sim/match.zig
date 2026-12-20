@@ -1469,7 +1469,8 @@ pub const Match = struct {
         flow.changed = false;
         if (flow.next) {
             try flow.push(m.storage.allocator(), flow.spawned + 1);
-            m.frame = 0;
+            // RoundStart (bf83e0) records the current roundTime. Simulate
+            // (bf99d0) keeps advancing it across the whole active interval.
             try m.beginWave();
         }
         while (flow.pop()) |finished| {
@@ -1486,16 +1487,15 @@ pub const Match = struct {
             try m.passRound(w);
             m.dirty = true;
         }
-        if (flow.current()) |n| {
-            m.number = n;
-        } else {
+        const completed = flow.completed();
+        if (completed >= m.data().end or flow.current() == null) {
             m.active = false;
             m.world.?.active = false;
             m.frame = 0;
-            m.number = flow.spawned;
+            m.number = completed;
             if (m.number >= m.data().end) m.phase = .victory else m.number += 1;
             flow.* = .{};
-        }
+        } else m.number = completed + 1;
     }
 
     pub fn advance(m: *Match, ticks: u32, until_idle: bool) !void {

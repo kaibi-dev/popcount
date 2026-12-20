@@ -39,7 +39,8 @@ pub fn lost(w: *World, b: *const Bloon) void {
     for (w.vigilantes) |*v| {
         if (v.state.trigger(w.clock, v.spec, v.bonus)) w.rebind = true;
         if (w.primordial != null or paid or w.clock >= v.state.expires or v.spec.value == 0 or layer.number == 0) continue;
-        const amount = w.data.pop_income * layer.total_cash * v.spec.value * w.data.economy.multiplier;
+        const income = w.waveIncome(b.wave) orelse w.data.pop_income;
+        const amount = income * layer.total_cash * v.spec.value * w.data.economy.multiplier;
         w.economy.receive(w, amount);
         w.cycles[v.slot].earned += amount;
         paid = true;

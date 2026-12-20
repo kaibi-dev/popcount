@@ -231,11 +231,12 @@ pub fn rounds(t: *const Table, s: Node, m: Node) ![]schedule.Round {
     const start = try s.get("state").read(u32, "round");
     const end = try s.get("state").read(u32, "endRound");
     if (start == 0 or start > end or end > 1000000) return error.InvalidRound;
+    const overlap = s.get("meta").get("mode").is("Apopalypse") and s.get("meta").has("probe");
     var out: std.ArrayList(schedule.Round) = .empty;
     for (try s.items("rounds")) |r| {
         const n = try r.read(u32, "round");
         if (n != start + out.items.len) return error.NonConsecutiveRound;
-        if (n > end) break;
+        if (n > end and !overlap) break;
         const key = try json.decimal(t.a, n);
         const groups = try r.items("groups");
         const rows = try t.a.alloc(schedule.Group, groups.len);

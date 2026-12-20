@@ -474,7 +474,8 @@ pub fn degrade(world: *World, shot: ?*Shot, target: usize, payload: u32, slot: u
             if (initial.hp != 0 and world.data.layers[initial.layer].circles.len != 0)
                 world.collisionAxis(initial.layer).* = initial.axis;
         }
-        return world.economy.creditPop(world, slot, false, model.none, cash * weapon.income * multiplier);
+        const income = world.waveIncome(initial.wave) orelse weapon.income;
+        return world.economy.creditPop(world, slot, false, model.none, cash * income * multiplier);
     }
     return degradeBranches(world, shot, target, payload, slot, amount, after);
 }
@@ -797,8 +798,10 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     }
     // DistributeCash.PostDegrade (1328e30) scales the complete damage
     // result by round income before applying Syphon Funding, then Trojan.
-    if (cash != 0 and world.economy.increases.len != 0) world.economy.increase(world, slot, paid);
-    const payment = cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier;
+    const wave_income = world.waveIncome(outgoing.wave);
+    const income = wave_income orelse world.data.pop_income;
+    if (cash != 0 and world.economy.increases.len != 0) world.economy.increase(world, slot, paid, income);
+    const payment = cash * (wave_income orelse world.data.weapons[slot].income) * multiplier + additive * world.data.economy.multiplier;
     // DistributeCash.PostDegrade (1328e30) goes straight to AddSharedCash
     // when the firing tower is destroyed, bypassing its float subtotal.
     if (sentry != model.none and active_sentry == null) {
@@ -822,13 +825,13 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     if (world.data.graves.len != 0 and cycle.pops != before and world.process_list.necro_zone.contains(outgoing.id))
         @import("../towers/necro.zig").credit(world, hit_position, @intCast(cycle.pops - before));
     if (a.has(.trap) and shot != null) {
-        const rate = if (a.get(.trap).?.scatter != null) 1 else world.data.pop_income;
+        const rate = if (a.get(.trap).?.scatter != null) 1 else income;
         shot.?.motion.trap_cash += @as(f32, @floatFromInt(paid)) * rate;
     }
     if (shot) |p| if (p.motion.hook) |hook| {
         // GiveCashOnPop.PreDegrade (132eeb0) credits non-regrown layers.
         if (cash != 0 and hook.bonus != 0 and !world.data.weapons[slot].sold) {
-            const extra = @as(f32, @floatFromInt(paid)) * world.data.pop_income * hook.bonus * world.data.economy.multiplier;
+            const extra = @as(f32, @floatFromInt(paid)) * income * hook.bonus * world.data.economy.multiplier;
             cycle.earned += extra;
             payout += extra;
         }
@@ -836,7 +839,7 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     for (rewards) |e| {
         const reward = world.data.effects[e.spec].reward orelse continue;
         if (world.primordial != null or world.data.weapons[e.weapon].sold or cash == 0 and reward[0] == 0) continue;
-        const extra = reward[0] + (@as(f32, @floatFromInt(paid)) * world.data.pop_income) * reward[1];
+        const extra = reward[0] + (@as(f32, @floatFromInt(paid)) * income) * reward[1];
         if (extra > 0) {
             const credit = extra * world.data.economy.multiplier;
             world.cycles[e.weapon].earned += credit;

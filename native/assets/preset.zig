@@ -70,7 +70,7 @@ pub const Setup = struct {
         const routing = try layout.routing();
         const geometry = try layout.geometry(k.restrictions);
         const geometry_hash = try digest(a, geometry);
-        var waves = try rules.Waves.load(a, g, game, &r);
+        var waves = try rules.Waves.load(a, g, game, &r, options.probe != null);
         if (options.wave_overrides) |overrides| try @import("wave_overrides.zig").apply(a, &waves, overrides);
         const layers = try @import("bloons.zig").loadWithBosses(a, g, &r, waves.rounds, waves.freeplay, game.variants, event.models);
         const towers = try graph.Index.init(a, k.source, "towers");

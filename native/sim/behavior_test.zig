@@ -3014,6 +3014,76 @@ fn addTower(m: *sim.Match, profile: u32) !void {
     try m.abilities.bind(m, m.tower(id).?, &.{});
 }
 
+test "Apopalypse advances the emission clock past the victory round and pays by spawn round" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var profile = test_profile;
+    profile.weapons = &.{.{ .attack = 0 }};
+    var catalog = try towerCatalog(arena.allocator(), &.{profile});
+    const d = &catalog.data;
+    d.mode = "Apopalypse";
+    d.start = 60;
+    d.end = 60;
+    d.setup.bloons = &.{};
+    d.setup.weapons = &.{};
+    d.setup.firing = 0;
+    var gun = attack;
+    gun.collidable = false;
+    d.setup.attacks = &.{gun};
+    d.split.lanes = &.{0};
+    d.rounds = &.{
+        .{ .groups = &.{.{ .layer = 0, .count = 2, .start = 0, .end = 2 }}, .income = 0.5, .reward = 160 },
+        .{ .groups = &.{.{ .layer = 0, .count = 2, .start = 0, .end = 200 }}, .income = 0.2, .reward = 161 },
+    };
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try addTower(m, 0);
+    try m.start();
+    try m.advance(2, true);
+    try equal(2, m.frame);
+    try equal(60, m.number);
+    try equal(61, m.spawning());
+    try equal(2, m.world.?.bloons.items.len);
+    try equal(1, m.world.?.fires.items.len);
+    try m.advance(1, true);
+    const w = &m.world.?;
+    try equal(3, m.frame);
+    try equal(3, w.bloons.items.len);
+    try equal(60, w.bloons.items[0].wave);
+    try equal(61, w.bloons.items[2].wave);
+    try damage.degrade(w, null, 0, 0, 0, 1, &.{});
+    try damage.degrade(w, null, 1, 0, 0, 2, &.{});
+    try equal(1, w.cash);
+    try m.advance(1, true);
+    try equal(sim.Phase.victory, m.phase);
+    try equal(60, m.number);
+    try equal(161, m.cash);
+    try equal(1, m.world.?.bloons.items.len);
+    try equal(61, m.world.?.bloons.items[0].wave);
+}
+
+test "Apopalypse resets missed shots before weapons fire on the last emission tick" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var flow = @import("overlap.zig").State{ .last = 2 };
+    try flow.push(w.alloc, 1);
+    w.overlap = &flow;
+    w.data.schedule = &.{.{ .frame = 1, .path = 0, .layer = 0, .hp = 1 }};
+    var gun = attack;
+    gun.reach = 100;
+    gun.missed_rate = 0.25;
+    w.data.attacks = &.{gun};
+    w.cycles[0].fraction = 0.875;
+    w.cycles[0].timing.pierce_fraction = 0.5;
+    try rounds.advance(&w);
+    try expect(flow.next);
+    try equal(1, w.fires.items.len);
+    try equal(1, w.shots.items.len);
+    try equal(0.25, w.cycles[0].fraction);
+    try equal(0.5, w.cycles[0].timing.pierce_fraction);
+}
+
 test "Temple skips a same-clock sacrifice and records the next distinct one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

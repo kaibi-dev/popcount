@@ -70,12 +70,12 @@ pub const Economy = struct {
 
     // CashIncrease.OnBloonDamaged (1030eb0) pays each support provider
     // separately, outside the damaging tower's staged pop subtotal.
-    pub fn increase(self: *Economy, world: *World, slot: u32, paid: u32) void {
+    pub fn increase(self: *Economy, world: *World, slot: u32, paid: u32, income: f32) void {
         const weapon = world.data.weapons[slot];
         if (weapon.sold or paid == 0) return;
         for (self.increases) |*bonus| {
             if (bonus.target != weapon.owner) continue;
-            const extra = @as(f32, @floatFromInt(paid)) * world.data.pop_income * bonus.multiplier * world.data.economy.multiplier;
+            const extra = @as(f32, @floatFromInt(paid)) * income * bonus.multiplier * world.data.economy.multiplier;
             self.receive(world, extra);
             bonus.source.earned += extra;
         }

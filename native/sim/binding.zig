@@ -1044,12 +1044,18 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         data.pop_income = round.income * m.powers.popScale();
         data.economy.reward = round.reward;
         if (m.ready_for_round or (m.active and m.maps.reroute)) {
-            // A boss can start another wave within the same start command.
+            // Spawner.AddEmissions (12b14c0) offsets the next wave by the
+            // current tick inside OnRoundEmissionEnd (bf4fc0). Boss waves
+            // can instead start on the next tick of the same command.
             const origin = m.tick - m.frame;
-            const start = if (data.boss_stages.len == 0) origin else if (m.ready_for_round)
-                m.tick + @as(u32, @intFromBool(m.frame != 0))
+            const start = if (data.boss_stages.len == 0 and m.overlap.spawned == 0)
+                origin
+            else if (!m.ready_for_round)
+                old.?.data.economy.first -| 1
+            else if (data.boss_stages.len != 0 and m.frame != 0)
+                m.tick + 1
             else
-                old.?.data.economy.first -| 1;
+                m.tick;
             const schedule = try rounds.Schedule.build(a, d.split, paths, data.layers, number, round.groups, start);
             if (start > origin) for (@constCast(schedule.entries)) |*entry| {
                 entry.frame += start - origin;
@@ -1201,7 +1207,19 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     if (m.maps.power.device) |*actor| if (actor.slot != none) {
         w.map_actor = actor;
     };
-    if (m.overlap.spawned != 0) w.overlap = &m.overlap;
+    if (m.overlap.spawned != 0) {
+        w.overlap = &m.overlap;
+        for (m.overlap.pending.items) |*r| r.income = d.rounds[r.n - d.start].income * m.powers.popScale();
+        // OnRoundEmissionEnd (bf4fc0) starts a wave within Simulate's
+        // process pass (bf99d0). Keep Weapon.Process (f41f80) events for
+        // this tick through the rebind, without counting them twice.
+        if (m.active) if (old) |previous| {
+            w.fires = try previous.fires.clone(a);
+            for (w.fires.items) |*fire| {
+                if (fire.companion != none) fire.companion = slots.map[fire.companion];
+            }
+        };
+    }
     if (d.split.connected) {
         w.junctions = try a.alloc(track.Cursor, paths.len);
         if (old) |previous| {

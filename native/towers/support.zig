@@ -160,10 +160,16 @@ pub fn newZones(buffs: []const Buff) u64 {
     return result;
 }
 
+// SubCommanderSupport.Initialise (10cb320) uses Support.Initialise
+// (10cfbc0), so its damage and pierce follow the same first zone pass.
+fn orderedZone(b: Buff) bool {
+    return b.kind == .rate or b.kind == .commander;
+}
+
 pub fn rateZones(buffs: []const Buff) u64 {
     var result: u64 = 0;
     for (buffs) |b| {
-        if (b.kind == .rate) result |= @as(u64, 1) << @intCast(b.group);
+        if (orderedZone(b)) result |= @as(u64, 1) << @intCast(b.group);
     }
     return result;
 }
@@ -195,7 +201,7 @@ test "a newly registered rate zone precedes later weapons on its first tick" {
     var source: Tower = undefined;
     source.id = 2;
     source.changed = 10;
-    source.pending_rates = 1;
+    source.pending_rates = rateZones(&.{.{ .kind = .commander, .group = 0, .own = false, .everywhere = true, .value = 1 }});
     var mortar: Tower = undefined;
     mortar.id = 3;
     mortar.changed = 10;
@@ -246,7 +252,7 @@ const Selection = struct {
             for (m.profile(source).support.buffs) |*b| {
                 // Support.Initialise (10cfbc0) registers a zone in process
                 // order. Only weapons placed earlier miss its first pass.
-                if (b.kind == .rate and pendingRate(source, t, b.group)) continue;
+                if (orderedZone(b.*) and pendingRate(source, t, b.group)) continue;
                 if (t != source and deferredZone(b)) {
                     if (t.awaiting_zones or source.pending_zones & (@as(u64, 1) << @intCast(b.group)) != 0) continue;
                 }

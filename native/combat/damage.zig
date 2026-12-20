@@ -251,7 +251,17 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
     const winds = a.value(.winds);
     const wind_first = base == 0 or (winds.len != 0 and (winds[0].chance == 0 or winds[0].high > 99999 and winds[0].low == 0));
     if (wind_first) for (winds) |wind| try @import("impact.zig").blow(world, b, wind);
-    try status.clear(world, b, a.remove);
+    const before_removal = world.bloons.items.len;
+    if (a.remove.len != 0 and b.effects.len != 0) {
+        const outgoing = b.*;
+        try status.clear(world, b, a.remove);
+        if (outgoing.effects.len != b.effects.len) {
+            try status.finishRemoved(world, target, &outgoing);
+            b = &world.bloons.items[target];
+            if (b.hp == 0) return;
+            layer = world.data.layers[b.layer];
+        }
+    }
     const collector = world.data.weapons[shot.weapon].scrapper;
     if (a.get(.capture)) |c| {
         if (!c.storage and collector != model.none) try @import("../towers/scrapper.zig").attach(&world.scrappers[collector], world, collector, b);
@@ -278,7 +288,13 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
         }
         if (spec.after and base > 0) {
             try world.after.append(world.alloc, id);
-        } else try status.attachFromShot(world, b, id, shot.weapon, shot.elapsed, a);
+        } else {
+            try status.attachFromShot(world, b, id, shot.weapon, shot.elapsed, a);
+            // Bloon.AddMutator (12eec30) also visits the children created
+            // by a final damage tick during RemoveMutatorsFromBloon.
+            for (world.bloons.items[before_removal..]) |*child|
+                try status.attachAfterShot(world, child, id, shot.weapon, shot.elapsed, a, true);
+        }
     }
     if (b.properties(layer) & a.immune != 0) return;
     if (base == 0 and cold_bonus == 0 and !a.has(.rime)) return;
@@ -510,7 +526,7 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             if (projectile.attack == payload) try @import("../towers/sky.zig").degraded(world, projectile, enemy, a.value(.sky));
         };
         if (enemy.encounter != model.none) @import("../boss/runtime.zig").killed(world, enemy);
-        if (enemy.effects.len > 0) try status.popped(world, enemy);
+        if (enemy.effects.len > 0) try status.popped(world, enemy, cycle.pops == before);
         if (world.holds != 0) world.check_psi = true;
         cycle.pops += 1;
         if (layer.bad and world.data.passives.len != 0) @import("../towers/abilities/ability.zig").bountyEvent(world, false);
@@ -536,17 +552,7 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             }
             continue;
         }
-        if (layer.children.len == 0 or enemy.trojan != 0) {
-            if (world.data.weapons[slot].marks) {
-                for (world.data.weapons[0..world.data.firing], 0..) |origin, i| {
-                    if (origin.owner == world.data.weapons[slot].owner and origin.controller) {
-                        world.cycles[i].timing.heat -|= 1;
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
+        if (layer.children.len == 0 or enemy.trojan != 0) continue;
         const carry = if (distribute) points - taken else 0;
         const original = enemy.*;
         if (world.bloons.items.len + layer.children.len - 1 > model.max_entities) return error.TooManyBloons;
@@ -575,6 +581,18 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             } else {
                 try bloon.degrade(&world.bloons.items[task.index], world, child_id, false);
                 if (carry > 0) work.current = .{ .index = task.index, .damage = carry };
+            }
+        }
+    }
+    // Bloon.Degrade (12f0160) dispatches BloonDestroy (13098b0)
+    // once when the complete damage result has no surviving states.
+    if (world.data.weapons[slot].marks and world.bloons.items[target].hp == 0) {
+        for (world.bloons.items[first_child..]) |child| {
+            if (child.hp != 0) break;
+        } else for (world.data.weapons[0..world.data.firing], 0..) |origin, i| {
+            if (origin.owner == world.data.weapons[slot].owner and origin.controller) {
+                world.cycles[i].timing.heat -|= 1;
+                break;
             }
         }
     }
@@ -614,6 +632,7 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             if (child.hp == 0) continue;
             if (regrown_origin) child.unpaid = true;
             try world.process_list.registerBloon(child.id, end);
+            try world.targets.charges.spawn(world, end, child.id, outgoing.id);
             try status.publish(world, child, true);
             if (end != i) world.bloons.items[end] = child.*;
             world.record(.split, shot, end, end, null, null);
@@ -653,6 +672,12 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     // now for layer and cash accounting, then move them from the emitter.
     const held = a.value(.hold) > 0 and cycle.pops != before and shot != null;
     if (after.len > 0 or held) {
+        // Freeze.Collide (fe4020) checks the host once, before the
+        // freeze itself can change its properties. AddMutator then
+        // forwards that result to every newly created sibling.
+        const host = &world.bloons.items[target];
+        const immune = host.properties(world.data.layers[host.layer]) & a.immune != 0;
+        if (host.hp == 0 and !immune) try world.targets.charges.afterDeath(world, outgoing.id, after);
         var i: usize = target;
         while (i < world.bloons.items.len) : (i = if (i == target) first_child else i + 1) {
             const b = &world.bloons.items[i];
@@ -665,7 +690,10 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
                     // X and Y. The reused entity keeps the blimp height.
                     b.pos = world.data.weapons[slot].pos;
                 }
-                for (after) |id| try status.attachAfterShot(world, b, id, slot, if (shot) |p| p.elapsed else 0, a, i != target);
+                for (after) |id| {
+                    if (immune and world.data.effects[id].kind == .FreezeModel) continue;
+                    try status.attachAfterShot(world, b, id, slot, if (shot) |p| p.elapsed else 0, a, i != target);
+                }
             }
         }
     }

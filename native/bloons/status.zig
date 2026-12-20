@@ -18,6 +18,10 @@ pub const Match = status_specs.Match;
 pub const Spec = status_specs.Spec;
 
 fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
+    return resolveAdjusted(self, layer, duration, self.adjustments);
+}
+
+fn resolveAdjusted(self: *const Spec, layer: model.Layer, duration: u32, adjustments: []const Adjustment) ?Scale {
     // The maim table shares a catalog entry. The installed mutator
     // on a BAD is named MaimBad (154b390), not SlowMaimMoab.
     if (layer.bad and badRejects(if (self.maim.len != 0) "MaimBad" else self.name)) return null;
@@ -45,7 +49,7 @@ fn resolve(self: *const Spec, layer: model.Layer, duration: u32) ?Scale {
         if (frames == 0) return null;
         if ((layer.bad or layer.encounter != model.none) and !self.moabs) power = 1;
     }
-    for (self.adjustments) |adj| {
+    for (adjustments) |adj| {
         const matching = adj.tags & layer.tags != 0;
         if (self.kind == .SlowModel and adj.override > 0 and matching) frames = adj.override;
         if (matching == adj.invert) continue;
@@ -213,7 +217,18 @@ fn applyMutations(b: *Bloon, layer: model.Layer, specs: []const Spec) void {
     entries: for (b.effects, 0..) |e, i| {
         const spec = &specs[e.spec];
         if (spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.unique) {
-            for (b.effects[0..i]) |prev| if (std.mem.eql(u8, specs[prev.spec].name, spec.name)) continue :entries;
+            for (b.effects[0..i]) |prev| {
+                const old = &specs[prev.spec];
+                if (!std.mem.eql(u8, old.name, spec.name)) continue;
+                // SlowMutator.Mutate (154c560) returns false for a
+                // tag-adjusted multiplier of one. Keep its timer but
+                // allow the next glue to supply the movement penalty.
+                if (old.kind == .SlowModel and old.glue != 0 and old.adjustments.len != 0) {
+                    const slow = resolve(old, layer, old.frames) orelse continue;
+                    if (slow.speed >= 1) continue;
+                }
+                continue :entries;
+            }
         }
         // A chill added to an already frozen target can outlive the
         // freeze, but does not lower that freeze's speed floor.
@@ -222,7 +237,18 @@ fn applyMutations(b: *Bloon, layer: model.Layer, specs: []const Spec) void {
                 if (specs[prev.spec].kind == .FreezeModel and prev.start < e.start) continue :entries;
             }
         }
-        const resolved = resolve(spec, layer, spec.frames) orelse continue;
+        // SlowForBloon.Collide (1003db0) shares the projectile's tag
+        // modifiers with Slow. PCAT 117 stores them on the base slow.
+        var adjustments = spec.adjustments;
+        if (spec.kind == .SlowForBloonModel and adjustments.len == 0) {
+            for (b.effects) |other| {
+                const base = &specs[other.spec];
+                if (other.weapon != e.weapon or base.kind != .SlowModel or std.mem.find(u8, spec.name, base.name) == null) continue;
+                adjustments = base.adjustments;
+                break;
+            }
+        }
+        const resolved = resolveAdjusted(spec, layer, spec.frames, adjustments) orelse continue;
         if (spec.kind == .FreezeModel) b.frozen = true;
         b.strip |= spec.strip;
         b.glue = @max(b.glue, spec.glue);
@@ -254,7 +280,7 @@ pub fn attachAfterShot(world: *World, b: *Bloon, id: u32, slot: u32, age: u32, a
     if (spec.kind == .FreezeModel) {
         // Freeze.Collide (fe4020) checks the damage mask again after
         // Damage.Collide. A rainbow can have split into immune zebras.
-        if (b.properties(world.data.layers[b.layer]) & a.immune != 0) return;
+        if (!sibling and b.properties(world.data.layers[b.layer]) & a.immune != 0) return;
         return applyFor(world, b, id, slot, scaled(spec.frames, a.value(.freeze_scale)), sibling);
     }
     return attachWithBonus(world, b, id, slot, age, a.value(.knockback_bonus));
@@ -358,7 +384,8 @@ fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forward
             if (!std.mem.eql(u8, world.data.effects[old.spec].name, spec.name)) continue;
             // Bloon.AddMutator (12eec30) restores the original layer
             // charge (12f49a0) even if the timer needs no extension.
-            const layers = if (forwarded and old.layers == 0) 0 else world.data.effects[old.spec].layers;
+            const layers = world.targets.charges.reset(world, b.id, id, old.layers) orelse
+                if (forwarded and old.layers == 0) old.layers else world.data.effects[old.spec].layers;
             const extend = old.expires -| start < resolved.frames;
             if (extend or old.layers != layers) {
                 const updated = try world.alloc.dupe(Active, b.effects);
@@ -422,7 +449,8 @@ fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forward
     if (scheduled and registration.order == 0) registration = .{ .order = try world.process_list.registerEffect(b.id) };
     // BloonSlap.Collide (fae230) and RemoveDamageTypeModifier.Collide
     // (ffc3d0) call AddMutator, without a layer charge to deplete.
-    const charges = if (forwarded or spec.kind == .RemoveDamageTypeModifierModel or spec.kind == .BloonSlapModel) 0 else spec.layers;
+    const reset = if (spec.cascade) world.targets.charges.reset(world, b.id, id, null) else null;
+    const charges = reset orelse if (forwarded or spec.kind == .RemoveDamageTypeModifierModel or spec.kind == .BloonSlapModel) 0 else spec.layers;
     insertMutation(world.data.effects, effects, len, .{ .registration = registration, .spec = id, .weapon = slot, .expires = start +| resolved.frames, .layers = charges, .due = due, .start = start });
     if (periodic) {
         for (effects[0 .. len + 1], 0..) |*e, i| {
@@ -465,33 +493,45 @@ fn finishTimed(world: *World, b: *const Bloon, e: Active) !void {
         try emitTimed(world, b, e);
 }
 
-pub fn popped(world: *World, b: *const Bloon) !void {
-    for (b.effects) |e| {
-        const spec = &world.data.effects[e.spec];
-        // EmitOnDestroy.Emit (132b180) and EmitOnPop.PreDegrade (132bef0)
-        // read the full transform before the outgoing layer is replaced.
-        var request = Emission{ .attack = spec.payload, .weapon = e.weapon, .pos = b.pos, .height = geometry.height(b, world) };
-        switch (spec.event) {
-            .ProjectileOverTimeModel => {
-                if (world.data.layers[b.layer].children.len == 0) try finishTimed(world, b, e);
-                continue;
-            },
-            .UnstableConcoctionSplashModel => {
-                request.attack = spec.unstable[b.layer];
-                request.previous = &.{b.id};
-            },
-            .EmitOnPopModel, .EmitOnDestroyModel => {
-                if (spec.ignore_frame and b.elapsed == e.start) continue;
-                if (spec.event == .EmitOnDestroyModel and world.data.layers[b.layer].children.len > 0 and e.layers > 1) continue;
-            },
-            else => continue,
+pub fn popped(world: *World, b: *const Bloon, first: bool) !void {
+    // PreDegrade runs once before any OnDestroy callbacks, regardless
+    // of the insertion order of the two behaviors.
+    for ([_]bool{ true, false }) |pre| {
+        if (pre and !first) continue;
+        for (b.effects) |e| {
+            const spec = &world.data.effects[e.spec];
+            if (pre != (spec.event == .EmitOnPopModel)) continue;
+            // EmitOnDestroy.Emit (132b180) and EmitOnPop.PreDegrade (132bef0)
+            // read the full transform before the outgoing layer is replaced.
+            var request = Emission{ .attack = spec.payload, .weapon = e.weapon, .pos = b.pos, .height = geometry.height(b, world) };
+            switch (spec.event) {
+                .ProjectileOverTimeModel => {
+                    if (world.data.layers[b.layer].children.len == 0) try finishTimed(world, b, e);
+                    continue;
+                },
+                .UnstableConcoctionSplashModel => {
+                    request.attack = spec.unstable[b.layer];
+                    request.previous = &.{b.id};
+                },
+                .EmitOnPopModel, .EmitOnDestroyModel => {
+                    if (spec.ignore_frame and b.elapsed == e.start) continue;
+                    request.previous = &.{b.id};
+                    if (spec.event == .EmitOnDestroyModel and world.data.layers[b.layer].children.len > 0 and e.layers > 1) continue;
+                },
+                else => continue,
+            }
+            try request.release(world);
         }
-        try request.release(world);
     }
 }
 
 pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
-    if (b.effects.len == 0) return;
+    const before = b.effects.len;
+    if (!sibling) try world.targets.charges.deplete(world.alloc, b);
+    if (b.effects.len == 0) {
+        if (before != 0) refresh(b, world);
+        return;
+    }
     // The outgoing state may still reference this slice during finishSplit.
     // Dropping a single exhausted mutation needs no replacement allocation.
     if (b.effects.len == 1 and b.effects[0].layers == 1) {
@@ -513,7 +553,7 @@ pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
         // timer to AddMutator. This becomes the sibling's own reset
         // duration on a later cascading freeze (1275420).
         if (sibling and spec.kind == .FreezeModel) effects[len].start = b.elapsed;
-        effects[len].layers -|= 1;
+        if (e.layers != model.none) effects[len].layers -|= 1;
         len += 1;
     }
     b.effects = effects[0..len];
@@ -524,6 +564,26 @@ pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
 // published survivors have entities on which to install new delegates.
 pub fn publish(world: *World, b: *Bloon, sibling: bool) !void {
     if (sibling) b.zone_blocks_growth = false;
+    // FreezeImmunityRemoval.PostDegrade (132c950) rechecks the
+    // surviving children against the freeze's damage mask.
+    if (b.frozen and b.hp != 0) {
+        for (b.effects) |e| {
+            const spec = &world.data.effects[e.spec];
+            if (spec.kind != .FreezeModel or !matches(spec.name, "Ice")) continue;
+            const a = world.attack(world.data.weapons[e.weapon].attack);
+            if (b.properties(world.data.layers[b.layer]) & a.immune != 0) {
+                try clear(world, b, &.{ "Permafrost", "SharpImunity", "Shards", "Ice" });
+                // The original object stays in the zone but loses its
+                // Ice mutator. Newly created siblings enter separately.
+                if (world.process_list.slow_zones.get(b.id)) |entries| {
+                    for (entries.items) |*entry| {
+                        if (entry.zone.group & world.targets.arctic_zones != 0) entry.cleared = true;
+                    }
+                }
+                break;
+            }
+        }
+    }
     if (b.effects.len == 0 or b.hp == 0) return;
     var last_order: u64 = 0;
     var last_tick: ?u32 = null;
@@ -700,7 +760,9 @@ pub fn clear(world: *World, b: *Bloon, keys: []const []const u8) !void {
     var count: usize = 0;
     effects: for (b.effects, 0..) |e, i| {
         const spec = &world.data.effects[e.spec];
-        for (keys) |name| if (matches(spec.name, name)) {
+        // Mutable.RemoveMutatorsByKeys (1277730) uses String.Contains,
+        // so CorrosiveDot also removes Glue:CorrosiveDot.
+        for (keys) |name| if (std.mem.find(u8, spec.name, name) != null) {
             if (kept == null) {
                 kept = try world.alloc.alloc(Active, b.effects.len - 1);
                 @memcpy(kept.?[0..i], b.effects[0..i]);
@@ -790,6 +852,10 @@ test "a forwarded freeze charges only the original host" {
     ice.layers = 4;
     ice.speed = 0;
     w.data.effects = &.{ice};
+    // Freezing the parent must not block the timer on its sibling.
+    var attack = w.data.attacks[0];
+    attack.immune = 16;
+    w.data.attacks = &.{attack};
     try damage.degrade(&w, null, 0, 0, 0, 1, &.{0});
     try std.testing.expectEqual(2, w.bloons.items.len);
     const main = w.bloons.items[0].effects[0];

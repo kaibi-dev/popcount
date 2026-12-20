@@ -145,6 +145,7 @@ const Slots = struct {
     momentum: std.ArrayList(Momentum) = .empty,
     controls: std.ArrayList(supply.Pointer) = .empty,
     providers: std.ArrayList(model.Provider) = .empty,
+    arctic_zones: u64 = 0,
     zones: std.ArrayList(model.Zone) = .empty,
     allies: std.ArrayList(@import("../towers/mixture.zig").Ally) = .empty,
     forests: std.ArrayList(@import("../towers/forest.zig").Setup) = .empty,
@@ -598,6 +599,9 @@ const Slots = struct {
             s.wings.items[aircraft].delivery = trip.goal();
         }
         for (p.support.zones) |z| {
+            // PCAT stores the zone's group, not the Ice:Regular:Arctic
+            // and Ice:Regular:ArcticWind names used by PostDegrade.
+            if (p.support.ice > 0) s.arctic_zones |= @as(u64, 1) << @intCast(z.group);
             try s.zones.append(a, .{ .pos = t.pos, .air = if (z.follow) aircraft else none, .group = @as(u64, 1) << @intCast(z.group), .include = z.include, .exclude = z.exclude, .invisible = z.invisible and !t.camo, .radius = if (z.bind) t.range + z.offset else z.radius, .scale = z.scale, .grow = z.grow });
         }
         var machine: u32 = none;
@@ -1089,6 +1093,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     // World construction and slot population are cold, large routines.
     // Keep their allocation and error paths out of this caller's IR.
     var w = try @call(.never_inline, World.initBound, .{ a, data, m.catalog.caches, if (old) |source| &source.process_list else null });
+    w.targets.arctic_zones = slots.arctic_zones;
     w.cursor_active = m.cursor != null;
     for (slots.reordered.items) |group| {
         const start = group.first - data.early;
@@ -1100,6 +1105,8 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         w.factory = try source.factory.clone(a);
         w.brackets = try source.brackets.clone(a);
         w.targets.only_moabs = source.targets.only_moabs;
+        w.targets.zones = try source.targets.zones.clone(a);
+        w.targets.charges.counters = try source.targets.charges.counters.clone(a);
         @memcpy(w.collision_axes, source.collision_axes);
         w.collisions = try source.collisions.clone(a);
         w.shot_factory = try source.shot_factory.clone(a);

@@ -416,7 +416,7 @@ fn targetOffset(b: *const Bloon, layer: Layer, w: model.Weapon, a: *const model.
     if (visible and (unlimited or distance2 <= limit * limit)) return .{};
     // TargetSupplierSharedRange.GetTargets (1130850) only presents
     // segments in the merged tower grid to the shared emitter.
-    if (layer.circles.len == 0 or (a.shared and a.has(.emitters))) return null;
+    if (layer.circles.len == 0 or a.shared) return null;
     for (layer.circles) |circle| {
         const shift = b.offset(world.collisionAxis(b.layer).*, circle);
         const p = b.pos.add(shift);

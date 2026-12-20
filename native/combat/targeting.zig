@@ -180,6 +180,8 @@ const Coverage = struct {
 };
 
 pub const Frame = struct {
+    arctic_zones: u64 = 0,
+    charges: @import("../bloons/charges.zig").Pool = .{},
     only_moabs: bool = false,
     coverage: Coverage = .{},
     lanes: []Lane,
@@ -187,6 +189,7 @@ pub const Frame = struct {
     count: ?usize = null,
     segments: []const @import("seeking.zig").Bracket = &.{},
     prior_order: std.ArrayList(u32) = .empty,
+    zones: std.ArrayList(struct { owner: i64, slot: u32, count: u32 }) = .empty,
     range: Range = .{},
 
     pub fn init(a: std.mem.Allocator, lanes: usize) !Frame {

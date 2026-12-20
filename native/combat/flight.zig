@@ -299,7 +299,11 @@ pub fn select(self: Bounce, shot: *Shot, world: *const World, instant: bool) ?us
         !instant and world.brackets.items.len != 0
     else
         !instant or world.attack(shot.attack).at_target;
-    const brackets = if (use_path) world.brackets.items else null;
+    // RetargetOnContact.Retarget (ffdfe0) uses the grid from Path.Process
+    // (12af4b0). Later splits have positions but no entry in that grid.
+    const saved = world.brackets.items;
+    const count = if (instant) @min(world.targets.count orelse saved.len, saved.len) else saved.len;
+    const brackets = if (use_path) saved[0..count] else null;
     const i = closest(search, world, shot, self.minimum, self.nearest, brackets) orelse {
         if (self.expire or instant) shot.pierce = 0;
         return null;

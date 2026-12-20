@@ -1989,10 +1989,65 @@ test "a lingering effect emits at the outgoing bloon height" {
     b.altitude = 27;
     try status.attachFor(&w, &b, 0, 0, 60);
     b.elapsed += 1;
-    try status.popped(&w, &b);
+    try status.popped(&w, &b, true);
     try w.flush();
     try equal(1, w.shots.items.len);
     try equal(27, w.shots.items[0].height);
+    try expect(w.shots.items[0].hasHit(b.id));
+}
+
+test "a freeze applied after destruction leaves a layer counter on the reused object" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var freeze = status.grow_block;
+    freeze.kind = .FreezeModel;
+    freeze.name = "CryoIce:Regular:Freeze";
+    freeze.layers = 3;
+    freeze.frames = 90;
+    freeze.speed = 0;
+    freeze.cascade = true;
+    var w = try setup(arena.allocator(), &.{layer}, &.{freeze});
+    try damage.degrade(&w, null, 0, 0, 0, 1, &.{0});
+    const pool = &w.targets.charges;
+    pool.compact(&w);
+    _ = try w.factory.compact(w.alloc, &w.bloons, 0);
+    try rounds.flushBloons(&w, false);
+    var child = host;
+    child.id = 2;
+    try pool.spawn(&w, 0, child.id, null);
+    try status.attachAfterShot(&w, &child, 0, 0, 0, &attack, true);
+    try equal(3, child.effects[0].layers);
+    try equal(0, pool.counters.items.len);
+}
+
+test "ice immunity removes Arctic Wind on the old host while a new sibling enters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var freeze = status.grow_block;
+    freeze.kind = .FreezeModel;
+    freeze.name = "Ice:Regular:Freeze";
+    freeze.speed = 0;
+    var immune = layer;
+    immune.properties = 1;
+    var cold = attack;
+    cold.immune = 1;
+    var w = try setup(arena.allocator(), &.{ layer, immune }, &.{freeze});
+    w.data.attacks = &.{cold};
+    w.targets.arctic_zones = 1;
+    w.data.zones = &.{.{ .pos = .{}, .radius = 100, .group = 1, .exclude = 0, .include = 0, .invisible = false, .scale = 0.4, .grow = false }};
+    var b = host;
+    try expect(try bloon.move(&b, &w));
+    try equal(@as(f32, 0.4), b.zone_scale);
+    try status.attachFor(&w, &b, 0, 0, 60);
+    b.layer = 1;
+    var child = b;
+    child.id = 2;
+    try status.publish(&w, &b, false);
+    try status.publish(&w, &child, true);
+    try expect(try bloon.move(&b, &w));
+    try expect(try bloon.move(&child, &w));
+    try equal(@as(f32, 1), b.zone_scale);
+    try equal(@as(f32, 0.4), child.zone_scale);
 }
 
 test "a recycled bloon is visible in the previous grid at its original pool slot" {

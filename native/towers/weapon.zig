@@ -602,8 +602,6 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                 const enemy = Target.resolve(world, t) orelse return;
                 self.last_point = .{ .pos = enemy.pos, .rotation = direction(world, w, enemy.pos.add(t.offset)).rotation() };
             }
-        } else if (self.clip != 0 and self.last_point != null) {
-            target = .{ .point = self.last_point };
         }
     }
     if (!animation_done) self.had_valid_target = target != null;
@@ -661,6 +659,8 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     // BloonDistanceRateBonus.GetRate (f901e0) independently asks
     // for Close and measures Target.GetPosition, including offsets.
+    // With no live Close target the distance bonus uses rangeMax,
+    // even for a burst that overrides its next shot's position.
     var rate_point = b.pos;
     if (a.get(.rules)) |rules| for (rules.factors) |factor| {
         if (factor.kind != .distance) continue;
@@ -668,7 +668,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         close.mode = .Close;
         if (bloon.select(world, close, a, null, null)) |aim| {
             if (Target.resolve(world, aim)) |nearest| rate_point = nearest.pos.add(aim.offset);
-        }
+        } else rate_point = w.pos.add(.{ .x = factor.values[1] });
         break;
     };
     const rate = @import("timing.zig").adjust(&self.timing, world, w, a, rate_point, count, !animation_done);
@@ -1139,6 +1139,13 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // BaseEmit directly. Without markers it uses the world eject point.
     const origin = if (a.get(.attack_origin)) |q| (if (q.eject) localOrigin(world, w, a) else w.pos) else w.pos;
     var pos = if (a.has(.dispersion) and markers.len != 0) side else origin.add(side);
+    // LineProjectileEmission.Emit (f35860) obtains the unprojected
+    // marker first, then AdjustHeightInCameraSpace (1287070) projects
+    // the world position. Projecting the marker rounds differently.
+    if (a.has(.line) and eject[2] != 0) {
+        pos = origin.add((Vec{ .x = eject[0], .y = eject[1] }).rotated(mounted));
+        pos.y -= eject[2] / track.camera;
+    }
     if (circular and b.index != null and !a.flags.arc_emission)
         dir = Vec.forward(point.sub(pos).rotation());
     if (a.mount != 0 or a.bearing != 0) {
@@ -1204,6 +1211,10 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
     const point = b.pos.add(offset);
     var pos = start.pos;
     var ttl = a.duration(&world.rng);
+    // Build 27219645, Age.Process (fac0c0). PCAT 117 carries the
+    // fireball's TravelStrait lifetime but omits its shorter Age timer.
+    if (a.absolute_age and a.has(.seek) and std.mem.eql(u8, a.projectile_name, "ProjectileModel_FireballProjectile"))
+        ttl = @min(ttl, 20 * 60);
     // Aircraft spawned inside Etienne's auras extend TravelStrait
     // (101c890). The launch tick counts toward total flight.
     if (a.airborne and world.aircraft[w.air].drone.range_scale != 1) {

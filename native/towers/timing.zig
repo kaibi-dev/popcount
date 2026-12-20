@@ -16,6 +16,28 @@ pub const Combo = specs.Combo;
 pub const Streak = @import("../sim/state/towers.zig").Timing.Streak;
 pub const State = specs.State;
 
+// Zoned.Process (29ab3a0) refreshes each weapon's membership after
+// the weapon checks its rate. VagrantWeaponBehavior.GetRateBloons
+// (fbd200) therefore sees the previous pass, including pending deaths.
+pub fn sampleZone(world: *World, w: model.Weapon) !void {
+    const a = world.attack(w.attack);
+    const rules = a.get(.rules) orelse return;
+    for (rules.factors) |factor| {
+        if (factor.kind != .zone or factor.values[2] == 0) continue;
+        var count: u32 = 0;
+        for (world.bloons.items) |b| {
+            if (b.hp != 0 and b.pos.sub(w.pos).len2() <= a.reach * a.reach) count += 1;
+        }
+        for (world.targets.zones.items) |*zone| {
+            if (zone.owner == w.owner and zone.slot == w.slot) {
+                zone.count = count;
+                return;
+            }
+        }
+        try world.targets.zones.append(world.alloc, .{ .owner = w.owner, .slot = w.slot, .count = count });
+    }
+}
+
 pub fn adjust(self: *State, world: *const World, w: model.Weapon, a: *const model.Attack, point: Vec, visible: u32, started: bool) Rate {
     var seconds = a.rate;
     var changed = false;
@@ -52,18 +74,23 @@ pub fn adjust(self: *State, world: *const World, w: model.Weapon, a: *const mode
                 seconds *= 1 / (1 + v[1] * v[0] * (distance / v[1]));
             },
             .leak => {
-                var left: f32 = std.math.inf(f32);
-                var progress: f32 = 0;
-                for (world.bloons.items) |b| {
-                    if (b.hp == 0) continue;
-                    const path = world.data.paths[b.path];
-                    if (path.remaining(b.distance) >= left) continue;
-                    left = path.remaining(b.distance);
-                    // LeakDangerAttackSpeed.GetRate (fa0dc0) calls
-                    // Bloon.PercThroughMap (12f3bc0). A large target
-                    // can still be behind the spawn point when hit.
-                    progress = path.progress(b.distance);
+                // LeakDangerAttackSpeed.GetRate (fa0dc0) reads the First
+                // proxy even if an earlier weapon killed it this tick.
+                var first = world.targets.preferred(.{ .last = false, .exclude_camo = false, .exclude_moab = false });
+                // A leak can rebind the weapon between targeting passes.
+                if (world.targets.count == null) {
+                    var left: f32 = std.math.inf(f32);
+                    for (world.bloons.items, 0..) |candidate, i| {
+                        if (candidate.hp == 0) continue;
+                        const remaining = world.data.paths[candidate.path].remaining(candidate.distance);
+                        if (remaining >= left) continue;
+                        left = remaining;
+                        first = @intCast(i);
+                    }
                 }
+                if (first == model.none) continue;
+                const b = &world.bloons.items[first];
+                const progress = world.data.paths[b.path].progress(b.distance);
                 seconds /= 1 + progress * v[0];
             },
             .standoff => {
@@ -80,10 +107,9 @@ pub fn adjust(self: *State, world: *const World, w: model.Weapon, a: *const mode
                 }
                 seconds /= 1 + @max(0, v[0] - nearby * v[1]);
                 if (v[2] != 0) {
-                    var count: f32 = 0;
-                    for (world.bloons.items) |b| {
-                        if (b.hp != 0 and b.pos.sub(w.pos).len2() <= d) count += 1;
-                    }
+                    const count: f32 = for (world.targets.zones.items) |zone| {
+                        if (zone.owner == w.owner and zone.slot == w.slot) break @floatFromInt(zone.count);
+                    } else 0;
                     seconds /= 1 + @min(v[3], count * v[2]);
                 }
             },

@@ -162,6 +162,7 @@ fn reserveWave(self: *World) !Scheduled {
         const index = self.bloons.items.len - 1;
         // Spawner.Emit (12b2220) calls BloonManager.BloonSpawned (13099d0)
         // before travel can expire DamagePercentOfMax (fdbc40).
+        try self.targets.charges.spawn(self, index, b.id, null);
         try damageOnSpawn(self, index);
         const hp = self.bloons.items[index].hp;
         if (hp != event.hp) try pending.damaged.append(self.alloc, .{ .index = index, .hp = hp });
@@ -321,6 +322,7 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         }
         const winding = cycle.pending != null;
         try weapon.advance(cycle, self, @intCast(i), null);
+        if (w.marks) try @import("../towers/timing.zig").sampleZone(self, w.*);
         if (w.controller and self.timers.len != 0) if (bound) |match| match.prepareTracks(self, w.owner);
         if (!winding and cycle.pending != null) if (bound) |match| {
             // The dinosaur consumes a synced draw when Weapon.Process
@@ -417,6 +419,7 @@ fn compactBloons(world: *World) !factory_order.Remap {
     if (unique) for (world.bloons.items[first..]) |*b| {
         if (b.hp == 0 and b.tombstone_frames == 0) index.remove(b.id);
     };
+    world.targets.charges.compact(world);
     const remap = try world.factory.compact(world.alloc, &world.bloons, first);
     if (unique) {
         for (world.bloons.items[first..], first..) |*b, i| index.move(b.id, i);
@@ -432,10 +435,16 @@ pub fn flushBloons(world: *World, round_end: bool) !void {
         try world.targets.beforeFlush(world.alloc, world.factory.order(world.brackets.items.len));
     for (world.cycles) |*cycle| flight.beforeFlush(&cycle.pending_target, world);
     for (world.shots.items) |*shot| flight.beforeFlush(&shot.motion.emission_target, world);
+    // Spawner.CheckForRoundEnd (12b1a70) requests a full factory flush.
+    // Factory.Flush (1eaaa50) retains only objects created since the
+    // previous flush, instead of keeping 90% of the inactive suffix.
+    const created = world.factory.slots.items.len + world.bloons.items.len - world.factory.live -| world.factory.previous_live;
     const reuse = if (round_end)
         try world.factory.flush(world.alloc, world.bloons.items.len, true)
     else
         try world.factory.begin(world.alloc, world.tick, world.bloons.items.len);
+    if (round_end) world.factory.pool_size = @intCast(@min(world.factory.pool_size, world.bloons.items.len + created));
+    world.targets.charges.recycle(reuse, world.factory.pool_size);
     world.collisions.recycle(reuse);
     for (world.cycles) |*cycle| cycle.pending_target.recycle(reuse, world.factory.pool_size);
     for (world.shots.items) |*shot| shot.motion.emission_target.recycle(reuse, world.factory.pool_size);

@@ -77,6 +77,7 @@ pub fn create(world: *World, shot: *const Shot) !void {
     try world.process_list.register(.{ .sentry = shot.id });
     try world.sentries.append(world.alloc, .{
         .id = shot.id,
+        .pops = if (@import("std").mem.endsWith(u8, design.name, "SunAvatarMini")) try @import("temple.zig").inheritedPops(world, parent.owner) else 0,
         .next_bloon = world.next_bloon,
         .next_shot = world.next_shot,
         .slot = shot.weapon,

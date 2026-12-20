@@ -2621,6 +2621,31 @@ fn addTower(m: *sim.Match, profile: u32) !void {
     try m.abilities.bind(m, m.tower(id).?, &.{});
 }
 
+test "Temple skips a same-clock sacrifice and records the next distinct one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var profile = test_profile;
+    profile.support.category = 1;
+    var catalog = try towerCatalog(arena.allocator(), &.{profile});
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try addTower(m, 0);
+    try addTower(m, 0);
+    const tower = m.tower(1).?;
+    const spec = @import("../towers/temple.zig").Spec{ .name = "Temple", .delay = 30, .count = 3, .rules = &.{} };
+    var ids: [2]i64 = undefined;
+    try equal(0, try tower.temple.upgrade(m, tower, &spec, &ids));
+    try equal(0, tower.temple.count);
+    try equal(30, tower.temple.until);
+    m.clock = 1;
+    try equal(1, try tower.temple.upgrade(m, tower, &spec, &ids));
+    try equal(2, ids[0]);
+    try equal(1, tower.temple.count);
+    try equal(31, tower.temple.until);
+    try equal(0, try tower.temple.upgrade(m, tower, &spec, &ids));
+    try equal(1, tower.temple.count);
+}
+
 test "CTA excludes its caster, fake activates peers and yields to Homeland per recipient" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

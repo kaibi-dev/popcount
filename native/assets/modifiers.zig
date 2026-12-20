@@ -83,6 +83,12 @@ pub fn apply(a: Allocator, g: *const graph.Graph, bindings: []const Binding, bea
                 if (scope == null) scope = try editor.descendants(tower);
                 if (targets == null) targets = try csv(a, try edge.text("target"));
                 try change(&editor, tower, scope.?, b, targets.?);
+                // AbilityCooldownPercentageModModel.Mutate (15eb980)
+                // visits abilities attached by earlier knowledge nodes.
+                if (b.kind == .AddAbilityToTowerModModel) {
+                    @memset(editor.visited, 0);
+                    scope = null;
+                }
             }
         }
     }
@@ -184,7 +190,7 @@ fn addEffect(e: *Editor, shot: Record, effect: Record) !void {
 fn change(e: *Editor, t: Record, records: []const patch.Link, binding: Binding, targets: []const Text) !void {
     const m = binding.mod;
     switch (binding.kind) {
-        .AddAbilityToTowerModModel => return e.append(t, "behaviors", try m.require("abilityModel")),
+        .AddAbilityToTowerModModel => return e.append(t, "behaviors", try e.copy(try m.require("abilityModel"))),
         .TinyTornadoesModModel => return @import("knowledge_shots.zig").tornado(e, t, records, m),
         .ProjectilePierceModModel => {
             const floor = try m.int("minTier");

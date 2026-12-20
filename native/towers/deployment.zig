@@ -29,9 +29,10 @@ pub const Pattern = struct {
             if (rank > best) continue;
             for (m.towers.items) |*other| {
                 // RandomPosition.CheckPositions (11077c0) asks Map.CanPlace
-                // about the live footprint, which grows on each sacrifice.
+                // about the active footprint. The transformed spawner keeps
+                // the first Temple's exclusion radius around its origin.
                 var obstacle = m.data().shop[other.shop].shape;
-                if (other.temple.count != 0) obstacle.radius = if (other.temple.count == 1) 20 else 25;
+                if (other.temple.count != 0) obstacle.radius = if (other.temple.count == 1 or other.temple.vengeful) 20 else 25;
                 if (shape.overlaps(q.location.pos, obstacle, other.pos)) {
                     rank += 1;
                     break;

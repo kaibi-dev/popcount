@@ -19,7 +19,7 @@ pub fn offers(c: *const Compiler, t: Record, comptime source_view: bool) !Node {
         // This build repeats the 012 -> 013 Boomerang edge.
         if (!source_view) for (try result.list()) |old| if (old.get("upgrade").is(name) and old.get("tower").is(next)) continue :edges;
         const u = try c.upgrades.get(name);
-        const base = try c.selection.upgradeCost(name, c.rules.upgradeCost(try u.int("cost")));
+        const base = try c.selection.upgradeCost(c.rules, name, try u.int("cost"));
         try out.add(c.a, &result, .{
             .upgrade = name,
             .tower = next,

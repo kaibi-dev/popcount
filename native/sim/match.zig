@@ -403,6 +403,8 @@ pub const Match = struct {
         }
         if (t.mode == null or std.mem.findScalar(model.Target, p.targets, t.mode.?) == null)
             t.mode = if (p.targets.len > 0) p.targets[0] else null;
+        if (!initial and old.targets.len == 0 and std.mem.eql(u8, d.shop[t.shop].name, "MonkeyVillage") and
+            std.mem.findScalar(model.Target, p.targets, .First) != null) t.mode = .First;
         if (t.mode == .Wingmonkey and t.wing_order == 0) @import("../towers/air/wingmonkey.zig").join(m, t);
         if (p.reinforcements) |*q| t.defence.configure(q, t.pos);
         t.changed = m.tick;
@@ -560,6 +562,15 @@ pub const Match = struct {
     // Tower.CanTargetCamo (d09410) queries the Village's own behavior
     // even before its visibility zone has applied to neighboring towers.
     pub fn canTargetCamo(m: *const Match, t: *const Tower) bool {
+        if (t.temple.count != 0) {
+            for (m.profile(t).weapons) |part| {
+                const a = m.data().setup.attacks[part.attack];
+                if (a.sees_camo or a.airborne) return true;
+            }
+        }
+        // Tower.CanTargetCamo (d09410) returns true when there are no
+        // FilterInvisible dependants, including unarmed power towers.
+        if (m.data().shop[t.shop].category == 64 and m.profile(t).weapons.len == 0) return true;
         if (!std.mem.eql(u8, m.data().shop[t.shop].name, "MonkeyVillage")) {
             // Tower.CanTargetCamo (d09410) examines filters on every
             // dependent attack. Reporting a secondary attack's visibility
@@ -1244,6 +1255,10 @@ pub const Match = struct {
         // Binding groups weapon slots by owner. A secondary can reuse the
         // previous lookup; sold owners still have credit-only slots.
         var owner: ?*Tower = null;
+        for (w.economy.increases) |*bonus| {
+            const source = m.tower(bonus.source.owner) orelse continue;
+            source.earned = bonus.source.earned;
+        }
         for (w.cycles, w.data.weapons) |*cycle, slot| {
             if (owner == null or owner.?.id != slot.owner) owner = m.tower(slot.owner);
             const t = owner orelse continue;
@@ -1258,7 +1273,7 @@ pub const Match = struct {
             }
             if (Phoenix.owns(slot) and slot.air != none and Phoenix.applies(m.profile(t))) {
                 const pos = w.aircraft[slot.air].pos;
-                if (t.phoenix == null) t.phoenix = .{ .pos = pos };
+                if (t.phoenix == null) t.phoenix = .{ .pos = pos, .target = if (t.tiers[2] >= 2) null else slot.mode };
                 const child = &t.phoenix.?;
                 child.pos = pos;
                 child.damage += cycle.damage;
@@ -1291,6 +1306,10 @@ pub const Match = struct {
             if (cycle.companion.born != null and (slot.orbit != null or slot.air != none)) {
                 cycle.companion.damage += cycle.damage;
                 cycle.companion.pops += cycle.pops;
+            }
+            if (m.geraldo.ground(slot.slot)) |item| {
+                item.damage += cycle.damage;
+                item.pops += cycle.pops;
             }
             t.damage += cycle.damage;
             t.pops += cycle.pops;
@@ -1358,6 +1377,9 @@ pub const Match = struct {
         // after settling the cleared wave. The command clock keeps running.
         const auto = w.boss.event.current != none and m.lives > 0 and m.number < m.data().end;
         if (!auto) m.frame = 0;
+        // Expiring Geraldo items release their final projectile before
+        // the round clears non-persistent shots.
+        if (m.lives > 0 and m.data().geraldo != null) try m.geraldo.finish(m, w);
         var kept: usize = 0;
         for (w.shots.items) |shot| {
             const owner = w.data.weapons[shot.weapon].owner;
@@ -1414,7 +1436,6 @@ pub const Match = struct {
             }
         };
         if (m.lives > 0) {
-            if (m.data().geraldo != null) try m.geraldo.finish(m, w);
             if (m.data().powers.len != 0) @import("../powers/power_inventory.zig").finish(m);
             m.geraldo.from_xp = true;
             defer m.geraldo.from_xp = false;
@@ -1447,6 +1468,7 @@ pub const Match = struct {
             @import("../economy/economy.zig").finish(&w.economy, w);
             try m.harvest(w);
             m.abilities.finish();
+            if (m.lives > 0 and m.data().geraldo != null) try m.geraldo.finish(m, w);
             try m.passRound(w);
             m.dirty = true;
         }
@@ -1491,7 +1513,6 @@ pub const Match = struct {
                 expired = true;
             }
             if (expired) m.refresh();
-            @import("../towers/temple.zig").process(m);
             if (m.maps.events.len != 0) @import("../maps/map_events.zig").before(m);
             if (m.maps.power.due <= m.tick + 1) try @import("../maps/map_towers.zig").dispatch(&m.maps.power, m);
             if (m.maps.gizmos.due <= m.clock + 1) m.maps.gizmos.before(m);
@@ -1505,7 +1526,7 @@ pub const Match = struct {
             if (m.maps.motion.moving or rates_pending or m.pending_sacrifices.items.len != 0) limit = @min(limit, m.tick + 1);
             for (m.towers.items) |*t| {
                 if (t.heat) |heat| limit = @min(limit, m.tick +| (heat.until - m.clock - 1));
-                if (t.temple.pending) limit = @min(limit, m.tick +| (t.temple.until - m.clock - 1));
+                if (t.temple.pending) limit = @min(limit, m.tick +| (t.temple.until - m.clock));
                 if (t.opening_end > m.tick) limit = @min(limit, t.opening_end - 1);
                 if (t.vigilante.expires != 0) limit = @min(limit, m.tick +| (t.vigilante.expires - m.clock - 1));
             }
@@ -1516,6 +1537,9 @@ pub const Match = struct {
             }
             w.events = null;
             try m.harvest(w);
+            // MonkeyTemple.Process (1071df0) follows the existing weapons.
+            @import("../towers/temple.zig").process(m);
+            if (w.active and m.powers.links != 0) try @import("../powers/techbot.zig").trigger(m);
             // RotateAreaAction.PerformAction (12ccb90) appends Process
             // behind the weapons already registered at round end.
             if (m.maps.motion.moving) m.maps.motion.advance(m, .rotations);

@@ -67,7 +67,9 @@ fn direction(world: *const World, w: model.Weapon, point: Vec) Vec {
         // RotateToTarget.ApplyRotation (110ce60) can use the highest
         // throw marker. Pointer rotation has its own aiming height.
         const z: f32 = if (a.value(.turn) == 0) a.get(.aim_height) orelse 10 else 10;
-        origin.y -= z / track.camera;
+        // ToDisplaySpace (1287fa0) and ToSimulationSpace (1288140)
+        // each project the height before computing the aim vector.
+        origin.y = origin.y + w.height / track.camera - (w.height + z) / track.camera;
     }
     return point.sub(origin);
 }
@@ -470,7 +472,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     if (a.value(.shark_launcher) and (self.drag != null or self.limited_until > world.tick or
         @import("shark.zig").traveling(world, w.owner))) return;
     if (a.continuous and std.mem.eql(u8, a.attack_name, @import("temple.zig").launcher_name)) {
-        for (world.data.weapons[0..world.data.firing], 0..) |other, j| if (other.owner == w.owner and other.air != model.none and (world.cycles[j].companion.born orelse model.none) <= world.tick) return;
+        if (!@import("temple.zig").launch(world, index)) return;
     }
     if (a.getPtr(.carrier)) |cfg| if (@import("air/carrier.zig").limited(world, index, cfg.count)) return;
     if (a.get(.ward)) |ward| if (@import("abilities/ward.zig").limited(ward, world, w.owner)) return;

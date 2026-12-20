@@ -22,11 +22,26 @@ pub const Companion = struct {
     range: f32,
     camo: bool,
     index: usize,
+    item: ?*const @import("geraldo.zig").Deployment = null,
+
+    // A WindyZone has a tower identity even though it has no firing slot.
+    pub fn slots(m: *const Match) usize {
+        return if (m.world) |*w| w.data.firing + m.geraldo.units.items.len else 0;
+    }
+
+    fn ground(u: *const @import("geraldo.zig").Deployment, index: usize, range: f32, camo: bool, mode: model.Target) Companion {
+        return .{ .key = 0x100000000000000 + u.id, .parent = u.owner, .name = u.version.tower, .pos = u.pos, .damage = u.damage, .pops = u.pops, .mode = mode, .range = range, .camo = camo, .index = index, .item = u };
+    }
 
     pub fn get(m: *const Match, index: usize) ?Companion {
         const w = if (m.world) |*world| world else return null;
         if (index >= w.data.firing) return null;
         const slot = w.data.weapons[index];
+        if (m.geraldo.ground(slot.slot)) |u| {
+            const genie = u.kind == .GenieBottle;
+            const attack = w.attack(slot.attack);
+            return ground(u, index - (slot.slot - u.key), if (genie) 22 else attack.reach, genie or attack.camo, if (genie) .First else slot.mode);
+        }
         const stats = w.cycles[index].companion;
         const born = stats.born orelse return null;
         if (born > w.tick) return null;
@@ -73,8 +88,9 @@ pub const Companion = struct {
             if (swarm) child.range *= w.aircraft[slot.air].drone.range_scale;
             child.name = if (swarm) "DroneSwarmDrone" else "Drone";
         } else if (t.temple.count != 0) {
-            child.name = "SpectreA";
-            child.mode = .Circle;
+            const mode = w.data.aircraft[slot.air].mode;
+            child.name = if (mode == .FigureInfinite) "SpectreVC" else if (m.profile(t).fleet[0].count > 1) "SpectreVA" else "SpectreA";
+            child.mode = if (mode == .FigureInfinite) mode else .Circle;
             child.range = 1;
             if (w.clock >= t.temple.until) for (m.profile(t).support.buffs) |buff| {
                 if (buff.kind == .range) child.range += buff.value;
@@ -89,10 +105,17 @@ pub const Companion = struct {
         return child;
     }
 
-    pub fn find(m: *const Match, key: i64) ?Companion {
+    pub fn at(m: *const Match, index: usize) ?Companion {
         const w = if (m.world) |*world| world else return null;
-        for (0..w.data.firing) |i| {
-            const c = get(m, i) orelse continue;
+        if (index < w.data.firing) return get(m, index);
+        const u = &m.geraldo.units.items[index - w.data.firing];
+        const wind = u.version.wind orelse return null;
+        return ground(u, index, wind.range, false, .First);
+    }
+
+    pub fn find(m: *const Match, key: i64) ?Companion {
+        for (0..slots(m)) |i| {
+            const c = at(m, i) orelse continue;
             if (c.key == key) return c;
         }
         return null;

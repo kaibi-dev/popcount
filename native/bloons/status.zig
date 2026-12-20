@@ -392,7 +392,12 @@ fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forward
                 updated[i].layers = layers;
                 if (extend) {
                     updated[i].expires = start +| (old.expires -| old.start);
-                    updated[i].start = start;
+                    // A freeze forwarded in the split itself recharges the
+                    // copied layer counter (12eec30). The current countdown
+                    // stays intact, but the next direct hit can reset it to
+                    // the full duration of that charged freeze.
+                    const recharged = forwarded and spec.kind == .FreezeModel and old.layers != 0 and start == old.start;
+                    updated[i].start = if (recharged) updated[i].expires -| resolved.frames else start;
                 }
                 b.effects = updated;
             }
@@ -839,6 +844,29 @@ test "a sibling resets a cascading freeze to the time left when it split" {
     try attachFor(&w, b, 0, 0, 100);
     try std.testing.expectEqual(105, b.effects[0].expires);
     try std.testing.expectEqual(4, b.effects[0].layers);
+}
+
+test "a split hit recharges an existing freeze without extending the copied deadline" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try mutationWorld(arena.allocator());
+    var ice = grow_block;
+    ice.kind = .FreezeModel;
+    ice.name = "CryoIce:Regular:Freeze";
+    ice.speed = 0;
+    ice.cascade = true;
+    ice.layers = 3;
+    w.data.effects = &.{ice};
+    const b = &w.bloons.items[0];
+    try attachFor(&w, b, 0, 0, 90);
+    b.elapsed = 44;
+    try degrade(&w, b, false, true);
+    try applyFor(&w, b, 0, 0, 90, true);
+    try std.testing.expectEqual(90, b.effects[0].expires);
+    try std.testing.expectEqual(3, b.effects[0].layers);
+    b.elapsed = 87;
+    try attachFor(&w, b, 0, 0, 90);
+    try std.testing.expectEqual(177, b.effects[0].expires);
 }
 
 test "a forwarded freeze charges only the original host" {

@@ -86,13 +86,25 @@ fn upgrades(row: Node, m: *const sim.Match, t: *const sim.Tower, tower: decision
     }
 }
 
+// TechBot's zero-weapon selector is exposed through the ambush action.
+pub fn ambushSelector(row: Node, t: *const sim.Tower) !bool {
+    const device = t.techbot orelse return false;
+    if (device.radius <= 0) return false;
+    if (!row.get("target").is("AmbushPoints")) return error.TargetModeMismatch;
+    const targets = try row.items("targets");
+    if (targets.len != 2 or !targets[0].is("AmbushPoints") or !targets[1].is("NoAmbushPoints")) return error.TargetModesMismatch;
+    return true;
+}
+
 fn compare(row: Node, m: *const sim.Match, t: *const sim.Tower, tower: decisions.Tower, mask: Mask, cash: f64, decide: bool) !void {
     try upgrades(row, m, t, tower, mask, cash, decide);
     if (try row.read(?bool, "canSell")) |allowed| {
         if ((tower.sale >= 0) != allowed or mask.sell != (decide and allowed)) return error.SaleMaskMismatch;
         if (allowed and row.get("sellFor").exists() and tower.sale != try row.read(f32, "sellFor")) return error.SalePriceMismatch;
     }
-    if (row.get("targets").exists()) {
+    if (try ambushSelector(row, t)) {
+        if (mask.target[0] or mask.target[1] or tower.target != -1) return error.TargetMaskMismatch;
+    } else if (row.get("targets").exists()) {
         const modes = t.modesFor(m.profile(t));
         const targets = try row.items("targets");
         if (targets.len != modes.len) return error.TargetModesMismatch;
@@ -100,7 +112,7 @@ fn compare(row: Node, m: *const sim.Match, t: *const sim.Tower, tower: decisions
         if (row.has("target")) {
             const target = try row.read(?@import("../catalog/model.zig").Target, "target");
             if (tower.target != if (target) |mode| num(mode) else @as(f32, -1)) return error.TargetModeMismatch;
-            const cycle = decide and targets.len > 1 and target != null and try row.get("targets").hasString(@tagName(target.?));
+            const cycle = decide and !t.lifted and targets.len > 1 and target != null and try row.get("targets").hasString(@tagName(target.?));
             if (mask.target[0] != cycle or mask.target[1] != cycle) return error.TargetMaskMismatch;
         }
     }
@@ -114,6 +126,15 @@ fn compare(row: Node, m: *const sim.Match, t: *const sim.Tower, tower: decisions
             if (mask.level != (decide and price <= cash)) return error.LevelMaskMismatch;
         }
     }
+}
+
+// TowerInventory.IsPathTierLocked (12ea5c0) rejects the duplicate fifth
+// tier even if the bridge's per-upgrade blocked flag is false. The private
+// input call still returns a boundary. Never offer this as a policy action.
+pub fn lockedFifth(m: *const sim.Match, q: sim.Action) bool {
+    if (q.op != @backingInt(sim.Op.upgrade) or q.path >= 3) return false;
+    const t = m.tower(q.id) orelse return false;
+    return t.tiers[q.path] == 4 and m.profile(t).offer(q.path) != null and !m.tierAllowed(t.shop, q.path);
 }
 
 pub fn check(a: std.mem.Allocator, m: *const sim.Match, ids: *const Ids, state: Node, view: decisions.View, action: ?sim.Action) !void {
@@ -151,7 +172,8 @@ pub fn check(a: std.mem.Allocator, m: *const sim.Match, ids: *const Ids, state: 
         if (key >= @import("../towers/sentry.zig").key(0)) {
             // Gyrfalcon is the repositionable bottom-path pet.
             const aims = key >= Leashed.base and key < Plane.base and @mod(key - Leashed.base, 3) == 2;
-            if (towerSlot(m, key) != null or try row.flag("canSell") or try row.flag("canAim") != aims or
+            const avatar = row.get("model").is("TrueSunAvatarMini") or row.get("model").is("SunAvatarMini");
+            if (towerSlot(m, key) != null or try row.flag("canSell") != (avatar and !m.data().no_sell) or try row.flag("canAim") != aims or
                 (try row.items("upgrades")).len != 0) return error.MaskTowerMismatch;
             continue;
         }
@@ -185,6 +207,6 @@ pub fn check(a: std.mem.Allocator, m: *const sim.Match, ids: *const Ids, state: 
                 if (std.meta.eql(site.pos, q.pos)) break;
             } else return;
         }
-        _ = try @import("../offline/rollout.zig").Labels.lookup(view, q);
+        if (!lockedFifth(m, q)) _ = try @import("../offline/rollout.zig").Labels.lookup(view, q);
     }
 }

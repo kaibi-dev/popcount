@@ -705,6 +705,7 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     }
     // DistributeCash.PostDegrade (1328e30) scales the complete damage
     // result by round income before applying Syphon Funding, then Trojan.
+    if (cash != 0 and world.economy.increases.len != 0) world.economy.increase(world, slot, paid);
     try world.economy.creditPop(world, slot, spirit, if (shot) |s| s.sentry else model.none, cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier);
     var payout: f64 = 0;
     // ProjectileCreateShieldOnPop.OnBloonDegrade (ff7b20) pays for

@@ -31,6 +31,8 @@ pub const Deployment = struct {
     pos: Vec,
     height: f32,
     worth: f32,
+    damage: u64 = 0,
+    pops: u64 = 0,
     remaining: u32,
     counter: u32 = 0,
     buffs: Buffs = .{},
@@ -52,6 +54,14 @@ pub const Store = struct {
 
     pub fn find(self: *const Store, id: i64) ?*Deployment {
         for (self.units.items) |*u| if (u.id == id) return u;
+        return null;
+    }
+    pub fn ground(self: *const Store, slot: u32) ?*Deployment {
+        if (slot < 0x10000000) return null;
+        for (self.units.items) |*u| {
+            if ((slot & ~@as(u32, 63)) != u.key) continue;
+            if (u.kind == .ShootyTurret or u.kind == .GenieBottle) return u;
+        }
         return null;
     }
     fn placed(self: *const Store, name: Text) bool {

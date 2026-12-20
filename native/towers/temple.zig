@@ -6,6 +6,7 @@ const match = @import("../sim/match.zig");
 const variants = @import("variants.zig");
 const support = @import("support.zig");
 const Allocator = std.mem.Allocator;
+const World = @import("../sim/world.zig").World;
 pub const Rule = @import("../catalog/types/temple.zig").Rule;
 pub const Spec = @import("../catalog/types/temple.zig").Spec;
 
@@ -18,9 +19,10 @@ pub fn bindSpectre(world: *@import("../sim/world.zig").World, index: usize) void
     const part = world.data.weapons[index];
     const cycle = &world.cycles[index];
     if (cycle.companion.born == null) {
-        cycle.companion.born = world.tick +| (part.muted_until -| world.clock);
+        cycle.companion.born = graph.none;
         return;
     }
+    if (cycle.companion.born.? > world.tick or cycle.child == .ready) return;
     cycle.child = .absent;
     const order = world.weapon_order.slots;
     var after_main: ?usize = null;
@@ -34,8 +36,63 @@ pub fn bindSpectre(world: *@import("../sim/world.zig").World, index: usize) void
             return;
         }
         const other = world.data.weapons[slot];
-        if (other.owner == part.owner and other.slot == 0) after_main = k + 1;
+        if (other.owner == part.owner and (other.slot == 0 or
+            (other.air != graph.none and other.slot < part.slot and world.cycles[slot].companion.born != null))) after_main = k + 1;
     }
+}
+
+// The launcher emits a one-frame projectile. CreateTower.Exhausted
+// (fd4f30) registers one new aircraft, whose weapon starts next frame.
+pub fn registerLauncher(w: *World, owner: i64) !void {
+    for (w.shots.items) |shot| {
+        const parent = w.data.weapons[shot.weapon];
+        if (parent.owner != owner or shot.factory_slot == graph.none or !std.mem.eql(u8, w.attack(shot.attack).attack_name, launcher_name)) continue;
+        try w.shot_factory.carriers.append(w.alloc, .{ .owner = owner, .slot = parent.slot, .generation = parent.generation, .projectile = shot.factory_slot });
+    }
+}
+
+pub fn launch(w: *World, index: u32) bool {
+    const owner = w.data.weapons[index].owner;
+    // Each spawner gates just its own squadron.
+    var first: u32 = fleet_base;
+    for (w.data.weapons[0..index]) |other| {
+        if (other.owner == owner and std.mem.eql(u8, w.attack(other.attack).attack_name, launcher_name)) first += fleet_base;
+    }
+    var remaining: u32 = 0;
+    for (w.data.weapons[0..w.data.firing], 0..) |part, i| {
+        if (part.owner == owner and part.slot >= first and part.slot < first + fleet_base and part.air != graph.none and w.cycles[i].companion.born == graph.none) remaining += 1;
+    }
+    if (remaining == 0 or @import("air/carrier.zig").limited(w, index, remaining)) return false;
+    for (w.data.weapons[0..w.data.firing], 0..) |part, i| {
+        if (part.owner != owner or part.slot < first or part.slot >= first + fleet_base or part.air == graph.none) continue;
+        const cycle = &w.cycles[i];
+        if (cycle.companion.born != graph.none) continue;
+        cycle.companion.born = w.tick + 1;
+        cycle.ready = w.tick + 2;
+        return true;
+    }
+    return false;
+}
+
+// Tower.Initialise (d0d6c0) resets damageDealt but preserves pops.
+// The factory retires sacrificed towers and permanent children together.
+fn retire(w: *World, m: *const match.Match, owner: i64, ids: []const i64) !void {
+    const process_list = @import("../sim/process.zig");
+    var pops: std.ArrayList(u64) = .empty;
+    for (ids) |id| {
+        const t = m.tower(id).?;
+        try pops.append(w.alloc, t.pops);
+        if (t.phoenix) |bird| try pops.append(w.alloc, bird.pops);
+    }
+    const group = try w.alloc.create(process_list.RetiredFighters);
+    group.* = .{ .owner = owner, .towers = try .init(w.alloc, w.tick, pops.items), .pilots = try .init(w.alloc, w.tick, &.{}) };
+    w.process_list.retired_fighters = group;
+}
+
+pub fn inheritedPops(w: *World, owner: i64) !u64 {
+    const pool = w.process_list.retired_fighters orelse return 0;
+    if (pool.owner != owner) return 0;
+    return try pool.towers.take(w.alloc, w.tick) orelse 0;
 }
 
 // PCAT stores the aircraft and its weapons in the squadron. Rebuild
@@ -69,8 +126,16 @@ const Stage = struct {
         return true;
     }
 
+    fn priority(r: *const Rule) u8 {
+        // AddBehaviorToTowerMutator.Initialise (e14770) sorts support
+        // between stat modifiers and AddAttackTowerMutator (e143b0).
+        if (r.modifier == .range) return 1; // RangeTowerMutator (e1e570)
+        return if (r.modifier != null) 20 else if (r.support != null) 10 else 5;
+    }
+
     // ActOnSacrifice (106e1d0) inserts each accepted mutator into
-    // SortedListLite (25c0700, 25c0af0) at the equal-priority midpoint.
+    // SortedListLite at the first equal-priority midpoint, using the
+    // same half-open search as Mutable's timed mutators.
     // One AddAttack spans contiguous rules with the same cost gate.
     // Its weapons must stay in their original emission order.
     fn appendWeapons(stages: []const Stage, a: Allocator, out: *std.ArrayList(graph.Weapon)) !void {
@@ -95,13 +160,16 @@ const Stage = struct {
                 var low: usize = 0;
                 var high = groups.items.len;
                 while (low < high) {
-                    const mid = low + (high - low - 1) / 2;
+                    const mid = low + (high - low) / 2;
                     const other = groups.items[mid][0];
-                    if ((other.modifier == null) == (r.modifier == null)) {
+                    if (priority(&other) == priority(r)) {
                         low = mid;
                         break;
                     }
-                    if (other.modifier != null) low = mid + 1 else high = mid;
+                    if (priority(&other) < priority(r)) high = mid else if (mid == low) {
+                        low = high;
+                        break;
+                    } else low = mid;
                 }
                 try groups.insert(a, low, rules[start..i]);
             }
@@ -126,7 +194,10 @@ const Stage = struct {
 };
 
 pub const State = struct {
-    last: ?u32 = null,
+    // StartSacrifice (1073f00) compares elapsed to the zero-initialized
+    // lastSacrificed. OnUpgraded (10711e0) consumes runSacrifice even on
+    // this early return, so a tick-zero upgrade never collects a stage.
+    last: u32 = 0,
     until: u32 = 0,
     count: u32 = 0,
     stages: [2]Stage = undefined,
@@ -134,7 +205,7 @@ pub const State = struct {
     vengeful: bool = false,
 
     pub fn upgrade(self: *State, m: *match.Match, t: *const match.Tower, spec: *const Spec, ids: []i64) !usize {
-        const fresh = self.count == 0 or !std.mem.eql(u8, spec.name, self.stages[self.count - 1].spec.name);
+        const fresh = if (m.profile(t).temple) |prev| !std.mem.eql(u8, spec.name, prev.name) else true;
         var n: usize = 0;
         if (fresh and self.last != m.clock) {
             if (self.count >= self.stages.len) return error.InvalidTemple;
@@ -156,6 +227,7 @@ pub const State = struct {
                 n += 1;
             }
             if (m.world) |*w| {
+                if (n != 0) try retire(w, m, t.id, ids[0..n]);
                 var i: usize = 0;
                 while (i < w.sentries.items.len) {
                     const unit = w.sentries.items[i];
@@ -173,7 +245,7 @@ pub const State = struct {
                 self.pending = partners(m, t.shop, ids[0..n]) != null;
             }
         }
-        if (fresh) self.until = (self.last orelse m.clock) +| spec.delay;
+        if (fresh) self.until = self.last +| spec.delay;
         return n;
     }
 
@@ -260,9 +332,9 @@ pub fn process(m: *match.Match) void {
     while (i < m.towers.items.len) {
         const t = &m.towers.items[i];
         i += 1;
-        if (!t.temple.pending or t.temple.until > m.clock + 1) continue;
+        if (!t.temple.pending or t.temple.until > m.clock) continue;
         t.temple.pending = false;
-        t.temple.until = m.clock +| 1 +| m.profile(t).temple.?.transformation;
+        t.temple.until = m.clock +| m.profile(t).temple.?.transformation;
         m.dirty = true;
         const ids = partners(m, t.shop, &.{}) orelse continue;
         const id = t.id;

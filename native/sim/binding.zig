@@ -21,6 +21,15 @@ const variants = @import("../towers/variants.zig");
 const ability = @import("../towers/abilities/ability.zig");
 const support = @import("../towers/support.zig");
 
+fn providerFor(a: Allocator, map: anytype, t: *const Tower) !*@import("state/economy.zig").Economy.Provider {
+    const entry = try map.getOrPut(a, t.id);
+    if (!entry.found_existing) {
+        entry.value_ptr.* = try a.create(@import("state/economy.zig").Economy.Provider);
+        entry.value_ptr.*.* = .{ .owner = t.id, .earned = @floatCast(t.earned) };
+    }
+    return entry.value_ptr.*;
+}
+
 noinline fn farmSchedule(m: *const Match, a: Allocator, old: ?*const World, spec: *money.Input) !void {
     var accounts: std.ArrayList(money.Account) = .empty;
     var balances: std.ArrayList(money.Balance) = .empty;
@@ -186,6 +195,7 @@ const Slots = struct {
         // AirUnit.Attatched (100c7d0) copies the parent transform. An
         // existing plane keeps its live transform across a rebind below.
         if (setup.plane != null) setup.initial.height = if (t.temple.count != 0) 250 else t.terrain.height;
+        if (setup.plane != null and t.temple.count != 0) setup.initial.angle = 0;
         var previous_order: u64 = 0;
         if (old) |index| {
             const prior = s.source.?;
@@ -325,7 +335,7 @@ const Slots = struct {
                 .owner = t.id,
                 .attack = attack,
                 .gate = part.gate,
-                .controller = i == 0,
+                .controller = if (item != null and item.?.kind == .GenieBottle) i + 1 == unit.weapons.len else i == 0,
                 .mode = part.priority orelse mode,
                 .pos = pos,
                 .air = wing_id,
@@ -334,8 +344,8 @@ const Slots = struct {
                 .muted_until = s.m.abilities.shutoff(t.id),
                 // AbilityCreateTower.Activate (1121710) places the
                 // air-based orbit at Z 250 independently of terrain.
-                .height = if (unit.orbit != null) 250 else height + unit.height,
-                .income = t.pop * s.income,
+                .height = if (unit.orbit != null) 250 else if (item != null and item.?.kind == .ShootyTurret) height else height + unit.height,
+                .income = s.income,
                 .ready = if (part.starting > 0) s.m.tick +| part.starting else 0,
             });
         }
@@ -405,16 +415,17 @@ const Slots = struct {
         if (t.paragon != null) {
             effects = try support.effectsFor(s.m, t);
         } else {
+            try t.temple.transform(false, &effects);
             if (t.temple.count != 0) {
                 const scale = try temple.childEffects(s.m, t, &effects);
                 if (scale != 0) try effects.add(.range, scale);
             }
-            try t.temple.transform(false, &effects);
             if (t.trade.rate != 1) try effects.add(.rate, t.trade.rate);
         }
         const spectre = t.temple.count != 0;
         var base: u32 = temple.fleet_base;
-        for (s.m.profile(t).fleet) |unit| {
+        for (s.m.profile(t).fleet, 0..) |unit, group| {
+            if (spectre) base = temple.fleet_base * @as(u32, @intCast(group + 1));
             for (0..unit.count) |j| {
                 const old = s.previous(t, base, unit.reset);
                 const id = try s.wing(t, unit.aircraft, unit.mode, if (spectre) 0 else 1 + @as(u32, @intCast(j)) * unit.interval, old);
@@ -426,8 +437,8 @@ const Slots = struct {
                     const id_attack = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{ .spectre = spectre }, effects.slice());
                     // CheckTempleCanFire (f93d40) suppresses the attack,
                     // leaving an existing AirUnit free to keep moving.
-                    const muted = if (spectre) t.temple.until +| @as(u32, @intFromBool(old == null)) else 0;
-                    try s.list.append(s.alloc, .{ .slot = slot, .generation = t.generation, .owner = t.id, .attack = id_attack, .muted_until = muted, .not_before = if (t.paragon) |par| par.ready else 0, .gate = part.gate, .controller = i == 0, .mode = part.priority orelse if (p.sync_priority) t.mode orelse unit.mode else unit.mode, .pos = t.pos, .air = id, .height = t.terrain.height, .income = t.pop * s.income, .ready = 0 });
+                    const muted = if (spectre) t.temple.until +| @as(u32, @intFromBool(old == null or t.temple.pending)) else 0;
+                    try s.list.append(s.alloc, .{ .slot = slot, .generation = t.generation, .owner = t.id, .attack = id_attack, .muted_until = muted, .not_before = if (t.paragon) |par| par.ready else 0, .gate = part.gate, .controller = i == 0, .mode = part.priority orelse if (p.sync_priority) t.mode orelse unit.mode else unit.mode, .pos = t.pos, .air = id, .height = t.terrain.height, .income = s.income, .ready = 0 });
                 }
                 base += 64;
             }
@@ -473,6 +484,18 @@ const Slots = struct {
                 try @import("../towers/handler.zig").scale(cfg, cfg.spec(path).?, &t.handler.?.pets[path].?, &effects);
             }
             for (q.group, 0..) |part, i| {
+                const original = effects.count;
+                defer effects.count = original;
+                if (q.once and s.m.team.unique > 0 and t.paragon == null) {
+                    // RateMultiplierPerTower (1265050) acts on the one-shot
+                    // weapon's sentinel rate. PCAT 117 can carry that sentinel
+                    // with Veteran Monkey Training already subtracted.
+                    const sentinel: f32 = 99_999;
+                    const rate = data.attacks[part.attack].rate;
+                    if (rate == sentinel - sentinel * 0.03) try effects.add(.rateDivisor, rate / sentinel);
+                    const bonus = @as(f32, @floatFromInt(s.m.team.unique)) * s.m.data().knowledge.?.unique_bonus;
+                    try effects.add(.rateDivisor, 1 + bonus);
+                }
                 const key = r.key + @as(u32, @intCast(i));
                 const prior = s.previous(t, key, false) orelse none;
                 if (prior != none) s.map[prior] = @intCast(s.list.items.len);
@@ -486,7 +509,7 @@ const Slots = struct {
                     .pos = t.pos,
                     .height = t.terrain.height,
                     .mode = if (q.replace or data.attacks[part.attack].has(.scrap)) t.mode orelse part.mode else part.mode,
-                    .income = s.income * t.pop,
+                    .income = s.income,
                     .ready = r.created +| part.starting,
                     .muted_until = resume_at,
                     .marks = s.m.profile(t).marks,
@@ -510,7 +533,7 @@ const Slots = struct {
             if (prior != none) s.map[prior] = @intCast(s.list.items.len);
             try s.prior.append(s.alloc, prior);
             const id = try s.m.bank.derive(s.m.storage.allocator(), s.m.data().setup.attacks, part.attack, .{}, effects.slice());
-            try s.list.append(s.alloc, .{ .owner = t.id, .slot = key, .generation = t.generation, .attack = id, .gate = part.gate, .pos = t.pos, .height = t.terrain.height, .mode = part.priority orelse mode, .income = s.income * t.pop, .ready = s.m.tick +| part.starting, .muted_until = s.m.abilities.paused(t.id, false) });
+            try s.list.append(s.alloc, .{ .owner = t.id, .slot = key, .generation = t.generation, .attack = id, .gate = part.gate, .pos = t.pos, .height = t.terrain.height, .mode = part.priority orelse mode, .income = s.income, .ready = s.m.tick +| part.starting, .muted_until = s.m.abilities.paused(t.id, false) });
         }
     }
 
@@ -636,6 +659,7 @@ const Slots = struct {
         };
         if (t.weapon_order.len != 0 and t.weapon_order.len == p.weapons.len)
             try s.reordered.append(a, .{ .first = @intCast(s.list.items.len), .slots = t.weapon_order });
+        var squadron_index: usize = 0;
         for (p.weapons, 0..) |normal, i| {
             var part = normal;
             if (t.focus and i == 0) if (p.sky) |cfg| {
@@ -643,11 +667,16 @@ const Slots = struct {
             };
             const attack = &input.attacks[part.attack];
             if (t.temple.count != 0 and attack.airborne) {
-                if (p.fleet.len == 0) return error.InvalidTemple;
-                const launch = try temple.launcher(s.m, p.fleet[0].interval);
-                const old = s.previous(t, @intCast(i), false) orelse none;
+                if (squadron_index >= p.fleet.len) return error.InvalidTemple;
+                const squadron_spec = p.fleet[squadron_index];
+                squadron_index += 1;
+                const launch_slot: u32 = @intCast(i);
+                var interval: f32 = @floatFromInt(squadron_spec.interval);
+                if (s.m.team.unique > 0) interval /= 1 + @as(f32, @floatFromInt(s.m.team.unique)) * s.m.data().knowledge.?.unique_bonus;
+                const launch = try temple.launcher(s.m, @intFromFloat(@round(interval)));
+                const old = s.previous(t, launch_slot, false) orelse none;
                 try s.prior.append(a, if (old != none and s.source.?.data.weapons[old].attack == launch) old else none);
-                try s.list.append(a, .{ .owner = t.id, .generation = t.generation, .slot = @intCast(i), .attack = launch, .pos = t.pos, .height = t.terrain.height, .mode = .First, .income = t.pop * s.income, .ready = 0, .muted_until = t.temple.until });
+                try s.list.append(a, .{ .owner = t.id, .generation = t.generation, .slot = launch_slot, .attack = launch, .pos = t.pos, .height = t.terrain.height, .mode = .First, .income = s.income, .ready = 0, .muted_until = t.temple.until +| @as(u32, @intFromBool(t.temple.pending)) });
                 continue;
             }
             if ((attack.airborne and aircraft == none) or attack.has(.undead) and grave == none or
@@ -661,7 +690,7 @@ const Slots = struct {
             var pos = t.pos;
             var height = t.terrain.height;
             if (t.terrain.water) height += p.support.water_height;
-            var muted = if ((t.lifted and !t.passenger) or t.transform_at != 0) none else @max(t.temple.until, s.m.abilities.paused(t.id, false));
+            var muted = if ((t.lifted and !t.passenger) or t.transform_at != 0) none else @max(t.temple.until +| @as(u32, @intFromBool(t.temple.pending and i != 0)), s.m.abilities.paused(t.id, false));
             var nest: ?@import("../towers/falcon.zig").Nest = null;
             if (p.handler) |*cfg| if (i < cfg.pets.len) {
                 const spec = &cfg.pets[i];
@@ -689,10 +718,13 @@ const Slots = struct {
             }
             if (t.temple.count != 0 and attack.value(.sentries).len != 0) {
                 var avatar: variants.Effects = .{};
-                const bonus = try temple.childEffects(s.m, t, &avatar);
                 const child_id = attack.value(.sentries)[0].attack;
-                const reach = input.attacks[child_id].reach;
-                change.avatar = try s.m.bank.derive(s.m.storage.allocator(), input.attacks, child_id, .{ .local = reach + reach * bonus }, avatar.slice());
+                // TCBOOMutator (15847a0) checks attack names recursively,
+                // including the summoned avatar's own primary weapon.
+                try t.temple.transform(std.mem.eql(u8, input.attacks[child_id].attack_name, "AttackModel_Attack_"), &avatar);
+                const bonus = try temple.childEffects(s.m, t, &avatar);
+                if (bonus != 0) try avatar.add(.range, bonus);
+                change.avatar = try s.m.bank.derive(s.m.storage.allocator(), input.attacks, child_id, .{}, avatar.slice());
             }
             const derived = try s.m.bank.derive(s.m.storage.allocator(), input.attacks, part.attack, change, effects.slice());
             // A merge upgrades the live pet. Keep an outstanding throw
@@ -747,7 +779,7 @@ const Slots = struct {
                 .mode = part.priority orelse t.mode orelse .First,
                 .pos = pos,
                 .height = height,
-                .income = s.income * t.pop,
+                .income = s.income,
                 .control = if (attack.value(.turn) > 0 or attack.has(.supply)) try s.pointer(t, key) else none,
                 .momentum = mom,
                 .marks = p.marks,
@@ -829,7 +861,6 @@ const Slots = struct {
             }
         }
         if (t) |current| {
-            item.income *= current.pop;
             item.mode = current.mode orelse item.mode;
             for (s.list.items) |q| if (q.owner == current.id and q.controller) {
                 item.momentum = q.momentum;
@@ -987,7 +1018,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     data.paths = paths;
     if (number - d.start < d.rounds.len) {
         const round = d.rounds[number - d.start];
-        data.pop_income = round.income * m.powers.cash_factor;
+        data.pop_income = round.income * m.powers.popScale();
         data.economy.reward = round.reward;
         if (m.ready_for_round or (m.active and m.maps.reroute)) {
             // A boss can start another wave within the same start command.
@@ -1136,7 +1167,8 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         w.data.layers = try a.dupe(model.Layer, previous.data.layers);
     };
     try @import("../towers/air/door_gunner.zig").bind(m, &w, slots.list.items[0..data.firing]);
-    w.map_speed = m.maps.gizmos.speed * m.powers.bloon_speed;
+    w.map_speed = m.maps.gizmos.speed;
+    try m.powers.slowBloons(a, &w.data);
     w.map_counters = m.maps.fire.counters;
     if (m.maps.power.chip != null) w.map_power = &m.maps.power;
     if (m.maps.power.device) |*actor| if (actor.slot != none) {
@@ -1154,6 +1186,27 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     w.primordial = m.primordial;
     w.variants = m.bank.values.items;
     w.economy.production = production;
+    var increases: std.ArrayList(@import("state/economy.zig").Economy.CashIncrease) = .empty;
+    const Provider = @import("state/economy.zig").Economy.Provider;
+    var providers_by_id: std.AutoHashMapUnmanaged(i64, *Provider) = .empty;
+    for (m.towers.items) |*t| {
+        if (t.pop == 1) continue;
+        const own = m.profile(t).support.cash;
+        if (own != 0) try increases.append(a, .{ .target = t.id, .source = try providerFor(a, &providers_by_id, t), .multiplier = own });
+        const selected = support.Selection.choose(m, t);
+        if (selected.failure) |err| return err;
+        for (selected.items[0..selected.count]) |buff| {
+            if (buff.kind != .pop) continue;
+            providers: for (m.towers.items) |*provider| {
+                for (m.profile(provider).support.buffs) |*b| {
+                    if (b != buff) continue;
+                    try increases.append(a, .{ .target = t.id, .source = try providerFor(a, &providers_by_id, provider), .multiplier = b.value });
+                    break :providers;
+                }
+            }
+        }
+    }
+    w.economy.increases = increases.items;
     for (m.towers.items) |*t| if (m.profile(t).support.resistance) |r| {
         if (w.resistance == null or r.chance > w.resistance.?.chance) w.resistance = r;
     };
@@ -1216,6 +1269,10 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         const t = m.tower(part.owner) orelse continue;
         if (t.temple.count != 0) {
             temple.bindSpectre(&w, i);
+            continue;
+        }
+        if (m.geraldo.ground(part.slot) != null and w.cycles[i].companion.born == null) {
+            w.cycles[i].companion.born = w.tick;
             continue;
         }
         if (w.cycles[i].companion.born != null) continue;

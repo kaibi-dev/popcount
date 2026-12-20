@@ -286,12 +286,24 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             if (try @import("../towers/air/drones.zig").initialize(self, i)) continue;
         }
         const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or (w.slot == 0 and self.data.aircraft[w.air].hover != null) or self.attack(w.attack).has(.rotate_air_unit));
+        if (path_controller and (cycle.companion.born orelse 0) > self.tick) continue;
 
-        defer if (path_controller and (cycle.child == .absent or cycle.companion.born == null)) air.advance(&self.aircraft[w.air], self, w.*);
+        defer if (path_controller and (cycle.child == .absent or cycle.companion.born == null)) {
+            air.advance(&self.aircraft[w.air], self, w.*);
+            if (self.gunners.len != 0 and @import("../towers/air/door_gunner.zig").controls(self, w.air)) {
+                @import("../towers/air/door_gunner.zig").follow(self, w.air);
+                @import("../towers/air/redeploy.zig").move(self, w.air);
+            }
+        };
         // TowerCreateTower registers the permanent flyer during the
         // first pass. Mid-round purchases already have a process slot.
         const new_spectre = path_controller and cycle.companion.born == self.tick and
             w.slot >= @import("../towers/temple.zig").fleet_base and w.slot < @import("../towers/subtower.zig").Phoenix.slot;
+        if (new_spectre) {
+            const temple = @import("../towers/temple.zig");
+            try temple.registerLauncher(self, w.owner);
+            cycle.companion.pops = try temple.inheritedPops(self, w.owner);
+        }
         const dark_phoenix = w.orbit != null and self.attack(w.attack).value(.magus) == .phoenix;
         if (cycle.child != .absent or new_spectre or dark_phoenix or (w.air != model.none and self.data.aircraft[w.air].circle != null and
             @import("../towers/subtower.zig").Phoenix.owns(w.*)))

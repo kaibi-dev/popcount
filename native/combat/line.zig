@@ -17,10 +17,13 @@ pub fn emit(self: *State, world: *World, line: Line, shot: *Shot, origin: Vec, t
         shot.pos = target;
         length = line.from_target;
     } else if (line.to_target) {
-        length = @sqrt(origin.sub(target).len2());
+        // LineProjectileEmission.Emit (f35860) measures the pointer
+        // distance from the projected eject position.
+        length = @sqrt((if (line.tower_rotation) shot.pos else origin).sub(target).len2());
         if (line.speed > 0) {
             self.target_magnitude = length;
-            length = @max(0, self.magnitude);
+            // Process (f37590) starts at -1 until the first target.
+            length = self.magnitude;
         }
     }
     const norm = @sqrt(shot.dir.len2());
@@ -66,6 +69,7 @@ pub fn emit(self: *State, world: *World, line: Line, shot: *Shot, origin: Vec, t
     }
     if (line.end != model.none and (shot.pierce != 0 or !line.shared)) {
         var child = impact(world, shot, line.end, end);
+        child.height = shot.height;
         if (line.shared) child.pierce = shot.pierce;
         try world.queueShot(child);
     }

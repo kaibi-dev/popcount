@@ -136,14 +136,17 @@ pub const Selection = struct {
         if (bonus != 0) try out.put(a, commerce, "sell", try commerce.value(f32, "sell", 0) + bonus);
     }
 
-    pub fn upgradeCost(s: *const Selection, name: Text, initial: i32) !i32 {
+    pub fn upgradeCost(s: *const Selection, settings: *const rules.Rules, name: Text, initial: i32) !i32 {
+        // UpgradeCostModModel.Mutate (1497da0) subtracts a truncated
+        // percentage of the model cost. Difficulty contributes its own
+        // delta from the original cost, independent of that reduction.
         var price = initial;
         for (s.upgrades.items) |m| {
             if (!m.value("upgradeName").is(name)) continue;
             const fraction = @as(f32, @floatFromInt(price)) * try m.number("percentageReduced");
             price -= @as(i32, @intFromFloat(fraction)) + try m.int("amountReduced");
         }
-        return price;
+        return settings.upgradeCost(initial) + (price - initial);
     }
 
     pub fn cost(s: *const Selection, name: Text, raw: f32) !i32 {

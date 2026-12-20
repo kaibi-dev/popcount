@@ -254,7 +254,9 @@ fn goalFor(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) Vec 
         return s.points[self.waypoint];
     }
     if (s.mode == .LockInPlace and s.points.len != 0) return s.points[0];
-    return world.data.economy.cursor orelse self.pos;
+    // FindFollowTouchDestination (1056000) resumes the pad's initial
+    // touch point when EndCustomMovement releases a Door Gunner trip.
+    return world.data.economy.cursor orelse if (s.mode == .FollowTouch) w.pos else self.pos;
 }
 
 fn repulsion(self: State, world: *const World, index: u32, h: Heli) Vec {

@@ -569,6 +569,8 @@ fn shotRows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, s
     const shot_z = try hasHeight(shots);
     if (level == .internal and shots.len != 0 and !shot_z) return error.MissingHeightEvidence;
     var shot_count = view.shot_count;
+    const powers = @import("../powers/power_inventory.zig");
+    for (world.economy.pickups.items) |p| shot_count += @intFromBool(p.owner == powers.owner and p.drop != null and p.projectile != null);
     if (world.dragging) for (world.cycles[0..world.data.firing]) |*cycle| {
         shot_count += @intFromBool(cycle.latch != null);
     };
@@ -599,6 +601,12 @@ fn shotRows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, s
         const owner = if (q.tower == 0xffffffff) blk: {
             if (q.x == 0 and q.y == 0) continue;
             if (try s.symbols.observed(q.name) == s.symbols.prep) break :blk @as(i64, -1);
+            for (m.data().powers) |power| {
+                if (power.kind == .CashDrop and try s.symbols.observed(q.name) == try s.symbols.intern(powers.collectable)) break :blk powers.owner;
+                if (!power.kind.track()) continue;
+                if (try s.symbols.observed(q.name) == try s.symbols.simulated(world, power.attack.?, "projectile"))
+                    break :blk @import("../powers/power_inventory.zig").owner;
+            }
             if (q.id) |id| if (!s.sentry_shots.previous.contains(id) and try s.symbols.observed(q.name) == s.symbols.explosion) {
                 break :blk try s.sentry_shots.explosion(&s.retired, id);
             };
@@ -636,7 +644,7 @@ fn shotRows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, s
     }
     var next = active;
     for (world.economy.pickups.items) |pickup| {
-        if (pickup.trap == null or pickup.drop != null) continue; // Farm and supply shots are in the projectile factory.
+        if (pickup.owner != powers.owner and (pickup.trap == null or pickup.drop != null)) continue; // Farm and supply shots are in the projectile factory.
         const full = pickup.projectile orelse continue;
         if (models and full.model.name.len == 0) return error.MissingProjectileName;
         simulated[next] = .{ .id = full.id, .name = if (models) try s.symbols.intern(full.model.name) else 0, .tower = pickup.owner, .pierce = full.model.pierce, .x = pickup.pos.x, .y = pickup.pos.y, .z = if (shot_z) pickup.start_z else 0 };
@@ -835,8 +843,9 @@ pub const Stream = struct {
                         if (s.child_evidence == true) if (fire.companion != @import("../catalog/model.zig").none) {
                             f.owner = (Companion.get(m, fire.companion) orelse return error.MissingCompanion).key;
                         };
-                        if (s.child_evidence == true) for (w.data.weapons[0..w.data.firing]) |*weapon| {
+                        if (s.child_evidence == true) for (w.data.weapons[0..w.data.firing], 0..) |*weapon, slot| {
                             if (weapon.owner != fire.owner or weapon.attack != fire.attack) continue;
+                            if (m.geraldo.ground(weapon.slot) != null) f.owner = (Companion.get(m, slot) orelse return error.MissingCompanion).key;
                             if (Leashed.get(m, weapon)) |child| f.owner = child.key;
                             break;
                         };
@@ -935,8 +944,8 @@ pub const Stream = struct {
             if (!found) return error.MissingOrbit;
         }
         var companions: usize = 0;
-        for (0..world.data.firing) |i| {
-            const c = Companion.get(m, i) orelse continue;
+        for (0..Companion.slots(m)) |i| {
+            const c = Companion.at(m, i) orelse continue;
             if (c.index != i) continue;
             for (observed) |row| {
                 if (!std.mem.eql(u8, row.model, c.name) or ids.get(row.parent) != c.parent) continue;
@@ -1004,7 +1013,7 @@ pub const Stream = struct {
                     break;
                 }
             }
-            if (!std.mem.startsWith(u8, child.model, "Sentry") and !std.mem.eql(u8, child.model, "SunAvatarMini")) continue;
+            if (!std.mem.startsWith(u8, child.model, "Sentry") and !std.mem.eql(u8, child.model, "SunAvatarMini") and !std.mem.eql(u8, child.model, "TrueSunAvatarMini")) continue;
             const parent = ids.get(child.parent) orelse return error.UnknownSentryParent;
             const bound = ids.get(child.id);
             if (s.retired.contains(child.id)) return error.ReusedSentryId;
@@ -1038,7 +1047,7 @@ pub const Stream = struct {
         }
         for (units, matched) |unit, ok| {
             const name = world.attack(unit.spawner).value(.sentries)[unit.choice].name;
-            if (!ok and (std.mem.startsWith(u8, name, "Sentry") or std.mem.eql(u8, name, "SunAvatarMini"))) return error.SentryCountMismatch;
+            if (!ok and (std.mem.startsWith(u8, name, "Sentry") or std.mem.eql(u8, name, "SunAvatarMini") or std.mem.eql(u8, name, "TrueSunAvatarMini"))) return error.SentryCountMismatch;
         }
         for (seen) |ok| if (!ok) return error.WardCountMismatch;
         if (companions != 0) return error.CompanionCountMismatch;
@@ -1046,7 +1055,9 @@ pub const Stream = struct {
         var it = ids.iterator();
         while (it.next()) |entry| {
             const key = entry.value_ptr.*;
-            if (key < sentry.key(0)) continue;
+            // CheckTCBOO destroys both partners during the round. Their
+            // in-flight projectiles keep their original identity.
+            if (key < sentry.key(0) and (key <= 0 or key >= m.next_id or m.tower(key) != null)) continue;
             if (key >= Companion.base) {
                 if (Companion.find(m, key) != null) continue;
             } else if (key >= wards.Ward.base) {

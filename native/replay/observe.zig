@@ -176,7 +176,7 @@ pub fn phoenixTower(m: *const Match, t: *const @import("../sim/match.zig").Tower
         .worth = 0,
         .sellFor = 0,
         .canSell = false,
-        .range = if (ball) 9_999_999 else m.profile(t).range,
+        .range = if (ball) 9_999_999 else if (child.summoned == null) 50 else m.profile(t).range,
         .camo = m.canTargetCamo(t),
         .damageDealt = child.damage,
         .pops = child.pops,

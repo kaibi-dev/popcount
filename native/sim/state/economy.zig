@@ -6,6 +6,7 @@ const Balance = @import("../../catalog/types/economy.zig").Balance;
 const max_entities = @import("../../catalog/model.zig").max_entities;
 const World = @import("../world.zig").World;
 const std = @import("std");
+pub const power_owner: i64 = -3;
 
 // Tower.AddPoppedCash (d08c40) accumulates in float across weapons.
 // Simulation.UpdateStagedCash (bfc570) widens each tower subtotal before
@@ -33,6 +34,9 @@ pub const Staged = struct {
 
 pub const Economy = struct {
     pub const Production = struct { account: usize, slot: u32, bonus: f32 };
+    pub const Provider = struct { owner: i64, earned: f32 };
+    pub const CashIncrease = struct { target: i64, source: *Provider, multiplier: f32 };
+    increases: []CashIncrease = &.{},
     production: []const Production = &.{},
     staging: bool = false,
     staged: Staged = .{},
@@ -64,10 +68,23 @@ pub const Economy = struct {
         return self.creditPop(world, slot, false, none, amount);
     }
 
+    // CashIncrease.OnBloonDamaged (1030eb0) pays each support provider
+    // separately, outside the damaging tower's staged pop subtotal.
+    pub fn increase(self: *Economy, world: *World, slot: u32, paid: u32) void {
+        const weapon = world.data.weapons[slot];
+        if (weapon.sold or paid == 0) return;
+        for (self.increases) |*bonus| {
+            if (bonus.target != weapon.owner) continue;
+            const extra = @as(f32, @floatFromInt(paid)) * world.data.pop_income * bonus.multiplier * world.data.economy.multiplier;
+            self.receive(world, extra);
+            bonus.source.earned += extra;
+        }
+    }
+
     pub fn creditPop(self: *Economy, world: *World, slot: u32, spirit: bool, sentry: u32, amount: f32) !void {
         if (amount == 0) return;
         const weapon = world.data.weapons[slot];
-        if (!self.staging or weapon.sold or weapon.owner == 0) return self.receive(world, amount);
+        if (!self.staging or weapon.sold or weapon.owner == 0 or weapon.owner == power_owner) return self.receive(world, amount);
         // Carrier planes and orbiting children forward damage credit to their
         // parent, but each child tower owns a separate Tower.AddPoppedCash
         // (d08c40) float subtotal during Simulation.UpdateStagedCash (bfc570).
@@ -78,7 +95,9 @@ pub const Economy = struct {
             plane.key
         else if (weapon.orbit != null and world.magus != null and world.magus.?.owner == weapon.owner)
             -0x200000000 - weapon.owner
-        else if (spirit or (world.cycles[slot].companion.born != null and (weapon.orbit != null or air != none)))
+        else if (air != none and world.cycles[slot].companion.born != null)
+            -1 - @as(i64, air)
+        else if (spirit or (world.cycles[slot].companion.born != null and weapon.orbit != null))
             -0x100000000 - @as(i64, slot)
         else if (air < world.data.aircraft.len and world.data.aircraft[air].circle != null)
             -1 - @as(i64, air)

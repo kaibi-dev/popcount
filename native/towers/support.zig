@@ -214,7 +214,7 @@ test "a newly registered rate zone precedes later weapons on its first tick" {
     try std.testing.expect(pendingRate(&source, &mortar, 0));
 }
 
-const Selection = struct {
+pub const Selection = struct {
     count: usize = 0,
     items: [@typeInfo(@FieldType(variants.Effects, "items")).array.len]*const Buff = undefined,
     failure: ?error{ OutOfMemory, TooManyMutators } = null,
@@ -238,7 +238,7 @@ const Selection = struct {
         return low;
     }
 
-    fn choose(m: *const Match, t: *const Tower) Selection {
+    pub fn choose(m: *const Match, t: *const Tower) Selection {
         var result: Selection = .{};
         if (!m.has_buffs) return result;
         const category = m.profile(t).support.category;

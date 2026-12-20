@@ -138,7 +138,7 @@ pub fn populate(a: Allocator, g: *const graph.Graph, setup: *@import("preset.zig
         if (t.truth("paragonUpgrade") and try c.roster.unlocked(try (try t.require("paragonUpgrade")).text("upgrade"))) {
             const edge = try t.require("paragonUpgrade");
             const name = try edge.text("upgrade");
-            const base = try c.selection.upgradeCost(name, c.rules.upgradeCost(try (try c.upgrades.get(name)).int("cost")));
+            const base = try c.selection.upgradeCost(c.rules, name, try (try c.upgrades.get(name)).int("cost"));
             const family = try t.text("baseId");
             const target = try edge.text("tower");
             const entry = paragons.get(family);

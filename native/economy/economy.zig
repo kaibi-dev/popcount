@@ -91,7 +91,7 @@ const heights = [_]f32{
 // ArriveAtTarget.Process (face00) interpolates Z with the travel curve.
 // HeightOffsetProjectile.Process (fe6af0) samples the raw time fraction.
 fn pickupHeight(p: *const Pickup, input: *const Input) f32 {
-    if (p.trap != null or p.drop != null or p.age == 0) return p.start_z;
+    if (p.trap != null or p.drop != null or p.age == 0 or p.seeking != 0) return p.start_z;
     const arrival = input.farms[p.farm].arrival orelse return p.start_z;
     const t = fraction(p);
     const z = p.start_z + (p.end_z - p.start_z) * arrival.progress(t);
@@ -123,6 +123,7 @@ fn advancePickup(p: *Pickup, input: *const Input) ?f32 {
         break :blk @import("../towers/trap.zig").Collection{ .delay = farm.delay, .duration = farm.duration, .collect = farm.collect, .salvage = farm.salvage };
     };
     p.age += 1;
+    if (p.seeking != 0 and p.age == 1 and p.target == null) return null;
     if (p.target == null) {
         const t = fraction(p);
         if (p.seeking == 0 and p.drop == null and p.trap == null) p.pos = p.start.add(p.end.sub(p.start).scaled(input.farms[p.farm].arrival.?.progress(t)));
@@ -143,6 +144,8 @@ fn advancePickup(p: *Pickup, input: *const Input) ?f32 {
                     return p.value;
                 }
                 if (distance >= collector.radius) continue;
+                if (p.seeking == 0) p.start_z = pickupHeight(p, input);
+                p.start_z += (0 - p.start_z) * collector.rules.lerp;
                 p.pos = p.pos.add(diff.scaled(collector.rules.lerp));
                 p.seeking = 1;
                 break;
@@ -345,6 +348,19 @@ pub fn produceBefore(world: *World, cursor: *usize, owner: ?i64) !void {
                 .end_z = 0,
                 .duration = if (farm.arrival) |arrival| arrival.duration(pos.sub(start), -start_z) else 0,
             });
+            for (input.collectors) |collector| {
+                if (farm.arrival == null or collector.owner <= a.owner or collector.camo_only or collector.rules.wait != 0) continue;
+                const diff = collector.center.sub(start);
+                if (@sqrt(diff.len2()) >= collector.radius) continue;
+                const p = &self.pickups.items[self.pickups.items.len - 1];
+                p.pos = p.pos.add(diff.scaled(collector.rules.lerp));
+                p.start_z += (0 - p.start_z) * collector.rules.lerp;
+                p.seeking = 1;
+                const shot = &world.shots.items[world.shots.items.len - 1];
+                shot.pos = p.pos;
+                shot.height = p.start_z;
+                break;
+            }
             world.next_shot += 1;
         }
     }

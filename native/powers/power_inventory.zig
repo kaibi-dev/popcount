@@ -15,7 +15,8 @@ const Vec = @import("../core/track.zig").Vec;
 const Match = sim.Match;
 const catalog = @import("../catalog/catalog.zig");
 const Location = @import("../maps/placement.zig").Location;
-pub const owner: i64 = -3;
+pub const owner = @import("../sim/state/economy.zig").power_owner;
+pub const collectable = "ProjectileModel_Collectable";
 
 pub fn find(m: *const Match, kind: Kind) ?*const Spec {
     for (m.data().powers) |*s| if (s.kind == kind) return s;
@@ -54,6 +55,28 @@ pub const State = struct {
         return if (id < state.thrive_before) state.cash_factor else 1;
     }
 
+    // ThriveModModel.Mutate (145cb80) changes the tower mutator. Activate
+    // (12826a0) separately installs the original IncreaseBloonWorth model.
+    pub fn popScale(state: *const State) f32 {
+        return if (state.thrive_rounds != 0) 1.25 else 1;
+    }
+
+    // DartTimeModel.BloonTimeSlowMutatorClass.Mutate (14459f0) calls
+    // BloonModel.set_Speed, then extends GrowModel's delay.
+    pub fn slowBloons(state: *const State, a: std.mem.Allocator, data: *model.Inputs) !void {
+        if (state.bloon_speed == 1) return;
+        const layers = try a.dupe(model.Layer, data.layers);
+        for (layers) |*layer| {
+            layer.speed *= state.bloon_speed;
+            layer.step = layer.speed * @as(f32, 1.0 / 60.0);
+            if (layer.grow_frames != model.none) {
+                const frames = @as(f32, @floatFromInt(layer.grow_frames)) * (1 / state.bloon_speed);
+                layer.grow_frames = if (frames >= @as(f32, @floatFromInt(model.none))) model.none else @intFromFloat(frames);
+            }
+        }
+        data.layers = layers;
+    }
+
     pub fn effects(state: *const State, t: *const sim.Tower, out: *@import("../towers/variants.zig").Effects) !void {
         if (t.id < state.boost_before) try out.add(.rate, state.boost_rate);
         if (state.dart_due != 0) {
@@ -82,12 +105,12 @@ pub const State = struct {
             } else stop = @min(stop, m.tick +| (state.boost_due - m.clock));
         }
         if (state.dart_due != 0) {
-            if (state.dart_due <= m.clock) {
+            if (state.dart_due <= m.clock + 1) {
                 state.dart_due = 0;
                 state.dart_rate = 1;
                 state.bloon_speed = 1;
                 m.dirty = true;
-            } else stop = @min(stop, m.tick +| (state.dart_due - m.clock));
+            } else stop = @min(stop, m.tick +| (state.dart_due - m.clock - 1));
         }
         if (state.links != 0 or state.radial) return @import("techbot.zig").process(m, stop);
         return stop;
@@ -177,6 +200,7 @@ fn release(m: *Match, s: *const Spec, pos: Vec, height: f32) !void {
     if (s.kind == .CashDrop) {
         if (w.economy.pickups.items.len >= model.max_entities) return error.TooManyPickups;
         try w.economy.pickups.append(w.alloc, .{
+            .projectile = .{ .id = w.next_shot, .model = .{ .name = collectable, .pierce = 9999999 } },
             .owner = owner,
             .farm = model.none,
             .value = s.amount,

@@ -18,6 +18,8 @@ pub const Device = struct {
     sentries: [5]Vec = @splat(.{}),
     count: u8 = 0,
     manual: bool = false,
+    inside: bool = false,
+    pending: bool = false,
     last: u32 = 0,
 
     fn includes(d: *const Device, id: i64) bool {
@@ -132,6 +134,8 @@ pub fn ambush(m: *Match, q: sim.Action) !void {
         d.count += 1;
     } else {
         d.zone = point;
+        d.inside = false;
+        d.pending = false;
         d.count = @intFromBool(point != null);
         d.sentries = @splat(.{});
     }
@@ -205,11 +209,47 @@ fn run(m: *Match, t: *const Tower, direct: bool, end: u32) !u32 {
             continue;
         }
         stop = @min(stop, m.tick + 1);
-        if (!direct and !d.armed(m)) continue;
+        if (!direct and d.zone != null) {
+            if (d.inside and slot.usable(m)) m.tower(t.id).?.techbot.?.pending = true;
+            continue;
+        }
         const name = slot.spec.name;
         if (try cast(m, slot, false) and p.echo) try echo(m, d, name);
     }
     return stop;
+}
+
+// Zone entry is published after the link's process slot. An immediate
+// linked attack fires after the normal weapons, before its first travel.
+pub fn trigger(m: *Match) !void {
+    var i: usize = 0;
+    while (i < m.towers.items.len) : (i += 1) {
+        const bot = &m.towers.items[i];
+        const d = bot.techbot orelse continue;
+        if (!d.pending) continue;
+        bot.techbot.?.pending = false;
+        const p = m.profile(bot).tech.?;
+        const pos = bot.pos;
+        const range = bot.range;
+        var j: usize = 0;
+        while (j < m.abilities.slots.items.len) : (j += 1) {
+            const slot = &m.abilities.slots.items[j];
+            if (!slot.timer.enabled or !slot.usable(m) or !automatic(slot)) continue;
+            if (!d.includes(slot.owner) and !(p.radius and eligible(m, pos, range, slot.owner))) continue;
+            const name = slot.spec.name;
+            // Activation can rebuild the bound world, invalidating its arena.
+            const a = std.heap.smp_allocator;
+            var previous = try m.world.?.fires.clone(a);
+            defer previous.deinit(a);
+            const arena = m.current;
+            if (!try cast(m, slot, false)) continue;
+            if (m.current != arena) {
+                const w = &m.world.?;
+                try w.fires.insertSlice(w.alloc, 0, previous.items);
+            }
+            if (p.echo) try echo(m, d, name);
+        }
+    }
 }
 
 pub fn abilityDamage(m: *const Match, target: *const Tower, out: *@import("../towers/variants.zig").Effects) !void {
@@ -247,6 +287,9 @@ pub fn process(m: *Match, end: u32) !u32 {
             stop = @min(stop, d.last +| p.timer +| 1);
         }
         stop = try run(m, bot, false, stop);
+        if (d.zone != null) {
+            d.inside = d.armed(m);
+        }
     }
     return stop;
 }

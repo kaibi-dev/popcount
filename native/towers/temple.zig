@@ -76,7 +76,7 @@ pub fn launch(w: *World, index: u32) bool {
 
 // Tower.Initialise (d0d6c0) resets damageDealt but preserves pops.
 // The factory retires sacrificed towers and permanent children together.
-fn retire(w: *World, m: *const match.Match, owner: i64, ids: []const i64) !void {
+fn retire(w: *World, m: *const match.Match, owner: *const match.Tower, ids: []const i64) !void {
     const process_list = @import("../sim/process.zig");
     var pops: std.ArrayList(u64) = .empty;
     for (ids) |id| {
@@ -84,8 +84,18 @@ fn retire(w: *World, m: *const match.Match, owner: i64, ids: []const i64) !void 
         try pops.append(w.alloc, t.pops);
         if (t.phoenix) |bird| try pops.append(w.alloc, bird.pops);
     }
+    var i: usize = 0;
+    while (i < w.sentries.items.len) {
+        const unit = w.sentries.items[i];
+        const design = w.attack(unit.spawner).value(.sentries)[unit.choice];
+        if (std.mem.eql(u8, design.name, "SunAvatarMini") and unit.pos.sub(owner.pos).len2() < owner.range * owner.range) {
+            try pops.append(w.alloc, unit.pops);
+            _ = w.sentries.orderedRemove(i);
+        } else i += 1;
+    }
+    if (pops.items.len == 0) return;
     const group = try w.alloc.create(process_list.RetiredFighters);
-    group.* = .{ .owner = owner, .towers = try .init(w.alloc, w.tick, pops.items), .pilots = try .init(w.alloc, w.tick, &.{}) };
+    group.* = .{ .owner = owner.id, .towers = try .init(w.alloc, w.tick, pops.items), .pilots = try .init(w.alloc, w.tick, &.{}) };
     w.process_list.retired_fighters = group;
 }
 
@@ -226,17 +236,7 @@ pub const State = struct {
                 ids[n] = other.id;
                 n += 1;
             }
-            if (m.world) |*w| {
-                if (n != 0) try retire(w, m, t.id, ids[0..n]);
-                var i: usize = 0;
-                while (i < w.sentries.items.len) {
-                    const unit = w.sentries.items[i];
-                    const design = w.attack(unit.spawner).value(.sentries)[unit.choice];
-                    if (std.mem.eql(u8, design.name, "SunAvatarMini") and unit.pos.sub(t.pos).len2() < t.range * t.range) {
-                        _ = w.sentries.orderedRemove(i);
-                    } else i += 1;
-                }
-            }
+            if (m.world) |*w| try retire(w, m, t, ids[0..n]);
             std.sort.insertion(Total, &next.totals, {}, Total.higher);
             self.stages[self.count] = next;
             self.count += 1;
@@ -327,7 +327,7 @@ fn partners(m: *const match.Match, shop: u32, exclude: []const i64) ?[2]i64 {
 // StartSacrifice checks that both partners survived the normal sacrifice.
 // CheckTCBOO (106f120) queries the live tower list again after weapon delay.
 // The second check can fail if a partner was sold during that window.
-pub fn process(m: *match.Match) void {
+pub fn process(m: *match.Match) !void {
     var i: usize = 0;
     while (i < m.towers.items.len) {
         const t = &m.towers.items[i];
@@ -338,6 +338,18 @@ pub fn process(m: *match.Match) void {
         m.dirty = true;
         const ids = partners(m, t.shop, &.{}) orelse continue;
         const id = t.id;
+        // SacrificeBatmanAndRoboCop (1072cd0) destroys the partners
+        // after the ordinary sacrifice. Flush visits them in factory
+        // order, independently of the order of the two DestroyTower calls.
+        if (m.world) |*w| if (w.process_list.retired_fighters) |pool| {
+            if (pool.owner == id) {
+                var pops: std.ArrayList(u64) = .empty;
+                for (m.towers.items) |*other| {
+                    if (other.id == ids[0] or other.id == ids[1]) try pops.append(w.alloc, other.pops);
+                }
+                try pool.towers.retireMore(w.alloc, w.tick, pops.items);
+            }
+        };
         t.temple.vengeful = true;
         m.remove(ids[1], false);
         m.remove(ids[0], false);

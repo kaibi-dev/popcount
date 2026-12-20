@@ -28,22 +28,45 @@ pub const Retired = struct {
         return .{ .values = try a.dupe(u64, p.values), .factory = try p.factory.clone(a), .spawned = p.spawned };
     }
 
-    pub fn take(p: *Retired, a: Allocator, tick: u32) !?u64 {
+    // A delayed sacrifice retires another batch before the inactive
+    // suffix from the first one has necessarily been trimmed away.
+    pub fn retireMore(p: *Retired, a: Allocator, tick: u32, values: []const u64) !void {
+        try p.advance(a, tick);
+        var next = try Retired.init(a, tick, values);
+        if (p.spawned < p.factory.pool_size) {
+            const free = p.values[p.spawned..p.factory.pool_size];
+            next.values = try std.mem.concat(a, u64, &.{ values, free });
+            next.factory.pool_size = @intCast(next.values.len);
+        }
+        p.* = next;
+    }
+
+    fn advance(p: *Retired, a: Allocator, tick: u32) !void {
         const f = &p.factory;
         while (f.epoch < tick / 60) {
             const reuse = try f.begin(a, (f.epoch + 1) * 60, p.spawned);
             if (reuse.len != 0) {
                 const next = try a.alloc(u64, f.pool_size);
                 @memset(next, 0);
-                for (p.values, reuse[0..p.values.len]) |value, slot| {
-                    if (slot != none) next[slot] = value;
+                // Flush (1eaaa50) remaps destroyed live slots only.
+                // Already inactive objects keep their indices until trimmed.
+                for (p.values, 0..) |value, i| {
+                    const slot = if (i < reuse.len) reuse[i] else i;
+                    if (slot < next.len) next[slot] = value;
                 }
                 p.values = next;
             }
-            if (f.pool_size <= p.spawned) return null;
+            if (f.pool_size <= p.spawned) break;
         }
+    }
+
+    pub fn take(p: *Retired, a: Allocator, tick: u32) !?u64 {
+        try p.advance(a, tick);
+        // Before the first flush the newly destroyed objects are still
+        // in the live prefix and cannot be reused by Factory.Create.
+        const slot = p.factory.slots.items.len - p.factory.live + p.spawned;
         defer p.spawned += 1;
-        return if (p.spawned < f.pool_size) p.values[p.spawned] else null;
+        return if (slot < p.factory.pool_size) p.values[slot] else null;
     }
 };
 
@@ -608,6 +631,18 @@ test "sparse effect IDs survive wrapped clusters, swap removal and cloning" {
             try std.testing.expect(!copy.contains(id));
         } else try std.testing.expectEqual(i, copy.get(id).?);
     }
+}
+
+test "a second sacrifice retains the unused suffix through the next factory flush" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var towers = try Retired.init(a, 1, &.{ 10, 20, 30, 40 });
+    try towers.retireMore(a, 179, &.{ 50, 60 });
+    try std.testing.expectEqual(@as(?u64, 60), try towers.take(a, 180));
+    try std.testing.expectEqual(@as(?u64, 50), try towers.take(a, 180));
+    try std.testing.expectEqual(@as(?u64, 20), try towers.take(a, 180));
+    try std.testing.expectEqual(@as(?u64, null), try towers.take(a, 180));
 }
 
 test "a carrier reuses tower and pilot counters from separate retired slots" {

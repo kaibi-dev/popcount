@@ -80,7 +80,9 @@ fn release(self: *State, ctrl: Controller) void {
         if (world.indexOf(id)) |i| world.bloons.items[i].lift = null;
     }
     self.carried = &.{};
-    self.cooldown = world.tick + ctrl.attack.period;
+    // ReleaseBloons (10f80c0) stores cooldownStartedAt. An upgrade
+    // can change the duration while this cooldown is still running.
+    self.cooldown = world.tick;
     self.drop = null;
     self.target = 0;
     self.roam = null;
@@ -125,8 +127,11 @@ fn snatch(self: *State, ctrl: Controller, i: usize, dest: ?Drop, held: *std.Arra
     const world = ctrl.world;
     const b = &world.bloons.items[i];
     const layer = world.data.layers[b.layer];
-    const destroys = !layer.moab and layer.below + b.hp <= ctrl.attack.damage and (b.properties(layer) & ctrl.attack.immune) == 0;
     if (dest) |d| {
+        // SnatchBloon (10f87c0) calls WillDestroyBloon (12f6770)
+        // before attaching a movement mutator or drawing an offset.
+        const destroys = !layer.moab and (b.properties(layer) & ctrl.attack.immune) == 0 and
+            try @import("../bloons/bloon.zig").totalHealth(world.data.layers, b) <= ctrl.attack.damage;
         self.grapple = world.tick + ctrl.rules.interval;
         if (!layer.unliftable and !destroys) {
             const offset = if (held.items.len == 0) Vec{} else Vec.forward(world.rng.single() * 360);
@@ -193,7 +198,12 @@ fn collect(self: *State, ctrl: Controller, first: usize) !void {
     if (dest != null and remaining > 0 and ctrl.rules.chain > 0) {
         self.target = ctrl.select(self.pos, dest, tagged.items);
     }
-    self.drop = if (held.items.len != 0) dest else null;
+    // UpdateMovement (10f92b0) checks for a surviving held bloon
+    // after damage, before deciding to fly to the drop or release.
+    const carrying = for (held.items) |id| {
+        if (world.indexOf(id) != null) break true;
+    } else false;
+    self.drop = if (carrying) dest else null;
     if (self.target == 0 and self.drop == null) release(self, ctrl);
 }
 
@@ -259,7 +269,10 @@ pub fn advance(self: *State, world: *World, slot: u32) !void {
     world.process_list.track_splits = true;
 
     try updateGrapple(self, ctrl);
-    if (world.tick < self.cooldown) {
+    // UpdateTargeting (10fa530) reads the current model. A newly
+    // spawned hovering bird has only the initial deployment deadline.
+    const ready = if (self.hover) self.cooldown else self.cooldown +| attack.period;
+    if (self.cooldown != 0 and world.tick < ready) {
         if (!self.hover and self.next_idle == 0) self.next_idle = world.tick + world.rng.between(ctrl.rules.idle_min, ctrl.rules.idle_max);
         return;
     }

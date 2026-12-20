@@ -164,6 +164,10 @@ const Tower = struct {
 
 pub fn phoenixTower(m: *const Match, t: *const @import("../sim/match.zig").Tower, child: Phoenix) Tower {
     const ball = std.mem.eql(u8, child.model_name, Phoenix.ball);
+    const reach = if (ball) blk: {
+        const chosen = @import("../towers/support.zig").Selection.choose(m, t);
+        break :blk chosen.supportedRange(9_999_999, 9_999_999);
+    } else if (child.summoned == null) 50 else m.profile(t).range;
     return .{
         .id = child.key(t.id),
         .owner = m.data().player,
@@ -176,7 +180,7 @@ pub fn phoenixTower(m: *const Match, t: *const @import("../sim/match.zig").Tower
         .worth = 0,
         .sellFor = 0,
         .canSell = false,
-        .range = if (ball) 9_999_999 else if (child.summoned == null) 50 else m.profile(t).range,
+        .range = reach,
         .camo = m.canTargetCamo(t),
         .damageDealt = child.damage,
         .pops = child.pops,

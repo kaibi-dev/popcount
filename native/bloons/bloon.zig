@@ -10,6 +10,20 @@ const status = @import("status.zig");
 
 pub const Bloon = specs.Bloon;
 
+// GetTotalBloonHealth (1308130) and GetCurrentTotalHealthPrecise
+// (13075b0) follow only the first child at each split (13081a0).
+// Effective health includes siblings and overstates the damage needed.
+pub fn totalHealth(layers: []const model.Layer, b: *const Bloon) !u32 {
+    var health = b.hp;
+    var layer = &layers[b.layer];
+    for (0..layers.len) |_| {
+        if (layer.children.len == 0) return health;
+        layer = &layers[layer.children[0]];
+        health +|= layer.hp;
+    }
+    return error.InvalidLayer;
+}
+
 // ZombieBloonBehavior.Process (137a780) removes mutators and replaces
 // the root, retaining the entity's position. Mutable.UpdateRootModel
 // (1277920) calls UpdatedModel (12f6220) without a ResetHealth.
@@ -557,6 +571,10 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
             if (id == b.id or lineage and std.mem.indexOfScalar(u32, b.ancestors, id) != null) continue :candidates;
         }
         const layer = &world.data.layers[b.layer];
+        // Targetting.GetTargets (131ac50) enumerates off-track bloons
+        // through CollisionState.MoveNext (2ac0880), including the
+        // additional collision circles of a carried blimp.
+        if (from_grid and !grid.?.matches(b.pos, layer.radius, layer.circles, world.collisionAxis(b.layer).*)) continue;
         if (layer.camo and !b.revealed and !a.camo and !a.shared) continue;
         // Path.AddBloon (12ac8b0) stores the segment before movement.
         // A later child attack still aims at the live bloon position.

@@ -154,6 +154,9 @@ const Territory = enum {
 
 fn inTerritory(m: *const Match, t: *const Tower, path: u32, pos: Vec, mode: Territory) bool {
     if (mode.contains(t, pos)) return true;
+    // GetDestinationPathSegment (10f51c0) queries the attack owner
+    // alone. Contributors extend pickup and manual placement range.
+    if (mode == .automatic) return false;
     for (m.towers.items) |*other| {
         if (other != t and other.handler != null and mode.contains(other, pos) and contributes(m, other, t.id, path)) return true;
     }

@@ -238,6 +238,16 @@ pub const Selection = struct {
         return low;
     }
 
+    // RangeSupport.Mutate (10a3210) computes each percentage from
+    // the unmodified model, including for separately summoned towers.
+    pub fn supportedRange(self: *const Selection, base: f32, current: f32) f32 {
+        var reach = current;
+        for (self.items[0..self.count]) |buff| {
+            if (buff.kind == .range) reach += if (buff.value == 0) buff.additive else base * buff.value;
+        }
+        return reach;
+    }
+
     pub fn choose(m: *const Match, t: *const Tower) Selection {
         var result: Selection = .{};
         if (!m.has_buffs) return result;
@@ -371,7 +381,7 @@ pub fn resolve(m: *Match) void {
         for (m.towers.items) |*t| {
             const p = m.profile(t);
             const chosen = Selection.choose(m, t);
-            var reach = t.local_range;
+            var reach = chosen.supportedRange(p.range, t.local_range);
             t.camo = t.area_bonus.camo or (if (t.morph) |q| q.camo or p.camo else p.camo or p.support.detect_camo);
             for (m.abilities.grants.items) |g| if (g.applies(m, t) and (g.kind() == .takeAim or (g.kind() == .turbo and g.effect.turbo.camo) or (g.kind() == .zone and g.effect.zone.buff.kind == .visibility))) {
                 t.camo = true;
@@ -384,7 +394,6 @@ pub fn resolve(m: *Match) void {
             t.income = 1;
             t.pop = 1 + p.support.cash;
             for (chosen.items[0..chosen.count]) |b| switch (b.kind) {
-                .range => reach += if (b.value == 0) b.additive else p.range * b.value,
                 .visibility => t.camo = true,
                 .freeTier => t.free_tier = @intFromFloat(@max(0, @min(b.value, 5))),
                 .cooldown => t.cooldown += b.value,
@@ -402,6 +411,11 @@ pub fn resolve(m: *Match) void {
                     };
                 },
                 else => {},
+            };
+            // LongArmOfLightMutator (15e17d0) multiplies the current
+            // range, including RangeSupport (10a3210) from nearby towers.
+            if (grants.find(m, t.id, .light)) |g| if (g.applies(m, t)) {
+                reach *= g.effect.light.scale;
             };
             if (t.items.fertilizer.level != 0) t.income *= m.data().geraldo.?.fertilizer.cashScale;
             if (t.items.potion.level != 0) t.camo = true;
@@ -493,7 +507,8 @@ pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants
         return out;
     }
     try m.powers.effects(t, &out);
-    try m.team.effects(m, t, &out);
+    // RateMultiplierPerTower.IsValidTower (1264770) excludes sub-towers.
+    if (!orbiting) try m.team.effects(m, t, &out);
     if (t.paragon) |p| {
         try out.append(.{ .kind = .paragon, .value = @floatFromInt(p.value.degree), .degrees = &m.data().degrees.? });
         if (m.primordial) |s| if (t.id == s.owner) {
@@ -514,10 +529,6 @@ pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants
     if (t.freeze_scale != 1) try out.add(.freezeScale, t.freeze_scale);
     if (t.workshop.rate != 1) try out.add(.rateDivisor, t.workshop.rate);
     if (t.workshop.pierce != 0) try out.add(.pierce, t.workshop.pierce);
-    if (t.ascended != null) if (m.profile(t).ascension) |q| {
-        try out.add(.damage, q.damage);
-        try out.add(.pierce, q.pierce);
-    };
     try t.trade.effects(m, &out);
     if (t.heat) |heat| try @import("abilities/heat.zig").apply(heat, &out);
     if (t.magazine) |mag| try out.append(.{ .kind = .ammo, .value = 0, .ammo = mag.spec });
@@ -562,6 +573,12 @@ pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants
         try out.add(.damage, @min(q.cap, tier * q.damage));
     };
     try grants.effects(m, t, &out, orbiting);
+    // AdoraSunGodTransformation.Mutate (156add0) adds its bonuses
+    // after Long Arm of Light scales the supported projectile (15e17d0).
+    if (t.ascended != null) if (m.profile(t).ascension) |q| {
+        try out.add(.damage, q.damage);
+        try out.add(.pierce, q.pierce);
+    };
     if (t.opening_end > m.tick) try out.add(.rate, t.opening_rate);
     if (m.data().setup.encounters.len != 0) try t.boss.effects(&out);
     return out;

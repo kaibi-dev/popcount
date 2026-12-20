@@ -1,5 +1,7 @@
 //! Adora's short-lived weapon changes are independent of her permanent
-//! Sun God transformation. The latter delays only the parent weapon.
+//! Sun God transformation. CheckAdoraCanFire (f92f30) looks on the weapon
+//! and its immediate parent (1b93fb0). The tower transformation is further
+//! up the entity tree, so it does not impose a tower-wide firing delay.
 const std = @import("std");
 const specs = @import("../../catalog/types/heroes.zig");
 const match = @import("../../sim/match.zig");
@@ -53,9 +55,11 @@ pub fn sacrifice(m: *Match, origin: *Tower, target: *const Tower, effect: *const
 pub fn upgraded(m: *Match, t: *const Tower) void {
     if (t.tiers[0] != 5 or !solar(m, t)) return;
     for (m.towers.items) |*other| {
-        const q = m.profile(other).ascension orelse continue;
+        if (m.profile(other).ascension == null) continue;
         if (other.ascended != null or !within(t.pos, other.pos, @max(t.range, other.range))) continue;
-        other.ascended = m.tick +| q.delay;
+        // Transform (100c3e0) stamps elapsed. ApplyDark (100b760)
+        // changes the display without restarting that clock.
+        other.ascended = m.clock;
         m.dirty = true;
     }
 }

@@ -1552,7 +1552,7 @@ pub const Match = struct {
             w.events = null;
             try m.harvest(w);
             // MonkeyTemple.Process (1071df0) follows the existing weapons.
-            @import("../towers/temple.zig").process(m);
+            try @import("../towers/temple.zig").process(m);
             if (w.active and m.powers.links != 0) try @import("../powers/techbot.zig").trigger(m);
             // RotateAreaAction.PerformAction (12ccb90) appends Process
             // behind the weapons already registered at round end.

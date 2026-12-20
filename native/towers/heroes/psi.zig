@@ -11,19 +11,7 @@ const impact = @import("../../combat/impact.zig");
 pub const Scream = specs.Psi.Scream;
 pub const Spec = specs.Psi.Spec;
 
-// GetCurrentTotalHealthPrecise (13075b0) uses totalHealth, which
-// follows only the first child at each split (13081a0). Effective
-// health counts all siblings and would keep Psi locked for too long.
-fn totalHealth(layers: []const model.Layer, b: *const Bloon) !u32 {
-    var health = b.hp;
-    var layer = &layers[b.layer];
-    for (0..layers.len) |_| {
-        if (layer.children.len == 0) return health;
-        layer = &layers[layer.children[0]];
-        health +|= layer.hp;
-    }
-    return error.InvalidLayer;
-}
+const totalHealth = @import("../../bloons/bloon.zig").totalHealth;
 
 pub fn apply(q: Spec, w: *World, shot: *Shot, b: *Bloon) !void {
     var layer = w.data.layers[b.layer];

@@ -699,6 +699,27 @@ test "static range masks keep boundary hits and fall back for off-track targets"
     try expect(!w.targets.coverage.misses(0) and !w.targets.coverage.misses(1));
 }
 
+test "an off-track blimp must overlap a collision circle to be targeted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.moab = true;
+    blimp.radius = 10;
+    blimp.circles = &.{.{ 3, 0, 2 }};
+    var w = try setup(arena.allocator(), &.{blimp}, &.{});
+    w.cached = true;
+    const b = &w.bloons.items[0];
+    b.lift = .{};
+    b.pos.x = 15;
+    try w.collisions.beginFill(w.alloc, 1);
+    w.collisions.add(0, b.pos, blimp.radius);
+    const weapon = w.data.weapons[0];
+    w.collisionAxis(0).* = .{ .y = 1 };
+    try expect(bloon.select(&w, weapon, &attack, null, null) == null);
+    w.collisionAxis(0).* = .{ .y = -1 };
+    try expect(bloon.select(&w, weapon, &attack, null, null) != null);
+}
+
 test "an attack after movement selects the old segment and aims at the live actor" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -3238,6 +3259,47 @@ test "round setup restores the gear immediately and live spins follow the weapon
     m.maps.motion.advance(m, .rotations);
     try equal(2, m.tower(1).?.pos.y);
     try expect(!m.maps.motion.moving);
+}
+
+test "Long Arm doubles supported range before ascension adds projectile pierce" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var hero = test_profile;
+    hero.ascension = .{ .pierce = 30, .damage = 24, .orb_pierce = 5, .orb_damage = 180, .delay = 300 };
+    var provider = test_profile;
+    provider.support.buffs = &.{.{ .group = 0, .kind = .range, .value = 0.2, .own = false, .everywhere = true }};
+    var catalog = try towerCatalog(arena.allocator(), &.{ hero, provider });
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try addTower(m, 0);
+    try addTower(m, 1);
+    const t = m.tower(1).?;
+    t.ascended = 0;
+    const light = powers.Effect{ .light = .{ .duration = 10, .scale = 2, .radius = 1, .immune = 0, .damage = 1 } };
+    try grants.put(m, t.id, &light, 10);
+    m.refresh();
+    try equal(24, t.range);
+    const effects = try support.effectsFor(m, t);
+    var scaled = false;
+    for (effects.slice()) |effect| {
+        if (effect.kind == .light) scaled = true;
+        if (effect.kind == .pierce) {
+            try expect(scaled);
+            try equal(30, effect.value);
+            return;
+        }
+    }
+    return error.MissingAscension;
+}
+
+test "falcon checks one degradation path when predicting a lethal grab" {
+    var layers = [_]model.Layer{ layer, layer, layer };
+    layers[0].children = &.{ 1, 1 };
+    layers[1].children = &.{ 2, 2 };
+    layers[1].hp = 3;
+    var victim = host;
+    victim.hp = 2;
+    try equal(6, try bloon.totalHealth(&layers, &victim));
 }
 
 test "dark Adora transition runs a paid regen sale and leaves the obstacle reusable" {

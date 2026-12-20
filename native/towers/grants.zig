@@ -224,7 +224,6 @@ pub fn range(m: *const Match, t: *const Tower, raw: f32) f32 {
         if (!g.applies(m, t)) continue;
         switch (g.effect.*) {
             .club => |q| r = @max(r, q.reach),
-            .light => |q| r *= q.scale,
             .sacrifice => |q| r += r * (q.reach + q.extra(g.count)),
             .takeAim => |q| r *= q.factor,
             .increaseRange => |q| r = r * q.factor + q.add,

@@ -800,7 +800,7 @@ const Slots = struct {
                 .momentum = mom,
                 .marks = p.marks,
                 .supplier = t.supplier,
-                .not_before = if (opening_flight) 0 else if (t.paragon) |q| q.weaponStart(attack, t.pending_flagship) else t.ascended orelse 0,
+                .not_before = if (opening_flight) 0 else if (t.paragon) |q| q.weaponStart(attack, t.pending_flagship) else 0,
                 .prefer_marked = t.prefer_marked,
                 .follow_cursor = @import("../towers/grants.zig").find(s.m, t.id, .pointer) != null,
                 .ammo = if (t.magazine) |mag| mag.remaining else 0,

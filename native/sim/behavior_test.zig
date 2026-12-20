@@ -1169,6 +1169,26 @@ test "the last brew charge buffs the projectile and expires before fire observat
     try equal(0, allies[0].state.level);
 }
 
+test "flagship support cannot shorten a live reload below WeaponRateMin" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var pulse = attack;
+    pulse.rate = 0.28;
+    pulse.period = 17;
+    pulse.behaviors = &.{.{ .rules = &.{ .minimum = 0.28 } }};
+    var bank = variants.Bank{};
+    const base = [_]model.Attack{pulse};
+    const id = try bank.derive(w.alloc, &base, 0, .{}, &.{.{ .kind = .rate, .value = 0.8 }});
+    const buffed = bank.get(&base, id);
+    try expect(buffed.rate < pulse.rate);
+    w.data.attacks = &.{buffed.*};
+    w.cycles[0].ready = 18;
+    w.cycles[0].last_period = 17;
+    weapons.refreshRate(&w.cycles[0], &w, w.data.weapons[0]);
+    try equal(18, w.cycles[0].ready);
+}
+
 test "a damage stack changes an active reload after this tick's weapon decision" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1614,6 +1634,54 @@ test "contact emission uses the victim transform and falls back to the parent wi
     try equal(120, w.shots.items[0].height);
     try equal(shot.pos, w.shots.items[1].pos);
     try equal(8, w.shots.items[1].height);
+}
+
+test "homing replaces the airburst target and a map hit skips exhaustion" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var parent = attack;
+    parent.triggers = &.{.{
+        .kind = .exhaust_fraction,
+        .child = 1,
+        .at_bloon = false,
+        .pass_hits = false,
+        .every = 1,
+        .count = 1,
+        .cooldown = 0,
+        .rotation = false,
+        .pierce_fraction = 1,
+        .duration_fraction = -1,
+        .target_position = false,
+    }};
+    w.data.attacks = &.{ parent, attack };
+    var shot = projectile.Shot{
+        .id = 3,
+        .weapon = 0,
+        .attack = 0,
+        .pos = .{},
+        .origin = .{},
+        .dir = .{ .y = 1 },
+        .ttl = 20,
+        .pierce = 1,
+        .height = 40,
+        .step = 1,
+        .radius = 1,
+        .elapsed = 5,
+        .target = 2,
+        .motion = .{ .emission_target = .{ .id = 2, .last_z = 160, .offset = 20 } },
+    };
+    w.bloons.items[0].altitude = 60;
+    flight.process(.{ .distance = 50 }, &w, &shot, &.{.{ .path = 0, .distance = 20 }});
+    try equal(host.id, shot.motion.emission_target.id);
+    try equal(60, shot.motion.emission_target.last_z);
+    w.data.terrain.circles = &.{.{ 0, 0, 41, 5 }};
+    w.blockers = try .blockers(w.alloc, w.data.terrain.circles);
+    try w.collisions.beginFill(w.alloc, 0);
+    try projectile.checkCollisions(&shot, &w);
+    try equal(0, shot.ttl);
+    try w.flush();
+    try equal(0, w.shots.items.len);
 }
 
 test "a hit consuming every child leaves the destroyed target on its original model" {
@@ -2430,6 +2498,42 @@ test "IgnoreAllMutators permits named exceptions and restricts hostile mutations
     try equal(1, (try support.effectsFor(m, m.tower(1).?)).count);
     zone.zone.name = "TowerFreeze";
     try equal(0, (try support.effectsFor(m, m.tower(1).?)).count);
+}
+
+test "round setup restores the gear immediately and live spins follow the weapon turn" {
+    const events = @import("../maps/map_events.zig");
+    const track = @import("../core/track.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var catalog = try towerCatalog(arena.allocator(), &.{test_profile});
+    catalog.data.start = 3;
+    catalog.data.end = 4;
+    const area = track.Area{ .outer = .{
+        .edges = &.{ .{ -5, -5, 5, -5 }, .{ 5, -5, 5, 5 }, .{ 5, 5, -5, 5 }, .{ -5, 5, -5, -5 } },
+        .bounds = .{ -5, -5, 5, 5 },
+    }, .holes = &.{}, .height = 0 };
+    catalog.data.surfaces = &.{.{ .types = 1, .allowed = 1 }};
+    catalog.data.maps = .{
+        .regions = &.{.{ .area = area, .enabled = true, .wall = null, .circles = &.{} }},
+        .order = &.{0},
+        .motions = &.{.{ .regions = &.{0}, .rotation = 90, .duration = 1.0 / 60.0 }},
+        .events = &.{.{ .id = 1, .active = true, .once = false, .all = false, .triggers = &.{.{ .kind = .after, .round = 1, .period = 1 }}, .steps = &.{.{ .kind = .motion, .target = 0 }} }},
+    };
+    const m = try sim.Match.create(&catalog, null);
+    defer m.destroy();
+    try expect(!m.maps.motion.moving);
+    // Round 3 starts with CurrentRound 2 and one completed rotation.
+    const first = m.maps.areas[0].outer.edges[0];
+    try expect(first[0] > 0 and first[1] < 0);
+    try addTower(m, 0);
+    m.tower(1).?.pos.x = 2;
+    events.notify(m, .{ .kind = .after, .number = m.number });
+    events.before(m);
+    try equal(2, m.tower(1).?.pos.x);
+    m.tick += 1;
+    m.maps.motion.advance(m, .rotations);
+    try equal(2, m.tower(1).?.pos.y);
+    try expect(!m.maps.motion.moving);
 }
 
 test "dark Adora transition runs a paid regen sale and leaves the obstacle reusable" {

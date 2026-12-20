@@ -165,28 +165,47 @@ pub const State = struct {
         s.moving = true;
     }
 
-    pub fn advance(s: *State, m: *Match) void {
+    // OnRoundSet (12b9c40) takes the post-action path (12c4b30,
+    // 12cc730) before placement. No process delegate is scheduled.
+    pub fn restoreRotation(s: *State, m: *Match, index: u32, count: u32) void {
+        const q = m.data().maps.motions[index];
+        const angle = -q.rotation * track.radians * @as(f32, @floatFromInt(count));
+        s.move(m, q, Transform.init(.{ .x = q.pivot[0], .y = q.pivot[1] }, angle, .{}));
+    }
+
+    pub fn advance(s: *State, m: *Match, phase: enum { platforms, rotations, idle }) void {
         s.moving = false;
+        var moved = false;
         for (m.data().maps.motions, s.animations) |q, *anim| {
             if (q.duration != 0) {
                 if (anim.spins == 0) continue;
+                if (phase == .platforms) {
+                    s.moving = true;
+                    continue;
+                }
+                moved = true;
                 // Unity get_Def (182bbc0) negates the authored angle.
                 // Process (12cccb0) accumulates one step per pending spin.
                 const delta = (-q.rotation * track.radians / q.duration) * step;
                 const angle = delta * @as(f32, @floatFromInt(anim.spins));
                 s.move(m, q, Transform.init(.{ .x = q.pivot[0], .y = q.pivot[1] }, angle, .{}));
-                const slot = (m.tick + 1) % anim.ending.len;
+                const slot = (m.tick + @as(u32, @intFromBool(phase == .idle))) % anim.ending.len;
                 anim.spins -= anim.ending[slot];
                 anim.ending[slot] = 0;
                 if (anim.spins != 0) s.moving = true;
                 continue;
             }
             if (anim.current == anim.destination) continue;
+            if (phase == .rotations) {
+                s.moving = true;
+                continue;
+            }
+            moved = true;
             const dest = anim.destination;
             const to = if (anim.current < dest) @min(dest, anim.current + step) else @max(dest, anim.current - step);
             s.seek(m, q, anim, to);
             if (to != dest) s.moving = true;
         }
-        if (m.towers.items.len != 0) m.refresh();
+        if (moved and m.towers.items.len != 0) m.refresh();
     }
 };

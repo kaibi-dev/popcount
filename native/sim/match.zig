@@ -1502,6 +1502,9 @@ pub const Match = struct {
             }
             w.events = null;
             try m.harvest(w);
+            // RotateAreaAction.PerformAction (12ccb90) appends Process
+            // behind the weapons already registered at round end.
+            if (m.maps.motion.moving) m.maps.motion.advance(m, .rotations);
             if (rates_pending) {
                 m.activateRateZones();
                 rates_pending = false;
@@ -1550,7 +1553,7 @@ pub const Match = struct {
     fn idle(m: *Match, end: u32) !void {
         while (m.tick < end) {
             const start_tick = m.tick;
-            if (m.maps.motion.moving) m.maps.motion.advance(m);
+            if (m.maps.motion.moving) m.maps.motion.advance(m, .idle);
             try m.abilities.before(m, m.tick + 1, m.clock);
             if (m.maps.power.due <= m.tick + 1) try @import("../maps/map_towers.zig").dispatch(&m.maps.power, m);
             if (m.maps.fire.next <= m.tick + 1) {

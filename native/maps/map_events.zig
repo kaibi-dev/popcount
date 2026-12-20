@@ -78,7 +78,13 @@ fn perform(q: Step, m: *Match, signal: Signal) void {
                 m.maps.next_time = @min(m.maps.next_time, progress.due);
             };
         },
-        .motion => m.maps.motion.start(m, q.target),
+        .motion => {
+            if (signal.restored) |count| {
+                if (m.data().maps.motions[q.target].duration != 0)
+                    return m.maps.motion.restoreRotation(m, q.target, count);
+            }
+            m.maps.motion.start(m, q.target);
+        },
         .pause => {
             for (m.towers.items) |*tower| {
                 if (q.enabled and maps.regionAt(m, tower) == q.target) tower.suspended_by = q.target;
@@ -134,6 +140,7 @@ pub const Progress = struct {
 };
 
 pub const Signal = struct {
+    restored: ?u32 = null,
     kind: @FieldType(Trigger, "kind"),
     number: u32 = 0,
     before: f64 = 0,
@@ -175,6 +182,13 @@ pub fn notify(m: *Match, incoming: Signal) void {
         var triggered = false;
         for (event.triggers, 0..) |t, i| {
             if (!met(t, m, signal, state.*)) continue;
+            if (signal.restored) |*completed| {
+                // Spawner.Init (12b3710) sets CurrentRound = startRound - 1.
+                // CheckIfTriggered (12b9660) counts through CurrentRound - 1.
+                // MapEvent.GetTriggerCount (12c5280) combines matching counts.
+                const count = if (signal.number <= t.round) 0 else if (t.period == 0) 1 else (signal.number - 1 - t.round) / t.period + 1;
+                completed.* = if (!triggered) count else if (event.all) @min(completed.*, count) else @max(completed.*, count);
+            }
             if (t.kind == .elapsed) state.due = none;
             state.flags |= @as(u64, 1) << @intCast(i);
             triggered = true;
@@ -212,7 +226,7 @@ pub fn schedule(m: *Match) void {
     }
 }
 pub fn before(m: *Match) void {
-    if (m.maps.motion.moving) m.maps.motion.advance(m);
+    if (m.maps.motion.moving) m.maps.motion.advance(m, .platforms);
     if (m.maps.next_time <= m.clock + 1) {
         m.maps.next_time = none;
         notify(m, .{ .kind = .elapsed, .number = m.number });
@@ -240,5 +254,5 @@ pub fn ready(m: *Match) void {
     };
     notify(m, .{ .kind = .created, .number = m.number - 1 });
     notify(m, .{ .kind = .reverse, .number = m.number - 1 });
-    notify(m, .{ .kind = .after, .number = m.number - 1 });
+    notify(m, .{ .kind = .after, .number = m.number - 1, .restored = 0 });
 }

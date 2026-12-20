@@ -652,7 +652,10 @@ fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect) vo
     }
     if (duration != original.lifespan and duration > 0) v.lifetime = frames(duration * 60 + 0.5);
     if (v.rate != original.rate) {
-        const timing = @import("timing.zig").Rate.fromSeconds(v.rate);
+        // UpdatedModel (f43470) calls CalcRateFrames (f40010) during a
+        // reload too. WeaponRateMin caps the clock, not the model's rate.
+        const minimum = if (slots.rules) |rules| rules.minimum else 0;
+        const timing = @import("timing.zig").Rate.fromSeconds(@max(v.rate, minimum));
         v.period = timing.period;
         v.missed_rate = timing.missed;
     }

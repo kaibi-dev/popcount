@@ -167,6 +167,8 @@ fn acquire(self: Seek, world: *World, shot: *Shot, brackets: ?[]const Bracket) ?
         if (target == null or !valid(self, world, shot, &world.bloons.items[target.?])) {
             target = null;
             shot.target = 0;
+            // TrackTarget.Process (101a570) clears the full Target.
+            m.emission_target = .{};
         }
     }
     if (clock >= m.search_at) {
@@ -174,6 +176,9 @@ fn acquire(self: Seek, world: *World, shot: *Shot, brackets: ?[]const Bracket) ?
         if (self.retarget and (self.always or target == null)) {
             target = if (self.delay != 0) random(self, world, shot) else closest(self, world, shot, 0, true, brackets);
             shot.target = if (target) |i| world.bloons.items[i].id else 0;
+            // GetNewTarget (1019de0) installs a fresh Target (d06610).
+            // CheckFraction (fc9470) forwards it to the child emission.
+            if (target) |i| shot.retainTarget(world.attack(shot.attack), capture(&world.bloons.items[i], world)) else m.emission_target = .{};
             m.offset = .{};
         }
     }

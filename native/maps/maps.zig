@@ -46,6 +46,32 @@ pub const Obstacle = specs.Obstacle;
 pub const Freeze = specs.Freeze;
 pub const Spec = specs.Spec;
 
+// Path.CalcPointInfo (12aca50) calls Math.CapAngle (125dd80).
+// Adding 360 to a tiny negative heading can round to exactly 360.
+// Wrap it again before Bloon.SetPath (12f4c10) seeds prevRot.
+fn pathAngles(a: Allocator, angles: []const f32) ![]const f32 {
+    for (angles, 0..) |angle, i| {
+        if (angle >= 0 or angle + 360 != 360) continue;
+        const copy = try a.dupe(f32, angles);
+        for (copy[i..]) |*v| {
+            if (v.* < 0 and v.* + 360 == 360) v.* = 0;
+        }
+        return copy;
+    }
+    return angles;
+}
+
+test "a negative path angle rounding up to a full turn seeds zero rotation" {
+    const raw = [_]f32{ -0.00000006886126, -90, 45 };
+    const angles = try pathAngles(std.testing.allocator, &raw);
+    defer std.testing.allocator.free(angles);
+    const path = track.Path{ .length = 3, .spawn = 0, .leak = 3, .bends = &.{ 0, 1, 2 }, .angles = angles };
+    try std.testing.expectEqual(0, path.heading(0));
+    try std.testing.expectEqual(270, path.heading(1));
+    try std.testing.expectEqual(45, path.heading(2));
+    try std.testing.expect(raw[0] < 0);
+}
+
 const Mode = enum { original, hidden, converted };
 const Removal = struct {
     active: bool,
@@ -93,6 +119,7 @@ pub const State = struct {
         s.circles = try a.alloc([4]f32, total);
         s.surfaces = try a.dupe(place.Surface, d.surfaces);
         s.paths = try a.dupe(track.Path, paths);
+        for (s.paths, d.setup.paths) |*path, base| path.angles = try pathAngles(a, base.angles);
         s.view.?.setup.paths = s.paths;
         if (spec.targeting) {
             s.targets = try a.alloc([]bool, paths.len);

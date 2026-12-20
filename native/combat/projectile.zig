@@ -382,7 +382,9 @@ fn hit(self: *Shot, world: *World, a: *const model.Attack, i: usize) !bool {
         !(a.contact_delay > 0 and self.motion.last_contact == world.tick);
 }
 
-fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
+// CollisionChecker.Process (1271b20) calls CollideMap (fb18f0), then
+// Destroy directly. A map hit skips Exhausted and Expired callbacks.
+fn collide(self: *Shot, world: *World, a: *const model.Attack) !bool {
     {
         // CollideBloons (fb1290) advances the iterator only while
         // CollideBloon permits. Failed pierce cannot consume more RNG.
@@ -391,7 +393,7 @@ fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
         const excludes_moabs = a.collision.moab == false or (a.collision.moab != true and a.collision.exclude & world.moab_tag != 0);
         // Projectile.HasValidBloonCollision (fb2770) uses the last
         // PathManager snapshot, even if an earlier shot split a blimp.
-        if (excludes_moabs and world.targets.only_moabs) return;
+        if (excludes_moabs and world.targets.only_moabs) return false;
         var contacts = world.collisions.query(self.pos, self.radius, excludes_moabs, a.pierce_point);
         while (contacts.contact(world)) |i| {
             // An inactive pooled object can become a live child during
@@ -412,13 +414,16 @@ fn collide(self: *Shot, world: *World, a: *const model.Attack) !void {
             if (!more) break;
         }
     }
-    if (self.pierce == 0 or a.ignore_blockers or a.has(.rebound)) return;
+    if (self.pierce == 0 or a.ignore_blockers or a.has(.rebound)) return false;
     const terrain = world.data.terrain;
     if (world.blockers.stops(terrain.circles, self.pos, self.height, a.blocker)) {
         try trigger(self, world, .contact, null, false);
         try trigger(self, world, .blocker, null, false);
         self.pierce = 0;
+        self.ttl = 0;
+        return true;
     }
+    return false;
 }
 
 // Ordinary darts have no pre-contact delegates or expiry callbacks.
@@ -431,7 +436,7 @@ pub fn straightFlight(a: *const model.Attack) bool {
 pub fn checkCollisions(self: *Shot, world: *World) !void {
     if (self.straight) {
         const a = world.attack(self.attack);
-        if (self.pierce > 0 and self.collisionDue(world.tick, a.collision_interval)) try collide(self, world, a);
+        if (self.pierce > 0 and self.collisionDue(world.tick, a.collision_interval) and try collide(self, world, a)) return;
         if (self.ttl != 0 and self.pierce != 0) self.travel_due = true;
         return;
     }
@@ -453,7 +458,7 @@ fn checkSpecial(self: *Shot, world: *World) !void {
     const a = world.attack(self.attack);
     if (a.value(.chip_map) and self.elapsed == 0) if (world.map_power) |s| @import("../maps/map_towers.zig").hit(s, world, self);
     if (a.get(.missile)) |q| {
-        if (q.charge != null and self.motion.missile.health == 0) try collide(self, world, a);
+        if (q.charge != null and self.motion.missile.health == 0 and try collide(self, world, a)) return;
         self.travel_due = true;
         return;
     }
@@ -518,7 +523,7 @@ fn checkSpecial(self: *Shot, world: *World) !void {
         // without applying damage. Instant moves after collisions, so
         // a distant target first becomes hittable on the next turn.
         const hop = a.at_target and self.motion.bounces > 0 and a.has(.bounce) and a.get(.bounce).?.delay != 0;
-        if (!a.has(.bounce) or self.elapsed == 0 or (hop and self.pierce > 0 and !self.hasHit(self.target))) try collide(self, world, a);
+        if ((!a.has(.bounce) or self.elapsed == 0 or (hop and self.pierce > 0 and !self.hasHit(self.target))) and try collide(self, world, a)) return;
         // A target lost after Retarget leaves Instant at the cached
         // endpoint. With no contact to schedule another hop, Age owns it.
         const pending = hop and self.pierce > 0 and !self.hasHit(self.target);
@@ -559,8 +564,7 @@ fn checkSpecial(self: *Shot, world: *World) !void {
     // Older PCAT 117 exports disabled ward collisions. The single
     // contact can exhaust a ward before its travel timer fires.
     if (self.pierce > 0 and !blocked and (a.collidable or a.has(.ward)) and collisionEnabled(self, a, world.clock) and
-        self.collisionDue(world.tick, a.collision_interval))
-        try collide(self, world, a);
+        self.collisionDue(world.tick, a.collision_interval) and try collide(self, world, a)) return;
     // CollideBloon (fb0f30) calls Exhausted (fb1b00) before returning
     // from collision. Children start at the impact point, before the
     // parent's next TravelStrait.Process or the target's next move.

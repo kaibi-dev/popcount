@@ -19,6 +19,17 @@ fn control(s: Node) !bool {
 fn idle(s: Node) !bool {
     return try control(s) and !(try s.read(bool, "active"));
 }
+// Apopalypse starts round 1 the instant its intro banner is dismissed, so the
+// intro banner itself is the only pre-round idle moment for read-only capture.
+fn apopalypseIntro(s: Node) bool {
+    return s.get("mode").is("Apopalypse") and s.get("controls").get("dialog").get("title").is("Apopalypse");
+}
+fn captureIdle(s: Node) !bool {
+    return s.get("phase").is("playing") and !(try s.read(bool, "terminal")) and
+        !(try s.read(bool, "paused")) and (!(try s.read(bool, "popup")) or apopalypseIntro(s)) and
+        s.get("menu").is("") and !(try s.read(bool, "autoStart")) and
+        s.has("micro") and !s.get("micro").is("armed") and !(try s.read(bool, "active"));
+}
 fn solo(s: Node) !void {
     if (!try s.read(bool, "inMatch") or !s.get("match").nonempty() or try s.read(bool, "coop")) return error.ExpectedSolo;
 }
@@ -167,10 +178,16 @@ fn placements(c: Context, channel: anytype, s: Node, grids: *Node, name: Text, p
     try out.put(c.a, grids, name, reply.get("points"));
 }
 
+fn captureBoundary(c: Context, channel: anytype, last: Node) !Node {
+    const s = try poll(c, channel, last);
+    if (!try captureIdle(s)) return error.NotIdle;
+    try same(last, s, &.{ "seq", "round", "lives", "shield", "availableCash", "towers", "abilities", "fast", "startRound", "endRound" });
+    return s;
+}
 pub fn capture(c: Context, channel: anytype, v: Options) !Node {
     const initial = try attach(c, channel);
-    if (!try idle(initial)) return error.NotIdle;
-    const s = try boundary(c, channel, initial);
+    if (!try captureIdle(initial)) return error.NotIdle;
+    const s = try captureBoundary(c, channel, initial);
     const layout = try request(c, channel, s, .{ .op = "map", .areas = true, .stride = 1 });
     if (!layout.get("map").is(try s.str("map"))) return error.UnexpectedMap;
     const shop = try request(c, channel, s, .{ .op = "shop" });
@@ -209,7 +226,7 @@ pub fn capture(c: Context, channel: anytype, v: Options) !Node {
         }
         try out.put(c.a, &result, "towerDetails", details);
     }
-    _ = try boundary(c, channel, s);
+    _ = try captureBoundary(c, channel, s);
     return result;
 }
 

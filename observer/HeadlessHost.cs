@@ -73,6 +73,9 @@ internal sealed class HeadlessHost : IDisposable
         return false;
     }
 
+    // Headless clones have no live UI analytics tracker; suppress only during private calls.
+    private static bool PrivatePowerAnalytics() => !privateCall;
+
     internal static void InstallIsolation(HarmonyLib.Harmony harmony)
     {
         var dispatch = AccessTools.Method(typeof(ModHelper), "PerformHook",
@@ -89,6 +92,10 @@ internal sealed class HeadlessHost : IDisposable
         var bloon = AccessTools.Method(typeof(CosmeticHelper), nameof(CosmeticHelper.GetBloonModel)) ??
             throw new MissingMethodException("CosmeticHelper.GetBloonModel");
         harmony.Patch(bloon, prefix: new HarmonyMethod(typeof(NativeGame), nameof(NativeGame.PrivateBloon)));
+        var powerAnalytics = AccessTools.Method(typeof(Il2CppAssets.Scripts.Simulation.Tracking.AnalyticsTrackerSim),
+            nameof(Il2CppAssets.Scripts.Simulation.Tracking.AnalyticsTrackerSim.OnPowerActive)) ??
+            throw new MissingMethodException("AnalyticsTrackerSim.OnPowerActive");
+        harmony.Patch(powerAnalytics, prefix: new HarmonyMethod(typeof(HeadlessHost), nameof(PrivatePowerAnalytics)));
     }
 
     internal Il2CppAssets.Scripts.Models.Map.MapModel Map => template.map;

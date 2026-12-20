@@ -86,6 +86,16 @@ SUITES = {
         "min_pass": 19,
         "total": 19,
     },
+    "parity_v9b": {
+        "manifest": "runs/parity-v9/suite-v9b.json",
+        "min_pass": 8,
+        "total": 8,
+    },
+    "parity_v10": {
+        "manifest": "runs/parity-v10/suite-v10-all.json",
+        "min_pass": 26,
+        "total": 26,
+    },
 }
 
 LONG_SUITES = {

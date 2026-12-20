@@ -710,6 +710,20 @@ const Slots = struct {
                 if (pattern.slot == key) break try pattern.targets(s.m, a);
             } else &.{};
             var change: variants.Change = .{ .grave = levels };
+            // SupportStackingRange.Mutate (10ba5d0) extends a single
+            // TravelStrait per AttackModel, shared by its weapon list.
+            const stacking = for (effects.slice()) |effect| {
+                if (effect.kind == .stack) break true;
+            } else false;
+            if (stacking and i != 0 and attack.lifespan > 0 and attack.attack_name.len != 0) {
+                for (p.weapons[0..i]) |prior| {
+                    const other = &input.attacks[prior.attack];
+                    if (other.lifespan > 0 and std.mem.eql(u8, other.attack_name, attack.attack_name)) {
+                        change.secondary_travel = true;
+                        break;
+                    }
+                }
+            }
             if (part.local) change.local = p.range;
             if (part.inherit) change.inherit = input.attacks[p.weapons[0].attack].eject;
             for (p.support.links) |q| {
@@ -1141,6 +1155,7 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         w.factory = try source.factory.clone(a);
         w.brackets = try source.brackets.clone(a);
         w.targets.only_moabs = source.targets.only_moabs;
+        w.targets.only_camo = source.targets.only_camo;
         w.targets.zones = try source.targets.zones.clone(a);
         w.targets.charges.counters = try source.targets.charges.counters.clone(a);
         @memcpy(w.collision_axes, source.collision_axes);
@@ -1266,6 +1281,14 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     try w.weapon_order.includeActivated(a, w.data.weapons, data.early);
     try slots.cycles(&w);
     for (w.data.weapons[0..data.firing], 0..) |part, i| {
+        // TranceTotemSpawner.Process (10e7b80) creates the separate
+        // tower on its first turn. Tier three fires from the parent.
+        if (w.attack(part.attack).has(.trance)) {
+            const t = m.tower(part.owner) orelse continue;
+            if (t.tiers[2] >= 4 and w.cycles[i].companion.born == null)
+                w.cycles[i].companion.born = w.tick + 1;
+            continue;
+        }
         if (part.orbit != null and w.attack(part.attack).value(.magus) == .phoenix) {
             w.cycles[i].companion.born = part.not_before;
             continue;

@@ -327,7 +327,7 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
         };
         return true;
     }
-    if (b.trance) |*state| if (@import("../towers/heroes/trance.zig").move(state, b, world, layer.*)) return true;
+    if (b.trance) |state| if (state.ended == null) return true;
     if (b.held_by != model.none) return true;
     if (world.boss.actors.items.len != 0) b.zone_scale *= @import("../boss/runtime.zig").motion(world, b);
     if (b.gliding) return true;

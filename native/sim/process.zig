@@ -68,6 +68,7 @@ pub const Entry = union(enum) {
     suction: u32,
     wind: u32,
     glide: u32,
+    trance: u32,
     // Keep every entry at 16 bytes, including the uncommon timer payload.
     timed_effect: struct { bloon: u32, order: u64 align(4) },
 };
@@ -346,7 +347,7 @@ pub const ProcessList = struct {
                     const i = list.bloons.get(id) orelse continue;
                     if (world.bloons.items[i].held_by == none) continue;
                 },
-                .glide => |id| if (id == none or list.bloons.get(id) == null) continue,
+                .glide, .trance => |id| if (id == none or list.bloons.get(id) == null) continue,
                 .wind => |id| {
                     if (id == none) continue;
                     if (list.bloons.get(id) == null) {
@@ -419,9 +420,10 @@ pub const ProcessList = struct {
         }
         for (bloons[bi..]) |*b| try list.register(.{ .bloon = b.id });
         for (shots[si..]) |*shot| try list.register(.{ .shot = shot.id });
-        for (bloons) |*b| if (b.held_by != none) {
-            try list.register(.{ .suction = b.id });
-        };
+        for (bloons) |*b| {
+            if (b.held_by != none) try list.register(.{ .suction = b.id });
+            if (b.trance != null) try list.register(.{ .trance = b.id });
+        }
         // PCAT 96 has deadlines but no delegate identity. Give each live
         // timer a private identity without mutating the shared catalog.
         for (bloons) |*b| {

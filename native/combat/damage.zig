@@ -66,6 +66,10 @@ pub fn strike(world: *World, shot: *Shot, target: usize) !void {
 fn morph(world: *World, shot: *const Shot, b: *bloon.Bloon, to: u32) !void {
     const layer = world.data.layers[b.layer];
     if (!layer.morphable) return;
+    // MorphBloon.Collide (ff4a00) calls Bloon.Damage before replacing
+    // the model. UnstableConcoctionSplash.PreDegrade (13793d0) reads
+    // the outgoing blimp's damage table and position.
+    if (b.effects.len != 0) try status.popped(world, b, true);
     if (!b.unpaid and !world.data.weapons[shot.weapon].sold) {
         var original = layer;
         var remaining = b.restored;
@@ -166,6 +170,9 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
             }
         }
     }
+    // RemoveBloonModifiers.Collide (ffb6a0) can pop Lead before
+    // Slow.Collide. AddMutator (12eec30) forwards to those children.
+    const before_removal = world.bloons.items.len;
     for (a.value(.cleanses)) |cleanse| {
         if (try @import("impact.zig").apply(&cleanse, world, b, shot.weapon, base > 0 and b.properties(layer) & a.immune == 0)) {
             try degrade(world, shot, target, cleanse.pop, shot.weapon, b.hp, &.{});
@@ -251,7 +258,6 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
     const winds = a.value(.winds);
     const wind_first = base == 0 or (winds.len != 0 and (winds[0].chance == 0 or winds[0].high > 99999 and winds[0].low == 0));
     if (wind_first) for (winds) |wind| try @import("impact.zig").blow(world, b, wind);
-    const before_removal = world.bloons.items.len;
     if (a.remove.len != 0 and b.effects.len != 0) {
         const outgoing = b.*;
         try status.clear(world, b, a.remove);
@@ -291,7 +297,7 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
         } else {
             try status.attachFromShot(world, b, id, shot.weapon, shot.elapsed, a);
             // Bloon.AddMutator (12eec30) also visits the children created
-            // by a final damage tick during RemoveMutatorsFromBloon.
+            // by a cleanse or a final tick during RemoveMutatorsFromBloon.
             for (world.bloons.items[before_removal..]) |*child|
                 try status.attachAfterShot(world, child, id, shot.weapon, shot.elapsed, a, true);
         }
@@ -477,20 +483,19 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     // CreditPopsToParentTower.OnBloonDamaged (1044910) forwards
     // non-regrow damage only. OnDestroy (1044a40) clears the parent
     // binding, so lingering shots can still hit but cannot credit it.
-    defer if (shot) |projectile| {
-        if (projectile.sentry != model.none) {
-            for (world.sentries.items) |*unit| {
-                if (unit.id != projectile.sentry) continue;
-                unit.damage += cycle.damage - dealt;
-                // Bloon.Degrade (12f0160) also credits numOfDegrades to
-                // the live tower's parent, independently of damage credit.
-                unit.pops += cycle.pops - before;
-                break;
-            } else {
-                cycle.damage = dealt;
-                cycle.pops = before;
-            }
-        }
+    const sentry = if (shot) |s| s.sentry else model.none;
+    const active_sentry = if (sentry != model.none) for (world.sentries.items, 0..) |unit, i| {
+        if (unit.id == sentry) break i;
+    } else null else null;
+    defer if (active_sentry) |i| {
+        const unit = &world.sentries.items[i];
+        unit.damage += cycle.damage - dealt;
+        // Bloon.Degrade (12f0160) also credits numOfDegrades to
+        // the live tower's parent, independently of damage credit.
+        unit.pops += cycle.pops - before;
+    } else if (sentry != model.none) {
+        cycle.damage = dealt;
+        cycle.pops = before;
     };
     const spirit = if (world.corvus) |*c| c.slot == slot and @import("../towers/heroes/corvus.zig").childAttack(c, world, payload) else false;
     defer if (spirit) {
@@ -638,6 +643,7 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             if (child.hp == 0) continue;
             if (regrown_origin) child.unpaid = true;
             try world.process_list.registerBloon(child.id, end);
+            if (child.trance != null) try world.process_list.register(.{ .trance = child.id });
             try world.targets.charges.spawn(world, end, child.id, outgoing.id);
             try status.publish(world, child, true);
             if (end != i) world.bloons.items[end] = child.*;
@@ -712,7 +718,16 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     // DistributeCash.PostDegrade (1328e30) scales the complete damage
     // result by round income before applying Syphon Funding, then Trojan.
     if (cash != 0 and world.economy.increases.len != 0) world.economy.increase(world, slot, paid);
-    try world.economy.creditPop(world, slot, spirit, if (shot) |s| s.sentry else model.none, cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier);
+    const payment = cash * world.data.weapons[slot].income * multiplier + additive * world.data.economy.multiplier;
+    // DistributeCash.PostDegrade (1328e30) goes straight to AddSharedCash
+    // when the firing tower is destroyed, bypassing its float subtotal.
+    if (sentry != model.none and active_sentry == null) {
+        world.economy.receive(world, payment);
+    } else if (active_sentry == null or world.sentries.items[active_sentry.?].expires > world.tick) {
+        // UpdateStagedCash (bfc570) skips a tower destroyed between
+        // collision and settlement, losing this turn's subtotal.
+        try world.economy.creditPop(world, slot, spirit, sentry, payment);
+    }
     var payout: f64 = 0;
     // ProjectileCreateShieldOnPop.OnBloonDegrade (ff7b20) pays for
     // degrades rather than damage, capped independently of mana shield.

@@ -23,7 +23,7 @@ pub const Pool = struct {
     pub fn afterDeath(self: *Pool, world: anytype, id: u32, after: []const u32) !void {
         for (after) |spec| {
             const effect = &world.data.effects[spec];
-            if (!effect.cascade or effect.layers == 0 or
+            if (effect.layers == 0 or
                 (effect.kind != .FreezeModel and effect.kind != .SlowModel)) continue;
             try self.counters.append(world.alloc, .{ .id = id, .spec = spec, .remaining = effect.layers, .destroyed = true });
         }

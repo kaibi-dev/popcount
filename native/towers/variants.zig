@@ -45,6 +45,7 @@ pub const Effects = struct {
 
 pub const Change = struct {
     spectre: bool = false,
+    secondary_travel: bool = false,
     avatar: ?u32 = null,
     scrap: ?f32 = null,
     grave: u32 = 0,
@@ -149,7 +150,7 @@ pub const Bank = struct {
         };
         var boost: u32 = 0;
         var extra: std.ArrayList(model.Modifier) = .empty;
-        if (change.weapon) applyWeapon(&v, &slots, effects);
+        if (change.weapon) applyWeapon(&v, &slots, effects, !change.secondary_travel);
         // RangeMutator.ApplyToChildProjectiles (1152e20) walks the
         // TravelStrait descendants, including EmitOnPop's projectile.
         if (change.payload_range and v.lifespan > 0) {
@@ -411,7 +412,10 @@ pub const Bank = struct {
             for (v.effects, 0..) |spec_id, i| {
                 var spec = bank.statuses()[spec_id];
                 const tick = periodic.count != 0 and spec.dot != none and spec.hex == 0;
-                if (!tick and spec.payload == none) continue;
+                // Slow.Collide (1004cf0) obtains the projectile model's
+                // mutator. RemoveMutator (1277250) compares by identity,
+                // so an upgraded or buffed nail owns a separate pin.
+                if (!tick and spec.payload == none and spec.kind != .SlowOnPopModel) continue;
                 if (tick)
                     spec.dot = try bank.derive(alloc, base, spec.dot, child, periodic.slice());
                 // EmitOnDestroy and other projectile-bearing behaviors
@@ -613,7 +617,7 @@ fn extraLifespan(v: Attack, effect: Effect) f32 {
     return if (v.step != 0) effect.additive / (60 * v.step) else 0;
 }
 
-fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect) void {
+fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect, first_travel: bool) void {
     const original = v.*;
     var duration = v.lifespan;
     for (effects) |effect| {
@@ -659,7 +663,7 @@ fn applyWeapon(v: *Attack, slots: *Behavior.Builder, effects: []const Effect) vo
             },
             .stack => if (!v.fixed_range) {
                 v.reach *= n;
-                duration *= n;
+                if (first_travel) duration *= n;
             },
             .range, .brewRange => if (!v.fixed_range) {
                 v.reach += if (n == 0) effect.additive else original.reach * n;

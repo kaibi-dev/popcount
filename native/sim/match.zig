@@ -400,6 +400,10 @@ pub const Match = struct {
             }
             // Submerge.OnUpgraded (10cc400) surfaces a newly formed Paragon.
             if (t.paragon != null and t.mode == .Submerge and std.mem.findScalar(model.Target, p.targets, .First) != null) t.mode = .First;
+            // Tower.UpdatedModel (d17cb0) calls UpdateTargetType (d17460).
+            // When the first selectable modes appear, prefer First even
+            // when it comes last in the Primary Expertise supplier list.
+            if (t.mode == null and old.targets.len == 0 and std.mem.findScalar(model.Target, p.targets, .First) != null) t.mode = .First;
         }
         if (t.mode == null or std.mem.findScalar(model.Target, p.targets, t.mode.?) == null)
             t.mode = if (p.targets.len > 0) p.targets[0] else null;

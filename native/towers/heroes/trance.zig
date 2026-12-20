@@ -28,10 +28,14 @@ pub const Orbit = specs.Trance.Orbit;
 
 // A completed sequence leaves the mutation installed during its
 // cooldown. Its owner can be gone while the target returns to the track.
-pub fn move(self: *Orbit, b: *Bloon, world: *World, layer: model.Layer) bool {
+pub fn advance(world: *World, b: *Bloon) bool {
+    if (b.hp == 0) return false;
+    const self = if (b.trance) |*orbit| orbit else return false;
+    const layer = world.data.layers[b.layer];
     self.age += 1;
     if (self.ended) |last| {
-        if (self.age - last > self.rule.cooldown) b.trance = null;
+        if (self.age - last <= self.rule.cooldown) return true;
+        b.trance = null;
         return false;
     }
     const rotate = layer.circles.len != 0;
@@ -81,6 +85,9 @@ pub fn collide(world: *World, shot: *Shot, index: usize, rule: Rule) !void {
     if (b.trance == null and !layer.unliftable) {
         const owner = world.data.weapons[shot.weapon].owner;
         if (source(world, owner)) |w| {
+            // Initialise (12fd300) takes the bloon off track immediately.
+            // Process (12fdbb0) starts on the next simulation turn.
+            try world.process_list.register(.{ .trance = b.id });
             b.trance = .{ .owner = owner, .rule = rule, .origin = b.pos, .rotation = up.angleTo(b.pos.sub(w.pos)) };
         }
     }

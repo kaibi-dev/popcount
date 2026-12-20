@@ -18,7 +18,7 @@ pub const Companion = struct {
     pos: Vec,
     damage: u64,
     pops: u64,
-    mode: model.Target,
+    mode: ?model.Target,
     range: f32,
     camo: bool,
     index: usize,
@@ -47,6 +47,14 @@ pub const Companion = struct {
         if (born > w.tick) return null;
         const t = m.tower(slot.owner) orelse return null;
         var child = Companion{ .key = base + @as(i64, born) * 0x100000 + t.id * 64, .parent = t.id, .name = undefined, .pos = slot.pos, .damage = stats.damage, .pops = stats.pops, .mode = .Pursuit, .range = t.range, .camo = w.attack(slot.attack).camo, .index = index };
+        // SyncMutators (10e7fa0) mirrors the parent buffs. The totem
+        // has no target selector and owns a separate firing cycle.
+        if (w.attack(slot.attack).has(.trance)) {
+            child.key += 34;
+            child.name = "TranceTotem";
+            child.mode = null;
+            return child;
+        }
         if (w.corvus) |*c| if (index == c.slot) {
             child.name = "SpiritTower";
             child.pos = c.spirits[0].pos;

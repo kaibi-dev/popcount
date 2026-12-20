@@ -1061,6 +1061,130 @@ test "a filtered MOAB stun expires before movement on its last tick" {
     try equal(0, w.bloons.items[0].effects.len);
 }
 
+test "a blocked slow keeps its deadline but only modifies a susceptible layer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var slow = status.grow_block;
+    slow.kind = .SlowModel;
+    slow.name = "Stun:Shockwave";
+    slow.speed = 0;
+    slow.frames = 12;
+    slow.adjustments = &.{.{ .tags = 1, .speed = 1, .duration = 1, .override = 0, .invert = false, .reset = false, .prevent = true }};
+    var resistant = layer;
+    resistant.tags = 1;
+    var w = try setup(arena.allocator(), &.{ resistant, layer }, &.{slow});
+    const b = &w.bloons.items[0];
+    try status.attach(&w, b, 0, 0, 0);
+    try expect(status.has(b, &w, "Stun"));
+    try expect(!status.hasKey(b, &w, "Stun"));
+    try equal(null, b.speed);
+    b.layer = 1;
+    try status.degrade(&w, b, false, false);
+    try expect(status.hasKey(b, &w, "Stun"));
+    try equal(0, b.speed.?);
+    try status.update(&w, 0, 12, .before_move);
+    try equal(null, b.speed);
+}
+
+test "pin removes the first matching timer in priority order, leaving the other deadline" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var pin = status.grow_block;
+    pin.kind = .SlowOnPopModel;
+    pin.name = "Stun:Weak";
+    pin.frames = 60;
+    pin.speed = 0;
+    pin.layers = 2;
+    pin.unique = true;
+    var foam = pin;
+    foam.kind = .SlowModel;
+    foam.name = "Slow";
+    foam.speed = 0.5;
+    foam.layers = 0;
+    for ([_]bool{ false, true }) |with_foam| {
+        var w = try setup(arena.allocator(), &.{layer}, &.{ pin, foam });
+        const b = &w.bloons.items[0];
+        if (with_foam) try status.attach(&w, b, 1, 0, 0);
+        for ([_]u32{ 0, 10 }) |now| {
+            b.elapsed = now;
+            try status.attach(&w, b, 0, 0, 0);
+            try status.degrade(&w, b, false, false);
+        }
+        try equal(1, b.effects[0].layers);
+        try equal(@as(u32, if (with_foam) 70 else 60), b.effects[0].expires);
+        try status.update(&w, 0, 60, .before_move);
+        try equal(with_foam, b.speed != null);
+    }
+}
+
+test "a sentry destroyed before settlement loses staged cash and later shots pay directly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]u32{ 99, 100, 101 }) |expiry| {
+        var w = try setup(arena.allocator(), &.{layer}, &.{});
+        if (expiry >= w.tick) try w.sentries.append(w.alloc, .{
+            .id = 7,
+            .slot = 0,
+            .spawner = 0,
+            .choice = 0,
+            .pos = .{},
+            .height = 0,
+            .mode = .First,
+            .expires = expiry,
+        });
+        w.economy.staging = true;
+        var shot = projectile.Shot{ .id = 8, .sentry = 7, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{}, .ttl = 1, .pierce = 1, .height = 0, .step = 0, .radius = 1, .origin = .{} };
+        try damage.degrade(&w, &shot, 0, 0, 0, 1, &.{});
+        try equal(@as(f64, if (expiry < w.tick) 1 else 0), w.cash);
+        w.economy.settle(&w);
+        try equal(@as(f64, if (expiry == w.tick) 0 else 1), w.cash);
+    }
+}
+
+test "trance suspends path movement immediately and starts orbiting on the next turn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const trance = @import("../towers/heroes/trance.zig");
+    const rule = trance.Rule{ .speed = 3, .moab = 1, .duration = 10, .cooldown = 5, .radius = 20, .cap = 0, .immune = 0 };
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var caster = attack;
+    caster.behaviors = &.{.{ .trance = rule }};
+    w.data.attacks = &.{caster};
+    w.cycles[0].ready = 1000;
+    w.bloons.items[0].pos = .{ .y = 10 };
+    var shot = projectile.Shot{ .id = 1, .weapon = 0, .attack = 0, .pos = .{}, .dir = .{}, .ttl = 1, .pierce = 1, .height = 0, .step = 0, .radius = 1, .origin = .{} };
+    w.process_list.lock();
+    try trance.collide(&w, &shot, 0, rule);
+    try expect(try bloon.move(&w.bloons.items[0], &w));
+    try equal(20, w.bloons.items[0].distance);
+    try equal(10, w.bloons.items[0].pos.y);
+    try w.process_list.unlock();
+    try rounds.advance(&w);
+    try equal(13, w.bloons.items[0].pos.y);
+    try equal(1, w.bloons.items[0].trance.?.age);
+}
+
+test "a reveal cannot change the previous path snapshot during the collision pass" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var hidden = layer;
+    hidden.camo = true;
+    hidden.radius = 5;
+    var w = try setup(arena.allocator(), &.{ hidden, layer }, &.{});
+    try w.collisions.beginFill(w.alloc, 1);
+    try w.targets.begin(Bloon, model.Layer, w.bloons.items, w.factoryOrder(), w.data.layers, w.data.paths, &.{}, w.alloc, &w.collisions);
+    try expect(w.targets.only_camo);
+    w.bloons.items[0].layer = 1;
+    var shot = projectile.Shot{ .id = 1, .weapon = 0, .attack = 0, .pos = w.bloons.items[0].pos, .dir = .{}, .ttl = 2, .pierce = 1, .height = 0, .step = 0, .radius = 1, .origin = .{} };
+    try projectile.checkCollisions(&shot, &w);
+    try equal(1, w.bloons.items[0].hp);
+    try w.targets.begin(Bloon, model.Layer, w.bloons.items, w.factoryOrder(), w.data.layers, w.data.paths, &.{}, w.alloc, null);
+    try expect(!w.targets.only_camo);
+    w.tick += 1;
+    try projectile.checkCollisions(&shot, &w);
+    try equal(0, w.bloons.items[0].hp);
+}
+
 test "shockwave consumes the application tick before the first movement" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2303,7 +2427,7 @@ test "a later application keeps the original damage callback after the first tim
     try equal(220, b.effects[0].due.?);
     try expect(b.effects[1].due == null);
     w.clock += 30;
-    try status.update(&w, 0, 40, .after_move);
+    try status.update(&w, 0, 40, .dot_expiry);
     try equal(2, b.effects.len);
     try equal(50, b.effects[0].expires);
     try equal(220, b.effects[0].due.?);
@@ -2587,7 +2711,7 @@ test "a timed projectile uses round time and samples the live host at its proces
     try equal(1, w.process_list.effect_order);
     w.clock += 1;
     try status.update(&w, 0, 2, .combat);
-    try status.update(&w, 0, 2, .after_move);
+    try status.update(&w, 0, 2, .dot_expiry);
     try equal(0, w.created.items.len);
     b.pos.x = 42;
     b.altitude = 27;
@@ -2615,7 +2739,7 @@ test "a timed emission on expiry fires once even if the process deadline coincid
     w.bloons.items[0].pos.x = 12;
     try status.update(&w, 0, 2, .before_move);
     w.bloons.items[0].pos.x = 13;
-    try status.update(&w, 0, 2, .after_move);
+    try status.update(&w, 0, 2, .dot_expiry);
     try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(0, w.bloons.items[0].effects.len);
     try equal(1, w.created.items.len);
@@ -2631,7 +2755,7 @@ test "a queued damage callback rechecks the current deadline before dealing dama
     b.hp = 3;
     try status.attach(&w, b, 0, 0, 0);
     w.clock = 130;
-    try status.update(&w, 0, 30, .after_move);
+    try status.update(&w, 0, 30, .dot_expiry);
     try equal(130, b.effects[0].due.?);
     var delayed = b.effects[0];
     delayed.due = 131;
@@ -2639,7 +2763,7 @@ test "a queued damage callback rechecks the current deadline before dealing dama
     try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(3, b.hp);
     w.clock = 131;
-    try status.update(&w, 0, 31, .after_move);
+    try status.update(&w, 0, 31, .dot_expiry);
     try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(2, b.hp);
     try equal(161, b.effects[0].due.?);

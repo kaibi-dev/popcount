@@ -170,8 +170,12 @@ fn trackThrow(self: *Cycle, world: *World, w: model.Weapon, aim: bloon.Aim) void
             world.cycles[main].heading = p.rotation;
         }
     } else if (world.indexOf(aim.id)) |i| {
-        self.last_bloon_pos = world.bloons.items[i].pos;
-        self.heading = direction(world, w, self.last_bloon_pos.add(aim.offset)).rotation();
+        const point = world.bloons.items[i].pos;
+        // Weapon.Process (f41f80) stores the initial target separately
+        // from the display heading used by RotateToTarget (110ce60).
+        const attack = world.attack(w.attack);
+        if (!attack.flags.aim_at_bloon or !attack.has(.post_bearing)) self.last_bloon_pos = point;
+        self.heading = direction(world, w, point.add(aim.offset)).rotation();
         if (self.chassis) |*base| {
             base.offset = self.heading - base.angle;
             self.heading = base.angle + base.offset;
@@ -328,6 +332,7 @@ pub fn advance(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim) !voi
 }
 
 fn windup(self: *Cycle, world: *World, w: model.Weapon, selected: bloon.Aim, target: Target, frames: i32) void {
+    if (target.index != null) self.last_bloon_pos = target.pos;
     self.pending = selected;
     self.pending_camo = target.camo;
     if (target.index) |i| self.pending_target = flight.capture(&world.bloons.items[i], world);
@@ -705,7 +710,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
     }
     // SpawnDart observes animationStartedAt after Process clears it.
     const owner = if (self.plane) |plane| plane.key else if (self.sentry != model.none) @import("sentry.zig").key(self.sentry) else @import("subtower.zig").Phoenix.weaponOwner(w, world.data.aircraft);
-    try world.fires.append(world.alloc, .{ .companion = if (self.companion.born != null and (w.air != model.none or w.orbit != null)) index else model.none, .owner = owner, .attack = w.attack, .rate = rate.period, .offset = a.animation, .last = self.last_emission });
+    try world.fires.append(world.alloc, .{ .companion = if (self.companion.born != null and (w.air != model.none or w.orbit != null or a.has(.trance))) index else model.none, .owner = owner, .attack = w.attack, .rate = rate.period, .offset = a.animation, .last = self.last_emission });
     if (w.ammo != 0) {
         self.spent_ammo += 1;
         if (self.spent_ammo >= w.ammo) world.rebind = true;
@@ -1071,6 +1076,17 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
         null;
     const previous = if (!w.controller and display != null) world.cycles[display.?].heading else 0;
     var rotation: f32 = if (toward) previous else b.rotation orelse if (a.rotates or !world.cached) delta.rotation() else previous;
+    // RotateToTargetAttackOffset.Process (110ca30) restores independent
+    // mounts to their initial radial direction (110ca90). SetRotation
+    // (110cba0) subtracts the origin again after the vector addition.
+    if (a.get(.attack_origin)) |q| if (q.independent and b.lost_during_windup and a.instantWrapper() != null) {
+        const radial = Vec{ .x = q.offset[0], .y = q.offset[1] };
+        // PCAT 117 retains the eight arm offsets but omits startRotation.
+        // The arms start halfway between adjacent 45-degree axes.
+        const start = @round((radial.rotation() - 22.5) / 45) * 45 + 22.5;
+        const pivot = direction(world, w, .{}).scaled(-1);
+        rotation = pivot.add(Vec.forward(start)).sub(pivot).rotation();
+    };
     if (w.orbit != null and a.value(.magus) == .phoenix) {
         rotation = world.cycles[slot].orbit.rotation() + 90;
     }
@@ -1179,7 +1195,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // UseParentEject.EmitPosition (fbcd80) samples the display, even
     // after the target dies. SingleEmmisionTowardsTarget.GetDirection
     // (f3ea50) rotates the vector from that point before normalizing.
-    if (toward or (companion_plane and a.flags.aim_at_bloon and a.has(.post_bearing) and b.index != null)) {
+    if (a.flags.aim_at_bloon and a.has(.post_bearing)) {
         dir = normalized(point.sub(pos).rotated(a.value(.post_bearing)));
     } else {
         // EmissionRotationOffBloonDirection (f2b5d0) uses the live center.
@@ -1299,7 +1315,10 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
         shot.motion.end = if (a.has(.dispersion)) aim else b.pos;
         shot.motion.end_z = if (a.has(.dispersion)) end_height else b.height;
     }
-    if (a.instantWrapper() != null) {
+    if (a.instantWrapper()) |instant| {
+        // Instant.Process (fe79d0) checks the original Target's validity
+        // on its first turn, including loss during the windup.
+        if (b.lost_during_windup and instant.expire) shot.target = b.retained.id;
         shot.motion.start_z = b.height;
         shot.motion.end = point;
         shot.motion.end_z = b.height;
@@ -1315,7 +1334,9 @@ fn emit(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: Ta
             shot.motion.duration = 0;
         }
     }
-    if (a.value(.sentries).len != 0) shot.motion.deployment_rotation = b.rotation orelse dir.rotation();
+    // CreateTower.Exhausted (fd4f30) copies the projectile rotation.
+    // BaseEmit (f2dd80) computes that angle from the emitted direction.
+    if (a.value(.sentries).len != 0) shot.motion.deployment_rotation = dir.rotation();
     if (a.value(.sentries).len == 4) shot.motion.choice = @import("sentry.zig").expert(world);
     return shot;
 }

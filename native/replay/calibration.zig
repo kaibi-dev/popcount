@@ -232,7 +232,11 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
             try check("pops", c.pops, try row.read(u64, "pops"));
             try check("range", c.range, try row.read(f32, "range"));
             try check("camo", c.camo, try row.flag("camo"));
-            if (!row.get("target").is(if (c.item != null and c.item.?.kind == .CreepyIdol) "None" else @tagName(c.mode))) return error.TargetModeMismatch;
+            if (c.item != null and c.item.?.kind == .CreepyIdol) {
+                if (!row.get("target").is("None")) return error.TargetModeMismatch;
+            } else if (c.mode) |mode| {
+                try check("target", mode, try row.read(@import("../catalog/model.zig").Target, "target"));
+            } else if (!row.get("target").is("None") or row.get("targets").exists()) return error.TargetModeMismatch;
             const worth = if (c.item != null and c.item.?.kind == .ShootyTurret) c.item.?.worth else 0;
             try check("worth", worth, try row.read(f32, "worth"));
             for ([_]Text{ "sellFor", "cashEarned" }) |field| try check(field, @as(f64, 0), try row.read(f64, field));

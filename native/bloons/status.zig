@@ -159,7 +159,14 @@ pub fn has(b: *const Bloon, world: *const World, name: []const u8) bool {
 // IsMutatedBy callers still need the ID and prefix rules in has().
 pub fn hasKey(b: *const Bloon, world: *const World, key: []const u8) bool {
     if (key.len == 0) return false;
-    for (b.effects) |e| if (std.mem.find(u8, world.data.effects[e.spec].name, key) != null) return true;
+    for (b.effects) |e| {
+        const spec = &world.data.effects[e.spec];
+        if (std.mem.find(u8, spec.name, key) == null) continue;
+        // DamageModifierForBloonState.IsCheckPassed (fd8f20) also
+        // requires WasModelMutated (1271560) on the current layer.
+        if (spec.kind == .SlowModel and spec.adjustments.len != 0 and resolve(spec, world.data.layers[b.layer], spec.frames) == null) continue;
+        return true;
+    }
     return intrinsic(b, world, key);
 }
 
@@ -322,6 +329,16 @@ fn insertMutation(specs: []const Spec, effects: []Active, len: usize, entry: Act
     } else lo;
     std.mem.copyBackwards(Active, effects[middle + 1 .. len + 1], effects[middle..len]);
     effects[middle] = entry;
+    // DepleteMutatorsForNumLayers (12f0aa0) consumes the oldest
+    // charge (12f48c0), but RemoveMutator (1277250) removes the first
+    // timer with the same model identity in priority order.
+    if (specs[entry.spec].kind == .SlowOnPopModel) {
+        for (effects[middle + 1 .. len + 1]) |*old| {
+            if (old.spec != entry.spec or old.weapon != entry.weapon or old.start >= entry.start) continue;
+            std.mem.swap(u32, &old.layers, &effects[middle].layers);
+            break;
+        }
+    }
 }
 
 // Mutable.ApplyMutation (12758b0) checks stack limits after sorting.
@@ -369,7 +386,12 @@ fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forward
     // ability with no such filter can still refresh a stronger slow.
     if (!eval.allows(spec.filter, layer, b, world)) return;
     if (duration == 0) return;
-    const resolved = resolve(spec, layer, duration) orelse return;
+    // Slow.Collide (1004cf0) installs the timer even when a tag
+    // prevents mutation. A later layer can accept the same slow.
+    const resolved = resolve(spec, layer, duration) orelse blk: {
+        if (spec.kind != .SlowModel or spec.adjustments.len == 0) return;
+        break :blk resolveAdjusted(spec, layer, duration, &.{}) orelse return;
+    };
     // Hex.Initialise (1352d90) registers on the first simulation
     // tick after the cast. Process (1353270) measures from that tick.
     const start = if (spec.hex > 0) world.clock +| 1 else b.elapsed;
@@ -417,7 +439,7 @@ fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forward
             // Non-cascading effects insert a separate timer (1275420).
             // Even unique buffs affect the sorted position of the next
             // glue level checked by FilterGlueLevel (f2fb40).
-            if ((spec.kind == .SlowModel and spec.glue != 0) or
+            if (spec.kind == .SlowOnPopModel or spec.kind == .SlowModel or
                 spec.kind == .RemoveDamageTypeModifierModel or
                 (spec.kind == .FreezeModel and old.kind == .FreezeModel))
             {
@@ -544,10 +566,10 @@ pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
     for (b.effects) |e| {
         const spec = &world.data.effects[e.spec];
         if (e.layers == 1 or moab and !spec.retain or sibling and spec.dont_copy) continue;
-        // The forwarded timer survives intervening layers. On the
-        // terminal layer the captured Rainbow-to-Red split resumes
-        // movement immediately, even with time left on the freeze.
-        if (spec.kind == .FreezeModel and spec.layers > 0 and e.layers == 0 and world.data.layers[b.layer].children.len == 0) continue;
+        // A forwarded freeze has no local layer counter (12eec30).
+        // Keep the existing terminal-layer release for CryoIce.
+        if (spec.kind == .FreezeModel and spec.layers > 0 and e.layers == 0 and
+            world.data.layers[b.layer].children.len == 0 and matches(spec.name, "CryoIce")) continue;
         effects[len] = e;
         // Mutable.CopyMutatorsFrom (1275fb0) passes the remaining
         // timer to AddMutator. A later cascade restores that duration
@@ -634,7 +656,7 @@ fn periodicDamage(spec: Spec) bool {
     return spec.dot != model.none and spec.hex == 0;
 }
 
-pub const Phase = enum { combat, before_move, after_move };
+pub const Phase = enum { combat, before_move, dot_expiry };
 
 fn phaseOf(spec: Spec) Phase {
     // SlowMaimMoab.Collide (1004220) adds a timed mutator. ProcessMute
@@ -642,14 +664,15 @@ fn phaseOf(spec: Spec) Phase {
     // Slow.Collide (1004cf0) and Freeze.Collide (fe4020) both use
     // AddMutatorForNumLayers (12ee900) with the same round clock,
     // including the tick of application.
-    if (spec.maim.len != 0 or spec.kind == .SlowModel or spec.kind == .SlowMinusAbilityDurationModel or spec.kind == .SlowForBloonModel or spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.knockback != null or
+    // SlowOnPop.Collide (1004b20) delegates to Slow.Collide after WillPopBloon.
+    if (spec.maim.len != 0 or spec.kind == .SlowModel or spec.kind == .SlowOnPopModel or spec.kind == .SlowMinusAbilityDurationModel or spec.kind == .SlowForBloonModel or spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.knockback != null or
         spec.event == .CarryProjectileModel or spec.event == .ProjectileOverTimeModel) return .before_move;
     // DamageOverTime.Process (1324450) checks the surviving layer.
-    return if (periodicDamage(spec)) .after_move else .combat;
+    return if (periodicDamage(spec)) .dot_expiry else .combat;
 }
 
 pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) !void {
-    const after_move = phase == .after_move;
+    const dot_expiry = phase == .dot_expiry;
     const b = &world.bloons.items[index];
     if (b.hp == 0 or b.effects.len == 0) return;
     const previous = b.effects;
@@ -658,7 +681,7 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
         const now = if (spec.hex > 0) world.clock else elapsed;
         // Most timers are neither due nor expiring. Classify by phase
         // only when this tick can actually change the mutation list.
-        if (e.expires > now and (after_move or e.due == null or e.due.? > now)) continue;
+        if (e.expires > now and (dot_expiry or e.due == null or e.due.? > now)) continue;
         if (phaseOf(spec.*) == phase) break;
     } else return;
     var count: usize = 0;
@@ -676,7 +699,7 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
             continue;
         }
         next[count] = e;
-        if (!after_move and spec.event != .ProjectileOverTimeModel and e.due != null and e.due.? <= now) next[count].due = now +| spec.interval;
+        if (!dot_expiry and spec.event != .ProjectileOverTimeModel and e.due != null and e.due.? <= now) next[count].due = now +| spec.interval;
         count += 1;
     }
     b.effects = next[0..count];
@@ -691,7 +714,7 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
         // Removing the first timed slot need not remove its behavior.
         // The remaining application inherits the original process slot
         // and lastTick. In particular there is no OnDestroy tick here.
-        if (after_move and expired) {
+        if (dot_expiry and expired) {
             const name = world.data.effects[e.spec].name;
             for (next[0..count]) |*other| {
                 if (!std.mem.eql(u8, world.data.effects[other.spec].name, name)) continue;
@@ -700,8 +723,8 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
                 continue :entries;
             }
         }
-        if (after_move and !expired) continue;
-        if (due > (if (after_move) world.clock else now)) continue;
+        if (dot_expiry and !expired) continue;
+        if (due > (if (dot_expiry) world.clock else now)) continue;
         const live = &world.bloons.items[index];
         if (live.hp == 0 or live.invulnerable) break;
         const spec = &world.data.effects[e.spec];

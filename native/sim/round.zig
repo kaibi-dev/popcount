@@ -484,16 +484,15 @@ fn moveBloon(self: *World, i: usize) !void {
         } else b.pos = b.pos.add(q.step);
         return;
     }
-    const elapsed = b.elapsed;
-    if (b.effects.len != 0) try status.update(self, i, elapsed + 1, .before_move);
-    if (!try bloon.move(b, self)) {
-        try leak(self, i);
-    } else if (b.effects.len != 0 and b.psi == null) {
-        // Mutable.ProcessMute (1276ef0) consumes this turn before
-        // the periodic delegate runs. An expired dot cannot get
-        // another full interval on the following turn.
-        try status.update(self, i, elapsed + 1, .after_move);
+    if (b.effects.len != 0) {
+        const elapsed = b.elapsed + 1;
+        try status.update(self, i, elapsed, .before_move);
+        // ProcessMute (1276ef0) removes an expiring DoT before Bloon.Process
+        // (12f42b0). OnDestroy (1324270) checks the deadline synchronously.
+        try status.update(self, i, elapsed, .dot_expiry);
+        if (self.bloons.items[i].hp == 0) return;
     }
+    if (!try bloon.move(&self.bloons.items[i], self)) try leak(self, i);
     // MoabBarrageBloonBehavior.Process (1358870) checks the explosion
     // after Bloon.Process, so splits use the blimp's completed step.
     if (self.bloons.items[i].barrage) |*barrage| try @import("../towers/abilities/barrage.zig").update(barrage, self, i);
@@ -568,6 +567,13 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                     b.held_by = model.none;
                     entry.suction = model.none;
                 } else @import("../towers/scrapper.zig").move(&self.scrappers[b.held_by], self, b);
+            },
+            .trance => |id| {
+                if (id == model.none) continue;
+                if (list.bloons.get(id)) |i| {
+                    if (@import("../towers/heroes/trance.zig").advance(self, &self.bloons.items[i])) continue;
+                }
+                entry.trance = model.none;
             },
             .glide => |id| {
                 if (id == model.none) continue;

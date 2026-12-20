@@ -164,8 +164,9 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         const at_enemy = t.at_bloon and enemy != null and enemy.?.hp != 0;
         var p = if (at_enemy) enemy.?.pos else self.pos;
         var spawn_z = if (at_enemy) geometry.height(&enemy.?, world) else self.height;
-        // BaseEmit (f2dd80) samples the surface after a lightning hit.
-        if (a.has(.lightning) and t.kind == .contact and enemy != null) {
+        // CreateProjectileOnExhaustPierce (fc9fc0) passes the victim
+        // to BaseEmit (f2dd80) even when keeping the parent's XY.
+        if ((t.kind == .exhaust_pierce or (a.has(.lightning) and t.kind == .contact)) and enemy != null) {
             spawn_z = @max(spawn_z, geometry.height(&enemy.?, world) - world.data.layers[enemy.?.layer].heightOffset());
         }
         // CheckFraction (fc9470) passes the parent's entire Target to
@@ -390,7 +391,7 @@ fn hit(self: *Shot, world: *World, a: *const model.Attack, i: usize) !bool {
 // CollisionChecker.Process (1271b20) calls CollideMap (fb18f0), then
 // Destroy directly. A map hit skips Exhausted and Expired callbacks.
 fn collide(self: *Shot, world: *World, a: *const model.Attack) !bool {
-    {
+    bloons: {
         // CollideBloons (fb1290) advances the iterator only while
         // CollideBloon permits. Failed pierce cannot consume more RNG.
         // FilterOutTag.CantTargetMoab (f31160) also narrows the grid
@@ -399,6 +400,10 @@ fn collide(self: *Shot, world: *World, a: *const model.Attack) !bool {
         // Projectile.HasValidBloonCollision (fb2770) uses the last
         // PathManager snapshot, even if an earlier shot split a blimp.
         if (excludes_moabs and world.targets.only_moabs) return false;
+        // Path.Process (12af4b0) snapshots camo for PathManager (12abd80).
+        // A reveal cannot clear it mid-pass. CollisionChecker (1271b20)
+        // still checks map blockers when it skips the bloon grid.
+        if (world.targets.only_camo and !a.sees_camo and !self.inherit_camo) break :bloons;
         var contacts = world.collisions.query(self.pos, self.radius, excludes_moabs, a.pierce_point);
         while (contacts.contact(world)) |i| {
             // An inactive pooled object can become a live child during
@@ -726,12 +731,12 @@ fn travelSpecial(self: *Shot, world: *World) !void {
         return;
     }
     // RetargetOnContact.Process (ffdf80) runs before TravelStrait
-    // for expiring ricochets. Dark Champion's non-expiring retarget
+    // for expiring ricochets and aimed single emissions. Dark Champion's non-expiring retarget
     // follows travel, using that turn's completed projectile position.
     var turn_after_travel: ?flight.Bounce = null;
     if (a.get(.bounce)) |bounce| if (self.motion.bounce_due) |due| {
         if (bounce.delay != 0 and self.elapsed >= due) {
-            if (bounce.expire) {
+            if (bounce.expire or (a.flags.aim_at_bloon and a.has(.post_bearing))) {
                 _ = flight.select(bounce, self, world, false);
                 if (self.pierce == 0) return finishStep(self, world, a);
             } else turn_after_travel = bounce;

@@ -183,6 +183,7 @@ pub const Frame = struct {
     arctic_zones: u64 = 0,
     charges: @import("../bloons/charges.zig").Pool = .{},
     only_moabs: bool = false,
+    only_camo: bool = false,
     coverage: Coverage = .{},
     lanes: []Lane,
     heads: Lane = @splat(.{}),
@@ -213,6 +214,7 @@ pub const Frame = struct {
         self.heads = @splat(.{});
         self.range.enabled = false;
         self.only_moabs = items.len != 0;
+        self.only_camo = items.len != 0;
         self.coverage.possible = 0;
         if (caches.len != 0 and self.coverage.segments.len == 0) try self.range.reset(a, items.len);
         if (items.len == 0) return;
@@ -226,6 +228,7 @@ pub const Frame = struct {
             const layer = &layers[b.layer];
             if (grid) |g| g.addSlot(i, order.slot, b.pos, layer.radius);
             if (!layer.moab) self.only_moabs = false;
+            if (!layer.camo) self.only_camo = false;
             if (b.offTrack()) {
                 self.range.enabled = false;
                 self.coverage.possible = std.math.maxInt(u64);

@@ -98,8 +98,8 @@ SUITES = {
     },
     "parity_v11": {
         "manifest": "runs/parity-v11/suite-v11.json",
-        "min_pass": 16,
-        "total": 16,
+        "min_pass": 18,
+        "total": 18,
     },
 }
 

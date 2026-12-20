@@ -23,6 +23,7 @@ internal sealed partial class NativeGame : IDisposable
     [ThreadStatic] private static NativeGame? recording;
     private readonly List<object> events = new();
     [ThreadStatic] private static NativeGame? stepping;
+    [ThreadStatic] private static NativeGame? current;
     private bool completedTick;
 
     internal static void Completed(Simulation simulation)
@@ -34,7 +35,7 @@ internal sealed partial class NativeGame : IDisposable
     // when no player skin applies. The menu has already cleared that model.
     internal static bool PrivateBloon(string __0, ref Il2CppAssets.Scripts.Models.CosmeticHelper.BloonCosmeticData __result)
     {
-        if (stepping is not { } game) return true;
+        if ((stepping ?? current) is not { } game) return true;
         __result = new() { bloonModel = game.bridge.Model.GetBloon(__0) };
         return false;
     }
@@ -339,10 +340,19 @@ internal sealed partial class NativeGame : IDisposable
     internal object Execute(string op, JsonElement request)
     {
         Check();
-        var result = Run(op, request);
-        if (metrics != null && (op is "act" or "trace" or "advance") && !Active)
-            metrics.Boundary(Sim);
-        return result;
+        var prev = current;
+        current = this;
+        try
+        {
+            var result = Run(op, request);
+            if (metrics != null && (op is "act" or "trace" or "advance") && !Active)
+                metrics.Boundary(Sim);
+            return result;
+        }
+        finally
+        {
+            current = prev;
+        }
     }
 
     private object Run(string op, JsonElement request)

@@ -46,6 +46,50 @@ pub const Factory = struct {
     remap: std.ArrayList(u32) = .empty,
     carriers: std.ArrayList(Carrier) = .empty,
     instant_pending: bool = false,
+    growth: Growth = .{},
+
+    // Distance-trigger behaviors have their own factory, independent of
+    // projectile slots. CheckFraction (fc38a0) caches the first tower.
+    pub const Growth = struct {
+        const Vec = @import("../core/track.zig").Vec;
+        const Entry = struct { shot: u32, origin: ?Vec = null };
+        entries: std.ArrayList(Entry) = .empty,
+        active: usize = 0,
+        previous: usize = 0,
+
+        pub fn create(g: *Growth, a: std.mem.Allocator, id: u32) !void {
+            if (g.active == g.entries.items.len) try g.entries.append(a, .{ .shot = id });
+            g.entries.items[g.active].shot = id;
+            g.active += 1;
+        }
+
+        pub fn origin(g: *Growth, id: u32, pos: Vec) Vec {
+            for (g.entries.items[0..g.active]) |*entry| {
+                if (entry.shot != id) continue;
+                if (entry.origin == null) entry.origin = pos;
+                entry.shot = none;
+                return entry.origin.?;
+            }
+            return pos;
+        }
+
+        // Factory.Flush (1eaaa50) swaps holes with the last live entry
+        // before Factory.Create (1eaa170) can reuse the inactive suffix.
+        fn compact(g: *Growth) void {
+            const created = g.active -| g.previous;
+            var i: usize = 0;
+            while (i < g.active) {
+                if (g.entries.items[i].shot == none) {
+                    g.active -= 1;
+                    std.mem.swap(Entry, &g.entries.items[i], &g.entries.items[g.active]);
+                } else i += 1;
+            }
+            const free = g.entries.items.len - g.active;
+            const retained: usize = @intFromFloat(@as(f32, @floatFromInt(free)) * 0.9);
+            g.entries.items.len = g.active + @max(retained, @min(created, free));
+            g.previous = g.active;
+        }
+    };
 
     const Carrier = struct { owner: i64, slot: u32, generation: u32, projectile: u32 };
 
@@ -59,7 +103,13 @@ pub const Factory = struct {
     }
 
     pub fn clone(f: *const Factory, a: std.mem.Allocator) !Factory {
-        return .{ .slots = try f.slots.clone(a), .live = f.live, .epoch = f.epoch, .previous_live = f.previous_live, .pool_size = f.pool_size, .carriers = try f.carriers.clone(a), .instant_pending = f.instant_pending };
+        var copy = f.*;
+        // Remapping scratch belongs to the source simulation arena.
+        copy.remap = .empty;
+        copy.slots = try f.slots.clone(a);
+        copy.carriers = try f.carriers.clone(a);
+        copy.growth.entries = try f.growth.entries.clone(a);
+        return copy;
     }
 
     // An instant emission can be created and destroyed between visits.
@@ -100,6 +150,7 @@ pub const Factory = struct {
         f.live = @intCast(items.len);
         f.instant_pending = false;
         if (round_end or f.epoch != tick / 60) {
+            f.growth.compact();
             // SubTowerFilter (fb8950) retains the actual projectile object.
             // A later emission can reuse it before the next filter check.
             const reuse = try f.flush(a, items.len, true);
@@ -190,6 +241,22 @@ pub const Factory = struct {
         return result;
     }
 };
+
+test "cloned distance triggers reuse the cached tower without sharing factory storage" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var source = Factory{};
+    try source.remap.append(a, 1);
+    try source.growth.create(a, 10);
+    _ = source.growth.origin(10, .{ .x = 5 });
+    var copy = try source.clone(a);
+    try std.testing.expectEqual(0, copy.remap.capacity);
+    copy.growth.compact();
+    try copy.growth.create(a, 11);
+    try std.testing.expectEqual(none, source.growth.entries.items[0].shot);
+    try std.testing.expectEqual(@as(f32, 5), copy.growth.origin(11, .{ .x = 17 }).x);
+}
 
 test "shot factory preserves holes across append, replacement and instant emission" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

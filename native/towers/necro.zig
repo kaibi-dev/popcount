@@ -59,7 +59,12 @@ fn targetLane(g: *Grave, world: *const World) ?Lane {
             }
         }
     }
-    return null;
+    // GetTargets (10fd170, 1104d50) falls back to the current lane
+    // when no live bloon precedes the last segment in range.
+    if (g.paths.len == 0) return null;
+    const p = g.paths[g.lane];
+    g.lane = @intCast((g.lane + 1) % g.paths.len);
+    return p;
 }
 
 // Zoned.BehaviorCreated (29aa960) and Process (29ab3a0) notify
@@ -157,9 +162,6 @@ pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !
         remaining = capacity - count;
     }
     const attack = world.attack(payload);
-    cycle.ready = world.tick +| period;
-    cycle.last_emission = world.clock;
-    try world.fires.append(world.alloc, .{ .owner = w.owner, .attack = w.attack, .rate = period, .offset = 0, .last = cycle.last_emission });
     const path = world.data.paths[target.path];
     const cache = world.caches[target.path];
     for (0..count) |_| {
@@ -201,6 +203,13 @@ pub fn emit(q: Wave, world: *World, w: model.Weapon, slot: u32, cycle: *Cycle) !
         if (q.prince) spendPrince(&g.buckets, @intFromFloat(pierce)) else g.deduct(cost);
     }
     if (g.prince) world.process_list.prince_bonus = if (q.prince) .{ .owner = g.owner, .rbe = bonus } else null;
+    // NecromancerEmission.Emit (f38ba0) refreshes the mutators after
+    // spending RBE. Weapon.SpawnDart (f42d40) then calls CalcRateFrames
+    // (f40010), so this fire records the next reload's rate.
+    const next_period = reload(g, a, q.prince, g.total());
+    cycle.ready = world.tick +| next_period;
+    cycle.last_emission = world.clock;
+    try world.fires.append(world.alloc, .{ .owner = w.owner, .attack = w.attack, .rate = next_period, .offset = 0, .last = cycle.last_emission });
     if (w.variants != null) world.data.allies[w.recipient].state.use();
 }
 

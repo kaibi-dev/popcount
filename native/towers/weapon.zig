@@ -335,6 +335,9 @@ fn windup(self: *Cycle, world: *World, w: model.Weapon, selected: bloon.Aim, tar
     if (target.index != null) self.last_bloon_pos = target.pos;
     self.pending = selected;
     self.pending_camo = target.camo;
+    // Weapon.Process (f41f80) saves XYZ at animation start. The
+    // display can continue turning after that position is stored.
+    if (w.sky != null and world.attack(w.attack).has(.arrival)) self.last_point = .{ .pos = target.pos.add(selected.offset), .height = target.height, .rotation = self.heading };
     if (target.index) |i| self.pending_target = flight.capture(&world.bloons.items[i], world);
     trackThrow(self, world, w, selected);
     self.due = world.tick +| @as(u32, @intCast(frames));
@@ -526,7 +529,14 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
             if (i == null and animation_done and forced == null) {
                 lost_during_windup = true;
                 const point = self.last_bloon_pos.add(t.offset);
-                target = .{ .point = .{ .pos = point, .rotation = self.heading } };
+                // Weapon.Emit (f40350) uses a fixed point only for the
+                // ArcWeapon. BaseEmit (f2dd80) retains its full height.
+                if (w.sky != null and a.has(.arrival) and self.last_point != null) {
+                    var stored = self.last_point.?;
+                    stored.rotation = self.heading;
+                    target = .{ .point = stored };
+                    lost_during_windup = false;
+                } else target = .{ .point = .{ .pos = point, .rotation = self.heading } };
             } else if (i == null or world.bloons.items[i.?].invulnerable) target = null;
         }
     }
@@ -602,6 +612,15 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
         // target (f41f80), at the previous bearing and height 20.
         if (!animation_done and self.clip != 0 and self.ready < world.tick and self.last_point != null) {
             var point = self.last_point.?;
+            // BurstWeaponIncreasingArcBehavior.Process (f91c90)
+            // projects the tower to display space (1287fa0), raises
+            // its aim, and extends the bearing to the attack range.
+            if (w.sky != null) {
+                var origin = w.pos;
+                origin.y -= (a.get(.aim_height) orelse 10) / track.camera;
+                point.rotation = self.heading;
+                point.pos = origin.add(Vec.forward(point.rotation).scaled(a.reach));
+            }
             point.height = 20;
             target = .{ .point = point };
         } else if (target) |t| {
@@ -815,7 +834,7 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                 shot.scatter = try @import("supply.zig").scatterTargets(world, rule.track_range);
                 break;
             };
-            if (w.sky != null) @import("sky.zig").modify(world, index, &shot);
+            if (w.sky != null) try @import("sky.zig").modify(world, index, &shot);
             if (payload.value(.random_rotation)) rotations += 1;
             // Spin.ProjectilesCreated (fb8050) rotates the emitted direction.
             if (spin != 0) shot.dir = shot.dir.rotated(self.spin);
@@ -878,6 +897,9 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                     if (!payload.at_target) shot.elapsed = 1;
                     try world.addShot(shot);
                 } else if (payload.triggers.len != 0) {
+                    // JungleVineEffect.Collide (fe8250) starts the limiter
+                    // and retains the entity until its ageing behavior fires.
+                    if (payload.has(.vine)) try world.addShot(shot);
                     // Instant collisions bypass Shot.advance, but still
                     // exhaust the projectile (fc9cd0). This can spawn
                     // a persistent area at the impact position.

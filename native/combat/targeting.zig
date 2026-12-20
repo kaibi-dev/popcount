@@ -246,7 +246,7 @@ pub const Frame = struct {
             const lane = &self.lanes[b.path];
             // All filters give the same answer until a disallowed actor
             // appears. Split the proxy tables only at that first divergence.
-            const flags_here = @as(usize, @intFromBool(layer.moab)) | (@as(usize, @intFromBool(layer.camo)) << 1);
+            const flags_here = @as(usize, @intFromBool(layer.moab)) | (@as(usize, @intFromBool(layer.camo and !b.revealed)) << 1);
             const next = distinct | flags_here;
             if (next != distinct) {
                 for (self.lanes) |*other| {

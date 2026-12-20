@@ -198,7 +198,7 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         // the parent projectile instead.
         const bearing: f32 = if (t.direct_contact and enemy != null)
             enemy.?.pos.sub(p).rotation()
-        else if (t.rotation or child.has(.projectile_fan))
+        else if (t.rotation or child.has(.projectile_fan) or (t.growth != null and @import("../towers/sky.zig").windBurst(child)))
             self.dir.rotation()
             // A single stationary explosion also retains the attack heading.
             // ReflectProjectile (1376630) checks Direction even at zero speed.
@@ -236,13 +236,21 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         if (t.kind == .grow and event == .blocker) p = p.sub(self.dir.scaled(a.blocker * 3));
         var radius = child.radius;
         var pierce = child.pierce;
+        // PierceMutator.Mutate (10bb9a0) walks every descendant, including
+        // both the expiry and exhaustion payloads of FrozenRemains.
+        if (self.motion.pierce_grant) if (world.data.weapons[self.weapon].sky) |cfg| {
+            pierce = @import("../towers/sky.zig").boostedPierce(pierce, cfg);
+        };
         if (t.growth) |growth| {
             // CreateDistanceProjectileOnExhaustFraction.CheckFraction
             // (fc38a0) samples the current target from the emitting
             // tower, independently of where the projectile landed.
             const source = world.data.weapons[self.weapon];
             const goal = if (flight.live(ref, world)) |j| world.bloons.items[j].pos.add(self.motion.offset) else self.motion.end;
-            const distance = @sqrt(source.pos.sub(goal).len2());
+            // CheckFraction (fc38a0) resolves the emitter only when the
+            // pooled behavior has no tower from an earlier emission.
+            const origin = world.shot_factory.growth.origin(self.id, source.pos);
+            const distance = @sqrt(origin.sub(goal).len2());
             const count = if (source.sold) 0 else @trunc(std.math.clamp(distance / growth[0], 0, distance));
             pierce += count * growth[1];
             radius += count * growth[2];
@@ -265,7 +273,7 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
                 .step = child.step * roll.speed,
                 .radius = radius,
                 .height = spawn_z,
-                .motion = .{ .force_pool = self.motion.force_pool, .allow_first = target[0] == 0 and (child.get(.bound) orelse false) },
+                .motion = .{ .winter_bonus = self.motion.winter_bonus, .pierce_grant = self.motion.pierce_grant, .force_pool = self.motion.force_pool, .allow_first = target[0] == 0 and (child.get(.bound) orelse false) },
             };
             if (t.kind == .grow) {
                 // TravelStrait expires before ScaleProjectileOverTime
@@ -383,7 +391,13 @@ fn hit(self: *Shot, world: *World, a: *const model.Attack, i: usize) !bool {
     // CollideBloon (fb0f30) clears the timestamp at BeginCollision,
     // before immunity or damage can consume pierce.
     self.last_collision_check = 0;
+    // BeginCollision and EndCollision (12ef400) clear childrenCreatedOut.
+    // A later zone entry forwards only the results of damage outside
+    // this collision, such as a timed damage delegate (1323da0).
+    const id = world.bloons.items[i].id;
+    if (world.process_list.track_splits) _ = world.process_list.splits.remove(id);
     try damage.strike(world, self, i);
+    if (world.process_list.track_splits) _ = world.process_list.splits.remove(id);
     return self.pierce != 0 and !cooling(self, a, false) and
         !(a.contact_delay > 0 and self.motion.last_contact == world.tick);
 }
@@ -551,6 +565,10 @@ fn checkSpecial(self: *Shot, world: *World) !void {
         return;
     }
     if (a.has(.lightning)) {
+        // LightningRod.TryEmitLightning (feef20) supplies a target, but
+        // CollisionChecker.Process (1271b20) still visits collidable
+        // bolts before Lightning.Process (ff06d0) hits that target.
+        if (a.collidable and self.collisionDue(world.tick, a.collision_interval) and try collide(self, world, a)) return;
         self.travel_due = true;
         return;
     }
@@ -811,6 +829,7 @@ fn travelSpecial(self: *Shot, world: *World) !void {
     if (a.value(.trojan) != 0) if (a.get(.seek)) |seek| {
         flight.process(seek, world, self, world.brackets.items);
     };
+    if ((a.has(.arrival) or a.has(.deceleration)) and world.data.weapons[self.weapon].sky != null) self.zone_position = self.pos;
     if (self.motion.shard) |key| @import("../towers/frost.zig").orbit(world, self, key) else if (a.get(.frost_tracking)) |q| @import("../towers/frost.zig").advance(q, world, self, a) else flight.advance(&self.motion, self, world, a);
     if (world.map_actor) |s| if (s.active == self.id) @import("../maps/map_actor.zig").track(s, world, self);
     self.ttl -= 1;
@@ -849,7 +868,6 @@ fn finishStep(self: *Shot, world: *World, a: *const model.Attack) !void {
     if (a.get(.heat_buff)) |buff| {
         if (self.ttl == 0 or (self.pierce == 0 and !a.value(.keep_empty))) try @import("../towers/abilities/heat.zig").Pulse.send(world, self.weapon, self.radius, buff);
     }
-    if (a.value(.sky).len != 0 and (self.ttl == 0 or self.pierce == 0)) try @import("../towers/sky.zig").exhausted(world, self, a);
     if (a.triggers.len != 0) {
         if (self.ttl == 0 or (self.pierce == 0 and !a.value(.keep_empty))) {
             // Age.Process (fac0c0) calls Projectile.Expire (fb1d20) even
@@ -858,6 +876,7 @@ fn finishStep(self: *Shot, world: *World, a: *const model.Attack) !void {
             try trigger(self, world, .exhaust, null, false);
         } else try trigger(self, world, .progress, null, false);
     }
+    if (a.value(.sky).len != 0 and (self.ttl == 0 or self.pierce == 0)) try @import("../towers/sky.zig").exhausted(world, self, a);
 }
 
 test "a blocker callback cannot re-enable pierce collisions during cooldown" {

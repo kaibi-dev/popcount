@@ -22,6 +22,9 @@ pub const Shot = struct {
     // EmitOnDamage.Collide (fe17a0) adds the struck layerId to every
     // child, separately from inherited hits on the whole lineage.
     travel_due: bool = false,
+    remains_damage: ?u32 = null,
+    zone_position: ?Vec = null,
+    magnetic_immune: ?u32 = null,
     // Set only by weapon emission. Map actors can upgrade in place, and
     // imported shots may have independent travel state even on a plain model.
     straight: bool = false,

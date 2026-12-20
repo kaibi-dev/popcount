@@ -115,7 +115,11 @@ pub fn degrade(b: *Bloon, world: anytype, child: u32, sibling: bool) !void {
         b.growth_origin = model.none;
         b.lost = &.{};
     }
+    // RemoveAllMutators (12f46c0) runs before CopyMutatorsFromBloon
+    // (12ef650). Skywarden states are absent from the exemptions (130bfb0).
     if (sibling and b.sky.len != 0) b.sky = try world.alloc.dupe(@import("../towers/sky.zig").Ailments, b.sky);
+    // Galvanized.Initialise (fe5a00) marks the stun as persistent.
+    if (old.moab and b.sky.len != 0) b.sky[0] = .{ .stunned = b.sky[0].stunned };
     b.shove_until = 0;
     if (sibling) {
         b.removed = 0;
@@ -194,6 +198,10 @@ pub fn move(b: *Bloon, world: anytype) !bool {
         b.invulnerable = false;
         b.affect(path, world.data.layers[b.layer]);
     }
+    // ProcessMute (1276ef0) removes Galvanized.Stun before moving.
+    // Applying that model also installs a previously queued Windlash.
+    if (b.sky.len != 0 and b.sky[0].stunned != 0 and b.sky[0].stunned == world.clock)
+        try @import("../towers/sky.zig").applyWind(world, b);
     b.zone_scale = if (world.dragging) @import("../towers/shark.zig").speed(world, b) else 1;
     if (b.sky.len != 0) b.zone_scale *= b.sky[0].scale(world.clock);
     const wards = @import("../towers/abilities/ward.zig");

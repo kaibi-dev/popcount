@@ -111,7 +111,7 @@ pub fn refresh(m: *Match) void {
                 pet.power = @min(spec.maximum, pet.power + contributor.power);
                 if (other.tiers[path] == spec.tier) pet.required -|= 1;
             }
-            if (pet.selected) |drop| if (!inTerritory(m, t, path, drop.point, 2)) {
+            if (pet.selected) |drop| if (!inTerritory(m, t, path, drop.point, .selected)) {
                 pet.selected = null;
             };
         }
@@ -135,10 +135,27 @@ pub fn allowed(m: *const Match, t: *const Tower, path: u32) bool {
     return true;
 }
 
-fn inTerritory(m: *const Match, t: *const Tower, path: u32, pos: Vec, extra: f32) bool {
-    if (within(t.pos, pos, t.range + extra)) return true;
+const Territory = enum {
+    placement,
+    selected,
+    automatic,
+
+    fn contains(mode: Territory, t: *const Tower, pos: Vec) bool {
+        return switch (mode) {
+            .placement => within(t.pos, pos, t.range),
+            .selected => within(t.pos, pos, t.range + 2),
+            // GetDestinationPathSegment (10f51c0) cancels the MOAB
+            // allowance in Attack.GetPathSegmentsInRange (10d6ab0).
+            // Path.IsSegmentInRange (12af0a0) uses a strict radius.
+            .automatic => t.pos.sub(pos).len2() < t.range * t.range,
+        };
+    }
+};
+
+fn inTerritory(m: *const Match, t: *const Tower, path: u32, pos: Vec, mode: Territory) bool {
+    if (mode.contains(t, pos)) return true;
     for (m.towers.items) |*other| {
-        if (other != t and other.handler != null and within(other.pos, pos, other.range + extra) and contributes(m, other, t.id, path)) return true;
+        if (other != t and other.handler != null and mode.contains(other, pos) and contributes(m, other, t.id, path)) return true;
     }
     return false;
 }
@@ -152,7 +169,7 @@ fn destination(m: *const Match, t: *const Tower, desired: ?Vec) ?falcon.Drop {
             const end = @min(start + 7, path.length);
             const middle = (start + end) * 0.5;
             const pos = if (cache.count > 0) cache.sample(middle) else path.point(cache, middle);
-            if (!inTerritory(m, t, 2, pos, 2)) continue;
+            if (!inTerritory(m, t, 2, pos, if (desired == null) .automatic else .selected)) continue;
             const score = if (desired) |p| p.sub(pos).len2() else middle - path.leak;
             if (score >= best) continue;
             best = score;
@@ -191,7 +208,7 @@ pub fn move(m: *const Match, t: *const Tower, path: u32, pos: Vec) !Pet {
     const h = t.handler.?;
     var pet = h.pets[path] orelse return error.InvalidPet;
     if (pet.parent != null) return error.MergedPet;
-    if (!inTerritory(m, t, path, pos, 0)) return error.OutsideRange;
+    if (!inTerritory(m, t, path, pos, .placement)) return error.OutsideRange;
     if (path == 2) {
         pet.selected = destination(m, t, pos) orelse return error.MissingTrack;
     } else {

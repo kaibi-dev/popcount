@@ -164,6 +164,7 @@ fn reserveWave(self: *World) !Scheduled {
         // before travel can expire DamagePercentOfMax (fdbc40).
         try self.targets.charges.spawn(self, index, b.id, null);
         try damageOnSpawn(self, index);
+        if (self.forests.len != 0) try @import("../towers/forest.zig").registerSpawn(self, &self.bloons.items[index]);
         const hp = self.bloons.items[index].hp;
         if (hp != event.hp) try pending.damaged.append(self.alloc, .{ .index = index, .hp = hp });
         self.bloons.items[index].hp = 0;
@@ -176,17 +177,33 @@ fn beginTargets(self: *World, grid: ?*@import("../combat/grid.zig").Grid) !void 
     try self.targets.begin(Bloon, model.Layer, self.bloons.items, self.factoryOrder(), self.data.layers, self.data.paths, if (static) self.caches else &.{}, self.alloc, grid);
 }
 
+fn advanceMomentum(self: *World, w: *const model.Weapon) void {
+    if (w.controller and w.momentum != model.none) {
+        // DamageBasedAttackSpeed.UpdateRate (1045880) replaces
+        // the shared mutator only when the stack count changes.
+        const m = &self.momentum[w.momentum];
+        const old = m.stacks;
+        m.advance();
+        if (old != m.stacks) {
+            for (self.data.weapons, self.cycles) |other, *reload| {
+                if (other.momentum == w.momentum) {
+                    const waiting = reload.ready > self.tick;
+                    weapon.refreshRate(reload, self, other);
+                    // BurstWeaponIncreasingArcBehavior.Process (f91c90)
+                    // could not queue an override on the previous tick.
+                    if (waiting and w.sky != null and reload.clip != 0) reload.ready = @max(reload.ready, self.tick);
+                }
+            }
+        }
+    }
+}
+
 fn combat(self: *World, bound: ?*const Match) !Scheduled {
     if (self.idols.len != 0) try @import("../towers/abilities/idol.zig").advance(self);
     if (self.wards.items.len != 0) @import("../towers/abilities/ward.zig").expire(self);
     if (self.hexes.items.len != 0) try @import("../towers/heroes/hex.zig").advance(self);
     if (self.rods.items.len != 0 or self.gust_until > self.clock or self.charged_until > self.clock) try @import("../towers/sky.zig").advance(self);
     if (self.dragging) try @import("../towers/shark.zig").advance(self);
-    for (self.data.forests, self.forests) |*s, *forest| {
-        if (s.areas.len == 1) continue;
-        const plant = if (bound) |match| match.tower(self.data.weapons[s.slot].owner).?.forest else null;
-        try @import("../towers/forest.zig").process(forest, self, s, if (plant) |p| p.zones_after_growth else false, null);
-    }
     var index: usize = 0;
     while (index < self.bloons.items.len) : (index += 1) {
         if (self.bloons.items[index].tombstone_frames != 0) {
@@ -225,6 +242,11 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         const cycle = &self.cycles[i];
         if (cycle.child != .absent) cycle.child = .paused;
         const w = &self.data.weapons[i];
+
+        // An ArcWeapon replaces the original Weapon after the
+        // DamageBasedAttackSpeed.Process (10457c0) registration.
+        const arc = w.sky != null and self.attack(w.attack).has(.arrival);
+        if (arc) advanceMomentum(self, w);
         if (farm < self.economy.production.len and i >= self.data.early) try economy.produceBefore(self, &farm, w.owner);
         // A special controller or an emission can move, split, or lift a
         // target before the next weapon. Only share the read-only prefix.
@@ -348,19 +370,14 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             }
         };
         if (w.sky != null and w.sky.?.winter != null) @import("../towers/sky.zig").updateWinter(self, @intCast(i));
-        if (w.controller and w.momentum != model.none) {
-            // DamageBasedAttackSpeed.UpdateRate (1045880) replaces
-            // the shared mutator only when the stack count changes.
-            const m = &self.momentum[w.momentum];
-            const old = m.stacks;
-            m.advance();
-            if (old != m.stacks) {
-                for (self.data.weapons, self.cycles) |other, *reload| {
-                    if (other.momentum == w.momentum) weapon.refreshRate(reload, self, other);
-                }
-            }
-        }
+        if (!arc) advanceMomentum(self, w);
     }
+    for (self.data.forests, self.forests) |*s, *forest| {
+        if (s.areas.len == 1) continue;
+        const plant = if (bound) |match| match.tower(self.data.weapons[s.slot].owner).?.forest else null;
+        try @import("../towers/forest.zig").process(forest, self, s, if (plant) |p| p.zones_after_growth else false, null);
+    }
+    self.process_list.forest_exits.clearRetainingCapacity();
     // SpikeParagonDamageZone.Process (10c3f40) follows the tower's
     // track suppliers, including their first shuffle after an upgrade.
     for (self.data.forests, self.forests) |*s, *forest| {
@@ -435,6 +452,7 @@ fn compactBloons(world: *World) !factory_order.Remap {
     if (unique) for (world.bloons.items[first..]) |*b| {
         if (b.hp == 0 and b.tombstone_frames == 0) index.remove(b.id);
     };
+    if (world.forests.len != 0) try @import("../towers/forest.zig").retire(world);
     world.targets.charges.compact(world);
     const remap = try world.factory.compact(world.alloc, &world.bloons, first);
     if (unique) {
@@ -460,6 +478,9 @@ pub fn flushBloons(world: *World, round_end: bool) !void {
     else
         try world.factory.begin(world.alloc, world.tick, world.bloons.items.len);
     if (round_end) world.factory.pool_size = @intCast(@min(world.factory.pool_size, world.bloons.items.len + created));
+    for (world.process_list.forest_exits.items) |*exit| {
+        exit.slot = if (exit.slot < reuse.len and !round_end) reuse[exit.slot] else model.none;
+    }
     world.targets.charges.recycle(reuse, world.factory.pool_size);
     world.collisions.recycle(reuse);
     for (world.cycles) |*cycle| cycle.pending_target.recycle(reuse, world.factory.pool_size);
@@ -587,8 +608,15 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                 if (list.bloons.get(id)) |i| {
                     if (@import("../combat/impact.zig").advanceWind(self, &self.bloons.items[i], list.winds.get(id).?)) continue;
                 }
+                if (self.forests.len != 0) @import("../towers/forest.zig").remove(self, id, model.none);
                 _ = list.winds.remove(id);
                 entry.wind = model.none;
+            },
+            .galvanized => |zone| {
+                const i = list.bloons.get(zone.bloon) orelse continue;
+                const b = &self.bloons.items[i];
+                if (b.hp != 0 and b.sky.len != 0 and b.sky[0].charge.until == zone.until and zone.until > self.clock)
+                    @import("../towers/sky.zig").steer(self, b, zone.created);
             },
             .timed_effect => |timer| {
                 const i = list.bloons.get(timer.bloon) orelse continue;

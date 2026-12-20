@@ -7,6 +7,7 @@ const Match = @import("../sim/match.zig").Match;
 const Vec = @import("../core/track.zig").Vec;
 pub const Area = specs.Area;
 const World = @import("../sim/world.zig").World;
+const Bloon = @import("../bloons/bloon.zig").Bloon;
 const status = @import("../bloons/status.zig");
 const Emission = @import("../combat/projectile.zig").Emission;
 pub const Rupture = specs.Rupture;
@@ -15,7 +16,7 @@ pub const State = specs.State;
 
 // Zoned.BehaviorCreated (29aa960) enters an existing zone immediately.
 // A sibling can already carry the source's mutator and damage clock.
-pub fn enter(world: *World, b: *@import("../bloons/bloon.zig").Bloon) !void {
+pub fn enter(world: *World, b: *Bloon) !void {
     for (world.data.forests, world.forests) |setup, state| {
         if (setup.areas.len != 1) continue;
         const area = setup.areas[0];
@@ -23,6 +24,20 @@ pub fn enter(world: *World, b: *@import("../bloons/bloon.zig").Bloon) !void {
         const r = @min(state.generated, area.radius);
         if (b.pos.sub(center).len2() <= r * r and !status.has(b, world, world.data.effects[area.effect].name))
             try status.attach(world, b, area.effect, setup.slot, 0);
+    }
+}
+
+// Spawner.Emit (12b2220) registers fresh actors before a later
+// damage task can add siblings to the locked process list.
+pub fn registerSpawn(world: *World, b: *Bloon) !void {
+    for (world.data.forests, world.forests) |setup, state| {
+        if (setup.areas.len <= 1) continue;
+        const center = world.data.weapons[setup.slot].pos;
+        for (setup.areas) |area| {
+            const r = @min(state.generated, area.radius);
+            if (b.pos.sub(center).len2() > r * r) continue;
+            try enterArea(world, b, area.effect, setup.slot);
+        }
     }
 }
 
@@ -45,12 +60,119 @@ pub fn spawn(world: *World, index: usize) !void {
     }
 }
 
+// BloonEnter (102dba0) adds another TimedMutator even when the
+// inherited zone already supplies the unique behavior. These slots
+// affect midpoint insertion in SortMutators (1277880) on the next
+// CopyMutatorsFrom (1275fb0). Wind has the same priority (153a630).
+pub fn insert(world: *World, id: u32, effect: u32) !void {
+    const orders = &world.process_list.forest_order;
+    if (!orders.contains(id)) try orders.put(world.alloc, id, .empty);
+    const order = orders.getPtr(id).?;
+    try order.insert(world.alloc, order.items.len / 2, effect);
+}
+
+pub fn remove(world: *World, id: u32, effect: u32) void {
+    const order = world.process_list.forest_order.getPtr(id) orelse return;
+    var n: usize = 0;
+    for (order.items) |item| {
+        if (item == effect) continue;
+        order.items[n] = item;
+        n += 1;
+    }
+    order.items.len = n;
+}
+
+pub fn copyOrder(world: *World, b: *Bloon, effects: []status.Active, source: u32) !usize {
+    const orders = &world.process_list.forest_order;
+    const src = orders.get(source) orelse return 0;
+    if (orders.getPtr(b.id)) |existing| existing.clearRetainingCapacity();
+    for (src.items) |item| {
+        if (item == model.none) {
+            if (b.wind_step == 0) continue;
+        } else {
+            for (effects) |e| {
+                if (e.spec == item) break;
+            } else continue;
+        }
+        try insert(world, b.id, item);
+    }
+    const dst = orders.get(b.id) orelse return 0;
+    var n: usize = 0;
+    var wind: usize = 0;
+    for (dst.items) |item| {
+        if (item == model.none) {
+            wind = n;
+            continue;
+        }
+        for (effects[n..]) |*effect| {
+            if (effect.spec != item) continue;
+            std.mem.swap(status.Active, effect, &effects[n]);
+            n += 1;
+            break;
+        }
+    }
+    return wind;
+}
+
+fn member(effect: u32, id: u32) u64 {
+    return @as(u64, effect) << 32 | id;
+}
+
+// Viewer.Process (28b26f0) retains both the object and its old ID
+// until the next zone pass. A Factory.Flush (1eaaa50) between the
+// two passes can return that same object to a new child.
+pub fn retire(world: *World) !void {
+    const list = &world.process_list;
+    var order = world.factoryOrder();
+    while (order.next()) |i| {
+        const b = &world.bloons.items[i];
+        if (b.hp != 0 or b.tombstone_frames != 0) continue;
+        for (world.data.forests) |setup| for (setup.areas) |area| {
+            if (!list.forest_members.remove(member(area.effect, b.id))) continue;
+            if ((world.tick + 1) / 60 != world.factory.epoch)
+                try list.forest_exits.append(world.alloc, .{ .slot = order.slot, .effect = area.effect });
+        };
+    }
+}
+
+fn attachArea(world: *World, b: *Bloon, effect: u32, slot: u32) !void {
+    try insert(world, b.id, effect);
+    if (!status.has(b, world, world.data.effects[effect].name)) try status.attach(world, b, effect, slot, 0);
+}
+
+fn enterArea(world: *World, b: *Bloon, effect: u32, slot: u32) !void {
+    const seen = &world.process_list.forest_members;
+    if ((try seen.getOrPut(world.alloc, member(effect, b.id))).found_existing) return;
+    try attachArea(world, b, effect, slot);
+    // Bloon.AddMutator (12eec30) forwards zone entry to survivors of
+    // its most recent damage task. They do not become zone members.
+    const split = world.process_list.splits.get(b.id) orelse return;
+    for (world.bloons.items) |*child| {
+        if (child.id < split.first or child.id >= split.end or child.hp == 0) continue;
+        try attachArea(world, child, effect, slot);
+    }
+}
+
+// DamageOverTimeZone.BloonExit (1046290) removes the mutator.
+// DamageOverTime.OnDestroy (1324270) still checks its due tick.
+fn leaveArea(world: *World, index: usize, effect: u32) !void {
+    const b = &world.bloons.items[index];
+    if (b.hp == 0) return;
+    const name = world.data.effects[effect].name;
+    if (!status.has(b, world, name)) return;
+    const outgoing = b.*;
+    remove(world, b.id, effect);
+    try status.clear(world, b, &.{name});
+    try status.finishRemoved(world, index, &outgoing);
+}
+
 pub fn update(self: *State, world: *World, setup: *const Setup) !void {
     try process(self, world, setup, false, null);
 }
 
 pub fn process(self: *State, world: *World, setup: *const Setup, zones_after_growth: bool, members: ?*Members) !void {
     if (setup.areas.len != 1 and world.tick < world.data.weapons[setup.slot].not_before) return;
+    if (setup.areas.len > 1) world.process_list.track_splits = true;
     if (members) |ids| if (world.frame == 1) ids.clearRetainingCapacity();
     // SpikeParagonDamageZone.Process (10c3f40) grows immediately, even
     // while the factory is still completing the sacrifice.
@@ -78,35 +200,40 @@ pub fn process(self: *State, world: *World, setup: *const Setup, zones_after_gro
         self.generated += setup.step;
     }
     const center = world.data.weapons[setup.slot].pos;
-    for (0..world.bloons.items.len) |index| {
-        const pos = world.bloons.items[index].pos;
-        const distance = pos.sub(center).len2();
-        for (setup.areas) |area| {
-            // An exit can deal damage and append children. Reacquire
-            // the host before checking the next zone.
+    for (setup.areas) |area| {
+        const r = @min(if (zones_after_growth) self.generated else previous_radius, area.radius);
+        for (0..world.bloons.items.len) |index| {
             const b = &world.bloons.items[index];
-            if (b.hp == 0) break;
-            const r = @min(if (zones_after_growth) self.generated else previous_radius, area.radius);
+            if (b.hp == 0) continue;
+            const distance = b.pos.sub(center).len2();
             const name = world.data.effects[area.effect].name;
             // Zoned.IsInZone (29aaf70) checks the transform and
             // DamageOverTimeZone.FilterBloon (10462c0). Neither
             // clips a grown vine to the visible rectangle.
             const inside = distance <= r * r;
-            const present = status.has(b, world, name);
-            if (inside and !present) try status.attach(world, b, area.effect, setup.slot, 0);
-            // Zoned.Process (29ab3a0) only calls Exit for a previous
-            // member. A sibling born outside can inherit its parent's
-            // mutator without ever having entered the zone.
+            // Zoned.Process (29ab3a0) calls Exit only for a previous
+            // member. A sibling born outside can inherit a mutator
+            // without ever entering the zone.
+            if (setup.areas.len > 1) {
+                if (inside) {
+                    try enterArea(world, b, area.effect, setup.slot);
+                } else if (world.process_list.forest_members.remove(member(area.effect, b.id))) {
+                    try leaveArea(world, index, area.effect);
+                }
+                continue;
+            }
             if (members) |ids| {
                 if (inside) try ids.put(b.id, {}) else if (!ids.remove(b.id)) continue;
             }
-            if (!inside and present) {
-                // DamageOverTimeZone.BloonExit (1046290) removes the
-                // mutator. OnDestroy (1324270) checks the due tick.
-                const outgoing = b.*;
-                try status.clear(world, b, &.{name});
-                try status.finishRemoved(world, index, &outgoing);
-            }
+            if (!inside) {
+                try leaveArea(world, index, area.effect);
+            } else if (!status.has(b, world, name)) try status.attach(world, b, area.effect, setup.slot, 0);
+        }
+        if (setup.areas.len == 1) continue;
+        for (world.process_list.forest_exits.items) |exit| {
+            if (exit.effect != area.effect or exit.slot == model.none) continue;
+            const index = world.factory.actor(exit.slot, world.bloons.items.len) orelse continue;
+            try leaveArea(world, index, area.effect);
         }
     }
 }

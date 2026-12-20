@@ -131,6 +131,12 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
         b.removed |= world.data.effects[e.spec].on_collision;
     };
     if (world.resistance != null) try bloon.preCollision(b, world, shot.id);
+    // ChilledModel.Mutate (151f4e0) skips the MOAB-class tags
+    // (fc14d0). IncreasePierceConsumption.PreCollision (1353e30) applies the
+    // chilled target's signed cost before CollideBloon (fb0f30).
+    if (b.sky.len != 0 and b.sky[0].chill.until > world.clock and !layer.moab and !layer.is_boss and (a.damage != 0 or std.mem.eql(u8, a.projectile_name, "ProjectileModel_WindVacuum"))) {
+        if (world.process_list.chill_costs.get(b.id)) |cost| shot.pierce = @max(1, shot.pierce - cost.cost);
+    }
     try shot.remember(world.alloc, b.id);
     shot.motion.allow_first = false;
     // DamageInRingRadius.Collide (fd7890) uses Vector3Boxed.Distance
@@ -146,6 +152,7 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
     const instant_scrap = if (a.get(.scrap)) |s| s.kill > 0 and @as(f32, @floatFromInt(b.hp)) <= s.kill and
         (s.exclude & layer.tags) == 0 else false;
     base +|= shot.motion.bonus_damage;
+    if (shot.remains_damage) |value| base = value;
     const cold_bonus = if (a.value(.cold)) b.cold_bonus else 0;
     if (instant_scrap) base = 1_000_000_000;
     if (a.get(.health)) |health| {
@@ -270,6 +277,15 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
     }
     const collector = world.data.weapons[shot.weapon].scrapper;
     if (a.get(.capture)) |c| {
+        // AddToScrapper.Collide (fa9490) breaks Lead (14b9930)
+        // through Bloon.Damage (12ef7f0) before the scrap payload.
+        if (c.storage and collector != model.none and layer.lead) {
+            try degrade(world, shot, target, shot.attack, shot.weapon, 1, &.{});
+            @import("../towers/scrapper.zig").creditLead(world, collector, a, c.per_layer);
+            b = &world.bloons.items[target];
+            if (b.hp == 0) return;
+            layer = world.data.layers[b.layer];
+        }
         if (!c.storage and collector != model.none) try @import("../towers/scrapper.zig").attach(&world.scrappers[collector], world, collector, b);
     }
     world.after.clearRetainingCapacity();
@@ -340,21 +356,35 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
     };
     const before = world.cycles[shot.weapon].damage;
     const pops = world.cycles[shot.weapon].pops;
-    var stun_damage: u32 = 0;
+    const had_contact = shot.motion.sky_hit;
+    var stun: ?*const @import("../towers/sky.zig").Rule = null;
     if (instant_scrap) points = base;
     if (points != 0) {
-        if (shot.motion.winter_bonus != 0) points +|= shot.motion.winter_bonus;
-        if (b.sky.len != 0 or world.rods.items.len != 0) try @import("../towers/sky.zig").discharge(world, shot, b, a.immune);
+        if (shot.remains_damage == null and shot.motion.winter_bonus != 0) points +|= shot.motion.winter_bonus;
+        const sky = @import("../towers/sky.zig");
+        const wind = sky.windBurst(a);
+        if (!wind and (b.sky.len != 0 or world.rods.items.len != 0)) try sky.discharge(world, shot, b, a.immune);
         if (a.value(.sky).len != 0) {
             const impact = try @import("../towers/sky.zig").strike(world, shot, b, a.value(.sky), points);
             points = impact.damage;
-            stun_damage = impact.stun_damage;
+            stun = impact.stun;
+            // Windlash.Collide (101e160) emits its fan and vacuum before
+            // LightningRodManager.OnBloonDamaged (1061700) emits the bolt.
+            if (wind) try sky.discharge(world, shot, b, a.immune);
         }
-        if (world.data.weapons[shot.weapon].sky != null) @import("../towers/sky.zig").hit(world, shot.weapon, b, b.shield_hits == 0 and points >= b.health());
+        if (world.data.weapons[shot.weapon].sky != null) @import("../towers/sky.zig").hit(world, shot.weapon, b, false);
     }
     const hit_id = b.id;
     const first_child = world.bloons.items.len;
     try degrade(world, shot, target, shot.attack, shot.weapon, points, world.after.items);
+    // Galvanized.Collide (fe55d0) calls WillDamageBloon (12f66c0)
+    // after Damage.Collide. A fully destroyed branch is ineligible,
+    // even when the struck layer itself had several descendants.
+    if (!had_contact and shot.motion.sky_hit and world.bloons.items[target].hp == 0) {
+        for (a.value(.sky)) |rule| if (rule == .charge) {
+            shot.motion.sky_hit = false;
+        };
+    }
     // DetonateEffect.Collide (fdec30) is a separate damage task.
     // A lethal first hit has already removed the freeze and its roll.
     if (a.value(.detonate) > 0) {
@@ -384,8 +414,13 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
     if (!wind_first and world.bloons.items[target].hp != 0) {
         for (winds) |wind| try @import("impact.zig").blowGroup(world, &world.bloons.items[target], world.bloons.items[first_child..], wind);
     }
-    if (stun_damage != 0 and world.bloons.items[target].id == hit_id and world.bloons.items[target].hp != 0) {
-        try degrade(world, shot, target, shot.attack, shot.weapon, stun_damage, &.{});
+    if (stun) |rule| {
+        if (world.bloons.items[target].id == hit_id and world.bloons.items[target].hp != 0) {
+            const first = world.bloons.items.len;
+            const charge = world.bloons.items[target].sky[0].charge;
+            try degrade(world, shot, target, shot.attack, shot.weapon, rule.charge.damage, &.{});
+            try @import("../towers/sky.zig").applyStun(world, rule, target, first, charge, shot.attack);
+        }
     }
     // CarryBloon.Collide (fbe820) deals extra damage to the first
     // tracked target for every subsequent matching collision.
@@ -533,9 +568,6 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
         // lowestLayerNumber (GetNonRegrowDamageForLayers, 1307bd0).
         if (enemy.restored == 0 and !enemy.unpaid and (enemy.wave != model.none or (task.index == target and enemy.layer == source_layer))) cycle.damage += taken;
         if (enemy.hp > 0) continue;
-        if (a.value(.sky).len != 0) if (shot) |projectile| {
-            if (projectile.attack == payload) try @import("../towers/sky.zig").degraded(world, projectile, enemy, a.value(.sky));
-        };
         if (enemy.encounter != model.none) @import("../boss/runtime.zig").killed(world, enemy);
         if (enemy.effects.len > 0) try status.popped(world, enemy, cycle.pops == before);
         if (world.holds != 0) world.check_psi = true;
@@ -553,7 +585,6 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             if (enemy.trojan > 0) additive += enemy.trojan * @as(f32, @floatFromInt(layer.number));
             paid += 1;
         }
-        if (world.aircraft.len != 0) @import("../towers/air/hover.zig").popped(world, enemy, layer);
         if (enemy.effects.len != 0 and try @import("../towers/heroes/hex.zig").pop(world, enemy, layer)) {
             const children = layer.total_layers - 1;
             cycle.pops += children;
@@ -645,19 +676,46 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             try world.process_list.registerBloon(child.id, end);
             if (child.trance != null) try world.process_list.register(.{ .trance = child.id });
             try world.targets.charges.spawn(world, end, child.id, outgoing.id);
-            try status.publish(world, child, true);
+            // CreatedChildren (1362320) only copies to surviving actors.
+            // Their first ProcessMute (1276ef0) is next tick.
+            if (child.sky.len != 0) {
+                if (child.sky[0].stunned > world.clock) child.sky[0].stunned +|= 1;
+                try @import("../towers/sky.zig").inheritStages(world, child);
+                if (child.sky[0].chill.until > world.clock) if (world.process_list.chill_costs.get(outgoing.id)) |cost| {
+                    // ChilledBehavior.Initialise (13212c0) starts a
+                    // fresh lifetime at the copied stage.
+                    child.sky[0].chill.until = world.clock +| cost.duration;
+                    try world.process_list.chill_costs.put(world.alloc, child.id, cost);
+                };
+            }
+            if (outgoing.wind_step == 0 or !world.process_list.winds.contains(outgoing.id))
+                try status.publishFrom(world, child, true, outgoing.id);
             if (end != i) world.bloons.items[end] = child.*;
             world.record(.split, shot, end, end, null, null);
             end += 1;
         }
         world.bloons.items.len = end;
     }
+    // Bloon.Degrade (12f0160) sends one event for the damage result,
+    // followed by destruction only when no states survive.
+    if (cycle.pops != before and (a.value(.sky).len != 0 or world.data.weapons[slot].sky != null)) if (shot) |projectile| {
+        const destroyed = world.bloons.items[target].hp == 0 and first_child == world.bloons.items.len;
+        if (destroyed and world.data.weapons[projectile.weapon].sky != null) @import("../towers/sky.zig").hit(world, projectile.weapon, &outgoing, true);
+        if (a.value(.sky).len != 0 and projectile.attack == payload) try @import("../towers/sky.zig").degraded(world, projectile, &outgoing, a.value(.sky), destroyed);
+    };
+    if (world.aircraft.len != 0 and cycle.pops != before) {
+        const destroyed = world.bloons.items[target].hp == 0 and first_child == world.bloons.items.len;
+        @import("../towers/air/hover.zig").popped(world, &outgoing, destroyed);
+    }
     // Bloon.Degrade (12f0160) clears childrenCreatedOut, even on a
     // nonlethal hit. Subsequent attachments cascade only to this split.
     if (world.process_list.track_splits) {
         if (first_child < world.bloons.items.len) {
-            try world.process_list.split_start.put(world.alloc, outgoing.id, world.bloons.items[first_child].id);
-        } else _ = world.process_list.split_start.remove(outgoing.id);
+            try world.process_list.splits.put(world.alloc, outgoing.id, .{
+                .first = world.bloons.items[first_child].id,
+                .end = world.next_bloon,
+            });
+        } else _ = world.process_list.splits.remove(outgoing.id);
     }
     // SpawnChildren.CreatedChildren (1362320) returns immediately for
     // zero final states. The stepper's intermediate layers never replace
@@ -671,8 +729,28 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
         if (parent.gliding) for (world.bloons.items[first_child..]) |*child| {
             try @import("../boss/portal.zig").inherit(world, child);
         };
-        if (parent.wind_step != 0) if (world.process_list.winds.get(parent.id)) |wind| {
-            for (world.bloons.items[first_child..]) |*child| try @import("impact.zig").attachWind(world, child, wind);
+        if (parent.sky.len != 0 and parent.wind_step == 0) {
+            try @import("../towers/sky.zig").applyWind(world, parent);
+            if (parent.wind_step != 0) for (world.bloons.items[first_child..]) |*child| {
+                child.pos = parent.pos;
+                child.altitude = parent.altitude;
+                try @import("../towers/sky.zig").applyWind(world, child);
+            };
+        } else if (parent.wind_step != 0) if (world.process_list.winds.get(parent.id)) |wind| {
+            // CreatedChildren (1362320) sets the path before copying
+            // the active Wind. MoveWithWind.Attatched (135a3e0) runs
+            // before the copied damage delegates on the next pass.
+            for (world.bloons.items[first_child..]) |*child| {
+                try @import("impact.zig").attachWind(world, child, wind);
+                try status.publishFrom(world, child, true, outgoing.id);
+            }
+        };
+        // Zoned.BehaviorCreated (29aa960) samples the final transform
+        // in CamoBlockZone.BloonEnterZone (1030500), including wind.
+        for (world.data.zones) |zone| if (zone.camo_block) {
+            for (world.bloons.items[first_child..]) |*child| {
+                if (zone.pos.sub(child.pos).len2() <= zone.radius * zone.radius) child.revealed = true;
+            }
         };
         if (parent.held_by != model.none) {
             for (world.bloons.items[first_child..]) |*child| {
@@ -680,6 +758,8 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
             }
         }
     }
+    if (cycle.pops != before and outgoing.sky.len != 0)
+        try @import("../towers/sky.zig").applyWind(world, &world.bloons.items[target]);
     // DelayBloonChildrenSpawning.Collide (fdd4b0). Spawn descendants
     // now for layer and cash accounting, then move them from the emitter.
     const held = a.value(.hold) > 0 and cycle.pops != before and shot != null;

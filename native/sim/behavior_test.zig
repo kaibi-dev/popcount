@@ -2371,6 +2371,102 @@ fn dot(name: []const u8, interval: u32) status.Spec {
     return s;
 }
 
+test "PostDegrade transfers an immediate timer to an already registered delegate" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var immediate = dot("medium", 30);
+    immediate.immediate = true;
+    var w = try setup(arena.allocator(), &.{layer}, &.{ dot("far", 30), immediate });
+    const b = &w.bloons.items[0];
+    b.hp = 3;
+    try status.attach(&w, b, 0, 0, 0);
+    const order = b.effects[0].registration.order;
+    w.clock += 1;
+    w.process_list.lock();
+    try status.attach(&w, b, 1, 0, 0);
+    try status.publish(&w, b, false);
+    try status.runTimed(&w, 0, order);
+    try equal(2, b.hp);
+    try equal(1, w.process_list.pending.items.len);
+    try w.process_list.unlock();
+}
+
+test "immediate damage removed during a model update rescales the live root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var effect = dot("forest", 30);
+    effect.immediate = true;
+    var parent = layer;
+    parent.hp = 10;
+    parent.children = &.{ 1, 1 };
+    var w = try setup(arena.allocator(), &.{ parent, layer }, &.{effect});
+    var hit = attack;
+    hit.damage = 10;
+    w.data.attacks = &.{hit};
+    w.process_list.lock();
+    w.bloons.items[0].hp = 10;
+    try status.attach(&w, &w.bloons.items[0], 0, 0, 0);
+    const outgoing = w.bloons.items[0];
+    try status.clear(&w, &w.bloons.items[0], &.{"forest"});
+    try status.finishRemoved(&w, 0, &outgoing);
+    try w.process_list.unlock();
+    try equal(2, w.bloons.items.len);
+    try equal(1, w.bloons.items[0].layer);
+    try equal(0, w.bloons.items[0].health());
+    try equal(1, w.bloons.items[1].health());
+}
+
+test "cascading damage on a sibling resets to the lifetime copied at the split" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var effect = dot("burn", 90);
+    effect.cascade = true;
+    var w = try setup(arena.allocator(), &.{layer}, &.{effect});
+    var parent = host;
+    try status.attachFor(&w, &parent, 0, 0, 186);
+    var child = parent;
+    child.id = 2;
+    child.elapsed = 30;
+    w.clock += 30;
+    try status.publish(&w, &child, true);
+    child.elapsed += 10;
+    w.clock += 10;
+    try status.attachFor(&w, &child, 0, 0, 240);
+    try equal(196, child.effects[0].expires);
+    try equal(190, child.effects[0].due.?);
+    try equal(186, parent.effects[0].expires);
+}
+
+test "galvanized stun uses the surviving layer and gives siblings a full first tick" {
+    const sky = @import("../towers/sky.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var survivor = layer;
+    survivor.tags = 4;
+    var w = try setup(arena.allocator(), &.{survivor}, &.{});
+    var child = host;
+    child.id = 2;
+    try w.addBloon(child);
+    var bolt = attack;
+    bolt.behaviors = &.{.{ .sky = &.{.{ .override = .{ .tags = 4, .extra = 1 } }} }};
+    w.data.attacks = &.{bolt};
+    const rule = sky.Rule{ .charge = .{
+        .duration = 180,
+        .radius = 30,
+        .turn = 0.3,
+        .angle = 160,
+        .cooldown = 60,
+        .stun = 120,
+        .damage = 100,
+        .bolt = 0,
+        .magnet = &.{},
+        .types = &.{},
+    } };
+    try sky.applyStun(&w, &rule, 0, 1, .{}, 0);
+    try equal(w.clock + 59, w.bloons.items[0].sky[0].stunned);
+    try equal(w.clock + 60, w.bloons.items[1].sky[0].stunned);
+}
+
 test "cascading applications reset the first duration and keep its damage model and cadence" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

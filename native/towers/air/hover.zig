@@ -24,7 +24,12 @@ fn goal(h: Setup, world: *const World, wing: *air.State, s: air.Setup, w: model.
         return s.points[wing.waypoint];
     }
     if (h.limited and !inside) return w.pos;
-    var attack = world.attack(w.attack).*;
+    // Initialise (105c770) takes the first dependent Attack. The air
+    // unit may also carry a separate MOAB-only weapon.
+    const first = for (world.data.weapons[0..world.data.firing]) |other| {
+        if (other.owner == w.owner and other.air == w.air) break other.attack;
+    } else w.attack;
+    var attack = world.attack(first).*;
     attack.global = !h.limited;
     attack.reach = h.reach;
     const aim = bloon.select(world, w, &attack, null, null) orelse return w.pos;
@@ -82,15 +87,20 @@ pub fn advance(wing: *air.State, world: *const World, s: air.Setup, h: Setup, w:
     wing.pos.y = std.math.clamp(wing.pos.y, -116, 116);
 }
 
-pub fn popped(world: *World, b: *const bloon.Bloon, layer: model.Layer) void {
-    const destroyed = layer.children.len == 0;
+// OnBloonDegrade (105ca00) reads the outgoing model once. An empty
+// damage result also raises OnBloonDestroy (105cbe0).
+pub fn popped(world: *World, b: *const bloon.Bloon, destroyed: bool) void {
+    const layer = world.data.layers[b.layer];
     if (!destroyed and layer.kind != .Rainbow and layer.kind != .Bfb) return;
     for (world.aircraft, world.data.aircraft) |*wing, setup| {
         const h = setup.hover orelse continue;
         const dz = @import("../../bloons/geometry.zig").height(b, world) - 250;
         if (h.duration == 0 or (h.limited and b.pos.sub(wing.pos).len2() + dz * dz > h.reach * h.reach)) continue;
-        const amount = if (destroyed) h.red else if (layer.kind == .Rainbow) h.rainbow else h.bfb;
-        wing.hover.boost = @min(h.cap, wing.hover.boost + amount);
+        if (layer.kind == .Rainbow or layer.kind == .Bfb) {
+            const amount = if (layer.kind == .Rainbow) h.rainbow else h.bfb;
+            wing.hover.boost = @min(h.cap, wing.hover.boost + amount);
+        }
+        if (destroyed) wing.hover.boost = @min(h.cap, wing.hover.boost + h.red);
         wing.hover.remaining = h.duration;
     }
 }

@@ -1387,7 +1387,12 @@ pub const Match = struct {
         var kept: usize = 0;
         for (w.shots.items) |shot| {
             const owner = w.data.weapons[shot.weapon].owner;
-            if (!shot.shred_hit and owner != -1 and shot.rounds >= w.attack(shot.attack).persist) continue;
+            const attack = w.attack(shot.attack);
+            // LightningRodEmit.Collide (fede90) creates a persistent
+            // Age projectile. PCAT 117's synthetic rod has its lifespan
+            // but omits roundsLeft (fabed0, fac060).
+            const rod = w.data.weapons[shot.weapon].sky != null and std.mem.eql(u8, attack.projectile_name, "ProjectileModel_LightningRod");
+            if (!shot.shred_hit and !rod and owner != -1 and shot.rounds >= attack.persist) continue;
             w.shots.items[kept] = shot;
             w.shots.items[kept].rounds += 1;
             kept += 1;
@@ -1408,7 +1413,12 @@ pub const Match = struct {
                 cycle.limited_until = 0;
             }
             if (a.burst > 1) {
-                cycle.ready = m.tick +| a.period -| a.interval;
+                // BurstWeaponIncreasingArcBehavior.OnRoundEnd (f91360)
+                // backdates lastEmission by the interval. Weapon.Process
+                // (f41f80) still uses the current damage-adjusted rate.
+                const period = if (slot.momentum != none and cycle.last_period != 0) cycle.last_period else a.period;
+                cycle.last_emission = @as(i64, w.clock) - a.interval;
+                cycle.ready = m.tick +| period -| a.interval;
                 if (m.tower(slot.owner)) |t| t.first_bursts = &.{};
             }
             if (slot.controller and slot.slot == 0) if (m.tower(slot.owner)) |t| {

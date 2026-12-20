@@ -32,7 +32,9 @@ pub fn collect(world: *World, index: u32, a: *const model.Attack, victim: *Bloon
     const cap = world.data.scrappers[index].max_scrap;
     const collection = a.get(.scrap_collection);
     const spread = if (collection) |c| c.spread else null;
-    if (collection != null and victim.id == hit_id and victim.hp != 0) {
+    // Collide (fa9490) updates the root model and awards the strip
+    // even if the preceding damage just destroyed this bloon.
+    if (collection != null and victim.id == hit_id) {
         const replacement = collection.?.layers[victim.layer];
         if (replacement != victim.layer and replacement != model.none) {
             victim.changeLayer(world.data.layers, replacement, false);
@@ -43,6 +45,13 @@ pub fn collect(world: *World, index: u32, a: *const model.Attack, victim: *Bloon
         }
     }
     addScrap(state, &world.rng, cap, quantity * per_layer, spread);
+}
+
+// Both the Lead damage event (fa9dc0) and the direct award at
+// the end of Collide (fa9490) call AddScrap (102b4e0).
+pub fn creditLead(world: *World, index: u32, a: *const model.Attack, per_layer: u32) void {
+    const collection = a.get(.scrap_collection) orelse return;
+    for (0..2) |_| addScrap(&world.scrappers[index], &world.rng, world.data.scrappers[index].max_scrap, per_layer, collection.spread);
 }
 
 fn heldSlot(self: *State, id: u32) ?*Held {

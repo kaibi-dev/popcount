@@ -14,7 +14,7 @@ pub const Drag = @import("../catalog/types/companions.zig").Shark.Drag;
 fn update(self: *Drag, world: *World, slot: u32) !bool {
     const rules = world.attack(self.bite).get(.shark).?;
     var pos: Vec = undefined;
-    var height: f32 = 0;
+    var height: f32 = undefined;
     if (self.victim != 0) {
         const index = world.indexOf(self.victim);
         if (world.tick > self.ends or index == null or !self.matches(world.bloons.items[index.?])) {
@@ -26,6 +26,9 @@ fn update(self: *Drag, world: *World, slot: u32) !bool {
         height = latch.height;
     } else {
         if (world.tick >= self.ends) return false;
+        // UpdatePosition (136b210) moves only XY. UpdateThrashingProjectile
+        // (136b650) emits from the full transform created at contact.
+        height = world.cycles[slot].drag_height;
         const age: f32 = @floatFromInt(world.tick - self.started);
         const span: f32 = @floatFromInt(self.ends - self.started);
         pos = self.origin.add(self.destination.sub(self.origin).scaled(age / span));
@@ -110,6 +113,8 @@ pub fn collide(world: *World, shot: *Shot, target: usize, rules: Rules) bool {
         const pull = rules.pulls(layer);
         var duration = rules.latch_age;
         if (pull) {
+            // CreateGreatWhiteEffect.Collide (fc6a30) copies the victim's Z.
+            c.drag_height = @import("../bloons/geometry.zig").height(&b, world);
             const t = rules.duration(layer, b.hp);
             duration = @as(u32, @intFromFloat(t * 60)) - 4;
             const recovery = t + @as(f32, @floatFromInt(rules.post)) * seconds;

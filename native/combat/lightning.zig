@@ -31,7 +31,14 @@ pub fn hitOffset(shot: *const Shot, b: *const Bloon, world: *const World, reach:
 }
 
 fn before(world: *const World, a: Bracket, b: Bracket, last: bool) bool {
-    if (last) return world.data.paths[a.path].remaining(a.distance) > world.data.paths[b.path].remaining(b.distance);
+    // CompareBracketLast (10d5d40) compares segment distanceUntilLeak.
+    // Targetting.GetTargets (131ac50) then visits the segment's proxies
+    // in insertion order, including ties within a segment.
+    if (last) {
+        const left = world.data.paths[a.path];
+        const right = world.data.paths[b.path];
+        return left.remaining(left.midpoint(a.distance)) > right.remaining(right.midpoint(b.distance));
+    }
     if (a.path != b.path) return a.path < b.path;
     return @trunc(a.distance / 7) < @trunc(b.distance / 7);
 }
@@ -53,9 +60,29 @@ fn select(world: *const World, shot: *const Shot, reach: f32, last: bool, dest: 
     const saved = world.brackets.items;
     const use_saved = shot.bolt != null and saved.len != 0;
     var order = if (use_saved) world.factory.order(saved.len) else world.factoryOrder();
+    // Targetting.GetTargets (131ac50) first tries GetGlobalBest
+    // (131a3e0). Only if the global Last fails the range or hit filter
+    // does the single-target search fall back to bracket order.
+    if (last and dest.len == 1 and use_saved) {
+        const i = world.targets.preferred(.{ .last = true, .exclude_camo = false, .exclude_moab = false });
+        if (i < saved.len) {
+            const b = &world.bloons.items[i];
+            if (!b.offTrack() and projectile.allows(shot, world, b, a) and !shot.bolt.?.chain.contains(b)) {
+                if (hitOffset(shot, b, world, reach, saved[i])) |offset| {
+                    dest[0] = b.id;
+                    if (offsets) |out| out[0] = offset;
+                    return 1;
+                }
+            }
+        }
+    }
+    // Targetting.GetTargets (131ac50) tries the path before the
+    // off-track grid. MoveWithWind can change tracks during collision.
+    const grid = use_saved and world.cached;
     while (order.next()) |i| {
         const b = &world.bloons.items[i];
         const proxy: Bracket = if (use_saved) saved[i] else .{ .path = b.path, .distance = b.distance };
+        if (grid and b.offTrack()) continue;
         if (count == dest.len and !before(world, proxy, best[count - 1], last)) continue;
         if (!projectile.allows(shot, world, b, a)) continue;
         if (shot.bolt) |bolt| if (bolt.chain.contains(b)) continue;
@@ -70,6 +97,20 @@ fn select(world: *const World, shot: *const Shot, reach: f32, last: bool, dest: 
         best[j] = proxy;
         dest[j] = b.id;
         if (offsets) |out| out[j] = offset;
+    }
+    if (grid and count < dest.len) {
+        var q = world.collisions.query(shot.pos, reach, false, false);
+        while (q.candidate()) |i| {
+            if (i >= world.bloons.items.len) continue;
+            const b = &world.bloons.items[i];
+            if (!b.offTrack() or !projectile.allows(shot, world, b, a) or shot.bolt.?.chain.contains(b)) continue;
+            const layer = world.data.layers[b.layer];
+            if (!q.matches(b.pos, layer.radius, layer.circles, b.axis)) continue;
+            dest[count] = b.id;
+            if (offsets) |out| out[count] = .{};
+            count += 1;
+            if (count == dest.len) break;
+        }
     }
     return count;
 }
@@ -107,6 +148,10 @@ pub fn advance(world: *World, shot: *Shot, rule: Rule) !void {
         // Lightning.Process (ff06d0) sets only the bloon on the main
         // bolt. CreateSplit (fefee0) copies the entire secondary Target,
         // including the circle offset sampled during target selection.
+        // CreateSplit (fefee0) emits through BaseEmit (f2dd80), which
+        // raises the eject point to the live target's surface.
+        const target = &world.bloons.items[world.indexOf(id).?];
+        const surface = @import("../bloons/geometry.zig").height(target, world) - world.data.layers[target.layer].heightOffset();
         const child = Shot{
             .motion = .{ .offset = shift },
             .id = world.next_shot,
@@ -116,7 +161,7 @@ pub fn advance(world: *World, shot: *Shot, rule: Rule) !void {
             .pos = shot.pos,
             .origin = shot.pos,
             .dir = .{ .y = 1 },
-            .height = shot.height,
+            .height = @max(shot.height, surface),
             .pierce = shot.pierce,
             .step = shot.step,
             .radius = shot.radius,

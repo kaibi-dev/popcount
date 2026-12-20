@@ -122,6 +122,7 @@ pub fn attachWind(world: *World, b: *Bloon, wind: Wind) !void {
     // process delegate joins the next pass, after the bloon's Grow.
     status.replaceRoundClone(b, world);
     b.wind_step = if (wind.constant != 0) wind.constant else layer.step * wind.speed;
+    if (world.forests.len != 0) try @import("../towers/forest.zig").insert(world, b.id, model.none);
     try world.process_list.winds.put(world.alloc, b.id, wind);
     try world.process_list.register(.{ .wind = b.id });
 }

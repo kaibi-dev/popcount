@@ -67,6 +67,7 @@ pub const Entry = union(enum) {
     fighter_movement: u32,
     suction: u32,
     wind: u32,
+    galvanized: struct { bloon: u32, until: u32, created: u32 },
     glide: u32,
     trance: u32,
     // Keep every entry at 16 bytes, including the uncommon timer payload.
@@ -81,10 +82,15 @@ pub const ProcessList = struct {
     pending: std.ArrayList(Entry) = .empty,
     locked: bool = false,
     effect_order: u64 = 0,
+    forest_order: Effects(std.ArrayList(u32)) = .{},
+    forest_members: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    forest_exits: std.ArrayList(struct { slot: u32, effect: u32 }) = .empty,
+    magnets: Effects(@import("../core/track.zig").Vec) = .{},
+    chill_costs: Effects(struct { cost: f32, duration: u32 }) = .{},
     winds: Effects(@import("../catalog/types/impact.zig").Wind) = .{},
     outside_track: std.ArrayList(u32) = .empty,
     track_splits: bool = false,
-    split_start: Effects(u32) = .{},
+    splits: Effects(struct { first: u32, end: u32 }) = .{},
     orphan_lifts: Effects(u32) = .{},
     squeeze_immunity: Effects(u32) = .{},
     necro_zone: Effects(void) = .{},
@@ -235,6 +241,8 @@ pub const ProcessList = struct {
     }
 
     pub fn clone(list: *const ProcessList, a: Allocator) !ProcessList {
+        const forest_order = try list.forest_order.clone(a);
+        for (forest_order.entries.items) |*item| item.value = try item.value.clone(a);
         const zones = try list.slow_zones.clone(a);
         for (zones.entries.items) |*item| item.value = try item.value.clone(a);
         return .{
@@ -244,9 +252,14 @@ pub const ProcessList = struct {
             .locked = list.locked,
             .effect_order = list.effect_order,
             .winds = try list.winds.clone(a),
+            .forest_order = forest_order,
+            .forest_members = try list.forest_members.clone(a),
+            .forest_exits = try list.forest_exits.clone(a),
+            .magnets = try list.magnets.clone(a),
+            .chill_costs = try list.chill_costs.clone(a),
             .outside_track = try list.outside_track.clone(a),
             .track_splits = list.track_splits,
-            .split_start = try list.split_start.clone(a),
+            .splits = try list.splits.clone(a),
             .orphan_lifts = try list.orphan_lifts.clone(a),
             .squeeze_immunity = try list.squeeze_immunity.clone(a),
             .necro_zone = try list.necro_zone.clone(a),
@@ -280,6 +293,21 @@ pub const ProcessList = struct {
         list.effect_order += 1;
         try list.register(.{ .timed_effect = .{ .bloon = id, .order = list.effect_order } });
         return list.effect_order;
+    }
+
+    // CopyMutatorsFrom (1275fb0) installs effects in sorted order.
+    // Wind already has its delegate by the time the sibling's timers
+    // are published. Move it past each timer that sorts ahead of it.
+    pub fn registerCopiedEffect(list: *ProcessList, id: u32, before_wind: bool) !u64 {
+        const order = try list.registerEffect(id);
+        if (!before_wind) return order;
+        const items = if (list.locked) list.pending.items else list.active.items;
+        if (items.len >= 2) {
+            const previous = &items[items.len - 2];
+            if (previous.* == .wind and previous.wind == id)
+                std.mem.swap(Entry, previous, &items[items.len - 1]);
+        }
+        return order;
     }
 
     pub fn rebind(list: *ProcessList, slots: []const u32, live: u32) void {
@@ -328,7 +356,13 @@ pub const ProcessList = struct {
         for (list.active.items, 0..) |entry, read| {
             switch (entry) {
                 .bloon => |id| if (list.bloons.get(id) == null) {
-                    _ = list.split_start.remove(id);
+                    _ = list.splits.remove(id);
+                    _ = list.magnets.remove(id);
+                    _ = list.chill_costs.remove(id);
+                    if (list.forest_order.remove(id)) |items| {
+                        var order = items;
+                        order.deinit(list.alloc);
+                    }
                     _ = list.orphan_lifts.remove(id);
                     _ = list.squeeze_immunity.remove(id);
                     _ = list.necro_zone.remove(id);
@@ -357,6 +391,11 @@ pub const ProcessList = struct {
                 },
                 .sentry => |id| _ = sentryIndex(world.sentries.items, &sentry, id) orelse continue,
                 .child_weapon, .fighter_movement => |slot| if (slot == none) continue,
+                .galvanized => |zone| {
+                    const i = list.bloons.get(zone.bloon) orelse continue;
+                    const sky = world.bloons.items[i].sky;
+                    if (sky.len == 0 or sky[0].charge.until != zone.until or zone.until <= world.clock) continue;
+                },
                 .timed_effect => |timer| {
                     const i = list.bloons.get(timer.bloon) orelse continue;
                     for (world.bloons.items[i].effects) |e| {

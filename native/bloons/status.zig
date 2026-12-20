@@ -422,12 +422,15 @@ fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forward
         }
     }
     // DamageOverTime and ProjectileOverTime (1324130, 135e330) use roundTime.
-    // The attached delegate cannot run in its registration tick.
+    // A new delegate waits for the next process pass, but an immediate
+    // DOT starts with lastTick = -999999999 (1324130). PostDegrade
+    // (13242c0) can copy it to a live delegate or OnDestroy (1324270)
+    // can check it before that pass.
     const periodic = periodicDamage(spec.*);
     const scheduled = periodic or spec.event == .ProjectileOverTimeModel;
     var registration = Registration{};
     const base = if (scheduled) world.clock else start;
-    var due: ?u32 = if (spec.interval == 0) null else if (spec.immediate) base +| @as(u32, @intFromBool(scheduled)) else base +| spec.delay +| spec.interval;
+    var due: ?u32 = if (spec.interval == 0) null else if (spec.immediate) base +| @as(u32, @intFromBool(scheduled and !periodic)) else base +| spec.delay +| spec.interval;
     const effects = try world.alloc.alloc(Active, b.effects.len + 1);
     var len: usize = 0;
     for (b.effects) |e| {
@@ -547,6 +550,13 @@ pub fn popped(world: *World, b: *const Bloon, first: bool) !void {
     }
 }
 
+fn unnamedZone(world: *const World, effect: u32) bool {
+    for (world.data.forests) |setup| for (setup.areas) |area| {
+        if (area.effect == effect) return !area.on_screen;
+    };
+    return false;
+}
+
 pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
     const before = b.effects.len;
     if (!sibling) try world.targets.charges.deplete(world.alloc, b);
@@ -571,6 +581,13 @@ pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
         if (spec.kind == .FreezeModel and spec.layers > 0 and e.layers == 0 and
             world.data.layers[b.layer].children.len == 0 and matches(spec.name, "CryoIce")) continue;
         effects[len] = e;
+        // InitialiseZone (10463c0) uses the model name for the unnamed
+        // middle zone. It is absent from the retain list (130bfb0)
+        // applied by RemoveAllMutators (12f46c0) on MOAB degradation.
+        if (moab and matches(spec.name, "SpiritOfTheForestMedium") and unnamedZone(world, e.spec)) {
+            if (!sibling) @import("../towers/forest.zig").remove(world, b.id, e.spec);
+            continue;
+        }
         // Mutable.CopyMutatorsFrom (1275fb0) passes the remaining
         // timer to AddMutator. A later cascade restores that duration
         // (1275420), independently of charge resets (12f49a0) and
@@ -586,6 +603,10 @@ pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
 // A damage task can pass through several intermediate layers. Only the
 // published survivors have entities on which to install new delegates.
 pub fn publish(world: *World, b: *Bloon, sibling: bool) !void {
+    try publishFrom(world, b, sibling, model.none);
+}
+
+pub fn publishFrom(world: *World, b: *Bloon, sibling: bool, source: u32) !void {
     if (sibling) b.zone_blocks_growth = false;
     // FreezeImmunityRemoval.PostDegrade (132c950) rechecks the
     // surviving children against the freeze's damage mask.
@@ -625,6 +646,7 @@ pub fn publish(world: *World, b: *Bloon, sibling: bool) !void {
     } else @memcpy(effects, b.effects);
     // Mutable.CopyMutatorsFrom (1275fb0) applies the new list once,
     // after all insertions. Existing delegates keep their process slots.
+    const wind = if (sibling and world.forests.len != 0) try @import("../towers/forest.zig").copyOrder(world, b, effects, source) else 0;
     var first_dot: ?usize = null;
     for (effects, 0..) |*e, i| {
         const spec = &world.data.effects[e.spec];
@@ -636,8 +658,11 @@ pub fn publish(world: *World, b: *Bloon, sibling: bool) !void {
                 e.due = null;
                 continue;
             }
-            e.registration = .{ .order = try world.process_list.registerEffect(b.id) };
-            e.due = if (spec.immediate) world.clock +| 1 else world.clock +| spec.delay +| spec.interval;
+            // CopyMutatorsFrom (1275fb0) passes the remaining lifetime to
+            // AddMutator (1275420). A later cascade resets to that duration.
+            if (spec.cascade) e.start = b.elapsed;
+            e.registration = .{ .order = try world.process_list.registerCopiedEffect(b.id, i < wind) };
+            e.due = if (spec.immediate) world.clock +| @as(u32, @intFromBool(projectile)) else world.clock +| spec.delay +| spec.interval;
         }
         if (projectile or e.due == null) continue;
         if (first_dot == null or e.registration.order < effects[first_dot.?].registration.order) first_dot = i;
@@ -703,7 +728,10 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
         count += 1;
     }
     b.effects = next[0..count];
-    if (count != previous.len) refresh(b, world);
+    if (count != previous.len) {
+        refresh(b, world);
+        if (b.sky.len != 0) try @import("../towers/sky.zig").applyWind(world, b);
+    }
     // DamageOverTime.OnDestroy checks the final due tick even when the
     // mutator is expiring. Keep the original list across child creation.
     for ([_]bool{ true, false }) |expired| entries: for (previous) |e| {
@@ -738,7 +766,21 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
 // OnDestroy (1324270) calls CheckTick on that outgoing model. The
 // damage task itself runs after the current split has been published.
 pub fn finishRemoved(world: *World, index: usize, outgoing: *const Bloon) anyerror!void {
-    return finishSplit(world, index, outgoing, world.bloons.items.len);
+    try finishSplit(world, index, outgoing, world.bloons.items.len);
+    // Bloon.UpdatedModel (12f6220) saves the maximum before
+    // AddBehaviorsOrUpdateModels (12735f0). A removed DOT can split
+    // the actor inside OnDestroy (1324270). The outer update rescales
+    // the surviving root again, using the old maximum. A live actor
+    // with zero health uses the same representation as a revived one.
+    const live = &world.bloons.items[index];
+    const old = world.data.layers[outgoing.layer].hp;
+    const current = world.data.layers[live.layer].hp;
+    if (live.hp != 0 and old != 0 and old != current) {
+        const ratio = @as(f32, @floatFromInt(live.health())) / @as(f32, @floatFromInt(old));
+        const hp: u32 = @intFromFloat(ratio * @as(f32, @floatFromInt(current)));
+        live.revived = hp == 0;
+        live.hp = @max(1, hp);
+    }
 }
 
 pub fn finishSplit(world: *World, index: usize, outgoing: *const Bloon, first_child: usize) anyerror!void {

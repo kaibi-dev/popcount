@@ -112,9 +112,9 @@ fn updateGrapple(self: *State, ctrl: Controller) !void {
 fn inheritLift(world: *World, parent: u32) !void {
     const list = &world.process_list;
     _ = list.orphan_lifts.remove(parent);
-    const start = list.split_start.get(parent) orelse return;
+    const split = list.splits.get(parent) orelse return;
     for (world.bloons.items) |*child| {
-        if (child.id < start or child.hp == 0 or child.lift != null) continue;
+        if (child.id < split.first or child.id >= split.end or child.hp == 0 or child.lift != null) continue;
         if (std.mem.findScalar(u32, child.ancestors, parent) == null) continue;
         child.lift = .{};
         try list.orphan_lifts.put(world.alloc, child.id, world.tick + 1);
@@ -265,7 +265,9 @@ pub fn advance(self: *State, world: *World, slot: u32) !void {
     }
     if (self.target != 0) {
         const index = world.indexOf(self.target);
-        if (index == null or !ctrl.valid(&world.bloons.items[index.?])) self.target = 0;
+        // UpdateTargeting (10fa530) reacquires without the pickup
+        // radius when the pursued bloon disappears during a chain.
+        if (index == null or !ctrl.valid(&world.bloons.items[index.?])) self.target = ctrl.select(self.pos, null, &.{});
     }
     const returning = self.roam != null and self.roam.?.sub(ctrl.nest.home.pos).len2() == 0;
     if (!returning and self.target == 0 and self.drop == null) self.target = ctrl.select(self.pos, null, &.{});
@@ -290,7 +292,7 @@ test "a grab pauses only the latest split, including nested children" {
     world.tick = 12;
     world.process_list = .{ .alloc = world.alloc };
     world.bloons = .empty;
-    try world.process_list.split_start.put(world.alloc, 1, 4);
+    try world.process_list.splits.put(world.alloc, 1, .{ .first = 4, .end = 6 });
     for ([_]u32{ 3, 4, 5, 6 }) |id| {
         try world.bloons.append(world.alloc, .{ .id = id, .path = 0, .layer = 0, .hp = 1, .pos = .{}, .distance = 0, .ancestors = switch (id) {
             5 => &.{ 1, 4 },

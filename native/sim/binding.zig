@@ -717,6 +717,9 @@ const Slots = struct {
             }
             if (prior != none) s.map[prior] = @intCast(s.list.items.len);
             try s.prior.append(a, prior);
+            // The existing continuous plane controller processes once
+            // before ParagonTower.Process (10833a0) deactivates it.
+            const opening_flight = t.paragon != null and i == 0 and attack.airborne and attack.continuous and t.placed_round == s.m.number and s.m.tick == t.changed and aircraft != none and s.wings.items[aircraft].plane != null;
             try s.list.append(a, .{
                 .owner = t.id,
                 .air = aircraft,
@@ -745,7 +748,7 @@ const Slots = struct {
                 .momentum = mom,
                 .marks = p.marks,
                 .supplier = t.supplier,
-                .not_before = if (t.paragon) |q| q.weaponStart(attack, t.pending_flagship) else t.ascended orelse 0,
+                .not_before = if (opening_flight) 0 else if (t.paragon) |q| q.weaponStart(attack, t.pending_flagship) else t.ascended orelse 0,
                 .prefer_marked = t.prefer_marked,
                 .follow_cursor = @import("../towers/grants.zig").find(s.m, t.id, .pointer) != null,
                 .ammo = if (t.magazine) |mag| mag.remaining else 0,
@@ -760,7 +763,7 @@ const Slots = struct {
                 .detects = t.camo,
                 .zap = if (i == 0) if (@import("../towers/grants.zig").find(s.m, t.id, .zap)) |g| g.effect.zap else null else null,
                 .checked = if (attack.value(.view) > 0) t.changed else null,
-                .ready = ready,
+                .ready = if (opening_flight) 0 else ready,
                 .dispenser = if (continued) |cycle| .{ .next = cycle.dispenser.next } else .{},
                 .clip = if (i < t.first_bursts.len and t.first_bursts[i] != 0) attack.burst -| t.first_bursts[i] else 0,
                 .timing = .{ .initial_lives = t.initial_lives, .loss_origin = t.loss_origin, .next_critical = if (t.crits.len != 0) t.crits[i] else 0 },
@@ -1111,6 +1114,20 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
         }
     }
     if (data.encounters.len != 0) try @import("../boss/state.zig").restore(&w.boss, m, &w, old);
+    if (d.progressive and w.boss.event.current != none and m.ready_for_round and m.frame != 0) if (old) |previous| {
+        // AutoStartNextRound (1289630) precedes the final frame sample.
+        // Keep its old layer values through that sample. Surviving clones
+        // retain their old speed until a model update replaces the clone.
+        for (w.bloons.items) |*b| {
+            const layer = previous.data.layers[b.layer];
+            const next = w.data.layers[b.layer];
+            if ((layer.speed == next.speed and layer.hp == next.hp) or w.boss.cloned_speed.contains(b.id)) continue;
+            try w.boss.cloned_speed.put(a, b.id, .{ .layer = b.layer, .speed = layer.speed, .previous_hp = layer.hp });
+            if (b.speed == null and layer.speed != next.speed) b.speed = layer.speed;
+        }
+        w.boss.next_layers = w.data.layers;
+        w.data.layers = try a.dupe(model.Layer, previous.data.layers);
+    };
     try @import("../towers/air/door_gunner.zig").bind(m, &w, slots.list.items[0..data.firing]);
     w.map_speed = m.maps.gizmos.speed * m.powers.bloon_speed;
     w.map_counters = m.maps.fire.counters;

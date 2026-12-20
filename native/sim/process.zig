@@ -67,6 +67,7 @@ pub const Entry = union(enum) {
     fighter_movement: u32,
     suction: u32,
     wind: u32,
+    glide: u32,
     // Keep every entry at 16 bytes, including the uncommon timer payload.
     timed_effect: struct { bloon: u32, order: u64 align(4) },
 };
@@ -345,6 +346,7 @@ pub const ProcessList = struct {
                     const i = list.bloons.get(id) orelse continue;
                     if (world.bloons.items[i].held_by == none) continue;
                 },
+                .glide => |id| if (id == none or list.bloons.get(id) == null) continue,
                 .wind => |id| {
                     if (id == none) continue;
                     if (list.bloons.get(id) == null) {

@@ -198,7 +198,7 @@ pub const Match = struct {
     cursor: ?Vec = null,
     rng: Stream,
     towers: std.ArrayList(Tower) = .empty,
-    pending_suppliers: std.ArrayList(Tower) = .empty,
+    pending_sacrifices: std.ArrayList(Tower) = .empty,
     stock: []Stock,
     discounts: []graph.Discount,
     team: @import("knowledge.zig").Team = .{},
@@ -249,6 +249,7 @@ pub const Match = struct {
         m.* = .{ .catalog = m.catalog, .storage = m.storage, .arenas = m.arenas, .output = m.output, .number = d.start, .tick = d.setup.tick, .lives = d.setup.lives, .shield = d.setup.shield, .cash = d.setup.cash, .rng = Stream.init(seed orelse d.setup.seed), .stock = &.{}, .discounts = &.{}, .next_bloon = d.setup.next_bloon, .next_shot = d.setup.next_shot };
         const alloc = m.storage.allocator();
         m.preview = preview;
+        try m.bank.bindElite(alloc, &d.setup);
         m.powers = .init(d.powers);
         m.maps = try @import("../maps/maps.zig").State.init(m.baseDefinition(), alloc);
         m.stock = try alloc.alloc(Stock, d.shop.len);
@@ -299,8 +300,8 @@ pub const Match = struct {
         other.loans = try a.dupe(@import("../economy/economy.zig").Loan, m.loans);
         other.geraldo.units = try m.geraldo.units.clone(a);
         other.towers = try m.towers.clone(a);
-        other.pending_suppliers = try m.pending_suppliers.clone(a);
-        for ([_][]Tower{ other.towers.items, other.pending_suppliers.items }) |group| for (group) |*t| {
+        other.pending_sacrifices = try m.pending_sacrifices.clone(a);
+        for ([_][]Tower{ other.towers.items, other.pending_sacrifices.items }) |group| for (group) |*t| {
             t.first_bursts = try a.dupe(u32, t.first_bursts);
             t.crits = try a.dupe(u32, t.crits);
             if (t.ability_tracks) |tracks| {
@@ -334,15 +335,12 @@ pub const Match = struct {
     }
 
     fn beginSacrifice(m: *Match, t: *Tower, p: *const graph.Profile) !void {
-        // StartSacrifice (1085370) runs after existing track suppliers.
-        // Keep their last process turn separate from the playable roster.
+        // ParagonTower.Process (10833a0) calls StartSacrifice (1085370)
+        // after the existing weapons get their final process turn.
         const attacks = m.data().setup.attacks;
         for (m.towers.items) |*other| {
             if (other.shop != t.shop or other.id == t.id) continue;
-            const profile_before = m.profile(other);
-            const weapons = profile_before.weapons;
-            if (profile_before.trap or (weapons.len != 0 and attacks[weapons[0].attack].has(.supply)))
-                try m.pending_suppliers.append(m.storage.allocator(), other.*);
+            try m.pending_sacrifices.append(m.storage.allocator(), other.*);
         }
         const w = if (m.world) |*world| world else return;
         // Weapon.UpdatedModel (f43470) retains the main throw's lastEmission.
@@ -1102,7 +1100,7 @@ pub const Match = struct {
     }
 
     pub fn roundTracks(m: *const Match, w: *World) !void {
-        for ([_][]const Tower{ m.pending_suppliers.items, m.towers.items }) |group| for (group) |t| {
+        for ([_][]const Tower{ m.pending_sacrifices.items, m.towers.items }) |group| for (group) |t| {
             for (t.ability_tracks orelse continue) |*cache| try cache.roundSet(w, t.pos, t.terrain.height);
         };
     }
@@ -1115,10 +1113,26 @@ pub const Match = struct {
     fn rebuild(m: *Match, source: ?*const World) !void {
         const next = m.current ^ 1;
         _ = m.arenas[next].reset(.retain_capacity);
-        // Bind pending weapons and trap owners for combat only.
-        const count = m.towers.items.len;
-        try m.towers.appendSlice(m.storage.allocator(), m.pending_suppliers.items);
-        defer m.towers.items.len = count;
+        // Weapons run in creation order. Build a temporary roster so a
+        // same-tick purchase cannot displace pending owners or reorder fire.
+        const live = m.towers;
+        if (m.pending_sacrifices.items.len != 0) {
+            const a = m.arenas[next].allocator();
+            var roster = try live.clone(a);
+            try roster.appendSlice(a, m.pending_sacrifices.items);
+            std.mem.sort(Tower, roster.items, {}, struct {
+                fn older(_: void, x: Tower, y: Tower) bool {
+                    return x.id < y.id;
+                }
+            }.older);
+            m.towers = roster;
+        }
+        defer {
+            if (m.pending_sacrifices.items.len != 0) {
+                for (live.items) |*t| t.* = m.tower(t.id).?.*;
+                m.towers = live;
+            }
+        }
         var result = try bind.build(m, m.arenas[next].allocator(), source);
         try m.bindTracks(&result);
         // CritMultiplier.UpdatedModel (f96820) replaces only the model.
@@ -1171,7 +1185,7 @@ pub const Match = struct {
     fn beginWave(m: *Match) !void {
         const d = m.data();
         m.powers.start();
-        for ([_][]Tower{ m.towers.items, m.pending_suppliers.items }) |group| for (group) |*t| {
+        for ([_][]Tower{ m.towers.items, m.pending_sacrifices.items }) |group| for (group) |*t| {
             t.defence.level = 0;
             if (m.profile(t).support.opening) |q| {
                 t.opening_rate = q.factor;
@@ -1488,7 +1502,7 @@ pub const Match = struct {
             const w = &m.world.?;
             if (m.maps.fire.next <= m.tick + 1) try m.maps.fire.dispatch(m);
             var limit = @min(power_limit, m.abilities.limit(m, end), m.maps.power.due - 1, m.maps.fire.next - 1, m.maps.moab_due - 1, m.maps.boss_due - 1, m.tick +| (@min(m.maps.gizmos.due, m.maps.next_time) -| m.clock -| 1));
-            if (m.maps.motion.moving or rates_pending or m.pending_suppliers.items.len != 0) limit = @min(limit, m.tick + 1);
+            if (m.maps.motion.moving or rates_pending or m.pending_sacrifices.items.len != 0) limit = @min(limit, m.tick + 1);
             for (m.towers.items) |*t| {
                 if (t.heat) |heat| limit = @min(limit, m.tick +| (heat.until - m.clock - 1));
                 if (t.temple.pending) limit = @min(limit, m.tick +| (t.temple.until - m.clock - 1));
@@ -1511,12 +1525,12 @@ pub const Match = struct {
             }
             if (m.maps.power.pending) @import("../maps/map_towers.zig").deliver(&m.maps.power, m);
             if (w.map_counters.len != 0 and w.rebind) @import("../maps/map_fire.zig").deliver(m);
-            if (m.pending_suppliers.items.len != 0) {
+            if (m.pending_sacrifices.items.len != 0) {
                 for (w.weapon_order.slots) |i| {
                     const slot = w.data.weapons[i];
                     if (slot.not_before > w.tick and w.attack(slot.attack).has(.supply)) w.cycles[i].dispenser.order = null;
                 }
-                m.pending_suppliers.clearRetainingCapacity();
+                m.pending_sacrifices.clearRetainingCapacity();
                 m.dirty = true;
             }
             if (!w.active) try m.finish(w) else {

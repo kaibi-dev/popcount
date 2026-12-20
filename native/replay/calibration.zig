@@ -319,11 +319,11 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
     return @as(i64, m.tick) - try state.read(u32, "tick");
 }
 
-fn recordPurchase(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: Node) !void {
+fn recordPurchase(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, pending: *const Pending, after: Node) !void {
     var added: ?i64 = null;
     for (try after.items("towers")) |t| {
         const id = try t.read(i64, "id");
-        if (ids.contains(id)) continue;
+        if (ids.contains(id) or (pending.tick == m.tick and pending.retired.contains(id))) continue;
         if (added != null or id < 0 or id > 0xffffffff) return error.UnexpectedPurchase;
         added = id;
     }
@@ -391,10 +391,10 @@ fn bindCompanions(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: 
     }
 }
 
-fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Decision, after: Node) !void {
+fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, pending: *const Pending, command: Decision, after: Node) !void {
     switch (command.op) {
-        .place => try recordPurchase(a, m, ids, after),
-        .power => if (command.power.?.tower()) try recordPurchase(a, m, ids, after),
+        .place => try recordPurchase(a, m, ids, pending, after),
+        .power => if (command.power.?.tower()) try recordPurchase(a, m, ids, pending, after),
         .item => try bindCompanions(a, m, ids, after),
         .sell, .upgrade, .paragon, .ability => {
             // BloodSacrifice.Activate (114aea0) removes the target immediately.
@@ -437,7 +437,7 @@ test "upgrades and targeted abilities retire sacrificed towers and their permane
         try ids.put(a, 12, Phoenix.id(2));
         try ids.put(a, 13, 3);
         try ids.put(a, 14, Phoenix.summon_base);
-        try trackIds(a, &m, &ids, .{ .op = op, .id = 10, .target = if (op == .ability) 11 else null }, .{});
+        try trackIds(a, &m, &ids, &.{}, .{ .op = op, .id = 10, .target = if (op == .ability) 11 else null }, .{});
         try std.testing.expectEqual(2, ids.count());
         try std.testing.expect(ids.contains(10) and ids.contains(14));
     }
@@ -524,7 +524,7 @@ test "Paragon sacrifices are observable for the purchase tick only and cannot be
     var pending = Pending{};
     try pending.capture(a, &m, &ids, .{ .op = @backingInt(sim.Op.paragon), .id = 1 });
     m.towers.items.len = 2;
-    try trackIds(a, &m, &ids, .{ .op = .paragon, .id = 101 }, .{});
+    try trackIds(a, &m, &ids, &pending, .{ .op = .paragon, .id = 101 }, .{});
     const now = try pending.observe(a, &m, &ids);
     try std.testing.expectEqual(4, now.m.towers.items.len);
     try std.testing.expectEqual(4, now.ids.count());
@@ -533,6 +533,28 @@ test "Paragon sacrifices are observable for the purchase tick only and cannot be
     const later = try pending.observe(a, &m, &ids);
     try std.testing.expectEqual(2, later.m.towers.items.len);
     try std.testing.expectEqual(2, later.ids.count());
+}
+
+test "a placement beside pending sacrifices binds only the purchased tower" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m: sim.Match = undefined;
+    m.tick = 12;
+    m.next_id = 5;
+    var ids: evidence.Ids = .empty;
+    try ids.put(a, 101, 1);
+    var pending = Pending{ .tick = m.tick };
+    try pending.retired.put(a, 102, 2);
+    try pending.retired.put(a, 103, 3);
+    const after = try ingest.parse(a,
+        \\{"towers":[{"id":101},{"id":102},{"id":104},{"id":103}]}
+    );
+    try recordPurchase(a, &m, &ids, &pending, after);
+    try std.testing.expectEqual(4, ids.get(104).?);
+    try std.testing.expectEqual(2, ids.count());
+    m.tick += 1;
+    try std.testing.expectError(error.UnexpectedPurchase, recordPurchase(a, &m, &ids, &pending, after));
 }
 
 const DuringRunner = struct {
@@ -583,7 +605,7 @@ const DuringRunner = struct {
                 try bindCompanions(self.a, self.m, self.ids, after);
                 break;
             };
-            try trackIds(self.a, self.m, self.ids, command, after);
+            try trackIds(self.a, self.m, self.ids, self.pending, command, after);
             try bindPhoenix(self.a, self.m, self.ids, after);
             self.state.* = after;
             const obs = try self.pending.observe(self.a, self.m, self.ids);
@@ -695,7 +717,7 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
             if (m.active) return error.RoundLimit;
         }
         const after = try step.need("after");
-        try trackIds(a, m, &ids, command, after);
+        try trackIds(a, m, &ids, &pending, command, after);
         if (events) |buf| buf.boundary(i, m.tick, &m.rng);
         state = after;
         const obs = try pending.observe(a, m, &ids);

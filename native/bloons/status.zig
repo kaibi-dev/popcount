@@ -173,8 +173,29 @@ fn freezeSpeed(layer: model.Layer, spec: *const Spec, current: ?f32) ?f32 {
     return if (spec.speed < floor) floor else current;
 }
 
+// Bloon.UpdatedModel (12f6220) carries the remaining health fraction
+// across a model replacement, rounding down after the f32 multiplication.
+// Tombstone clones have their own base speed and no previous round HP.
+pub fn replaceRoundClone(b: *Bloon, world: *World) void {
+    const clone = world.boss.cloned_speed.get(b.id) orelse return;
+    const maximum = clone.previous_hp orelse return;
+    _ = world.boss.cloned_speed.remove(b.id);
+    if (clone.layer != b.layer) return;
+    const hp = world.data.layers[b.layer].hp;
+    if (maximum != hp and maximum != 0) {
+        const ratio = @as(f32, @floatFromInt(b.hp)) / @as(f32, @floatFromInt(maximum));
+        b.hp = @intFromFloat(ratio * @as(f32, @floatFromInt(hp)));
+    }
+    refresh(b, world);
+}
+
 pub fn refresh(b: *Bloon, world: *const World) void {
-    applyMutations(b, world.data.layers[b.layer], world.data.effects);
+    var layer = world.data.layers[b.layer];
+    if (world.boss.cloned_speed.get(b.id)) |clone| {
+        if (clone.layer == b.layer) layer.speed = clone.speed;
+    }
+    applyMutations(b, layer, world.data.effects);
+    if (b.speed == null and layer.speed != world.data.layers[b.layer].speed) b.speed = layer.speed;
 }
 
 // RemoveExpiredMutators (1277070) drops the whole expired cohort before
@@ -561,9 +582,9 @@ fn phaseOf(spec: Spec) Phase {
     // AddMutatorForNumLayers (12ee900) with the same round clock,
     // including the tick of application.
     if (spec.maim.len != 0 or spec.kind == .SlowModel or spec.kind == .SlowMinusAbilityDurationModel or spec.kind == .SlowForBloonModel or spec.kind == .FreezeModel or spec.kind == .ChilledModel or spec.knockback != null or
-        spec.event == .CarryProjectileModel) return .before_move;
+        spec.event == .CarryProjectileModel or spec.event == .ProjectileOverTimeModel) return .before_move;
     // DamageOverTime.Process (1324450) checks the surviving layer.
-    return if (periodicDamage(spec) or spec.event == .ProjectileOverTimeModel) .after_move else .combat;
+    return if (periodicDamage(spec)) .after_move else .combat;
 }
 
 pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) !void {
@@ -594,7 +615,7 @@ pub fn update(world: *World, index: usize, elapsed: u32, comptime phase: Phase) 
             continue;
         }
         next[count] = e;
-        if (!after_move and e.due != null and e.due.? <= now) next[count].due = now +| spec.interval;
+        if (!after_move and spec.event != .ProjectileOverTimeModel and e.due != null and e.due.? <= now) next[count].due = now +| spec.interval;
         count += 1;
     }
     b.effects = next[0..count];

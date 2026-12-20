@@ -119,6 +119,71 @@ test "a secondary using main rotation borrows the heading during a throw" {
     try equal(1, w.shots.items[1].dir.y);
 }
 
+test "pursuit follows the path leader snapshot and ignores a later change in rank" {
+    const air = @import("../towers/air/air.zig");
+    const specs = @import("../catalog/types/air.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var second = host;
+    second.id = 2;
+    second.distance = 19;
+    try w.addBloon(second);
+    try w.targets.begin(Bloon, model.Layer, w.bloons.items, w.factoryOrder(), w.data.layers, w.data.paths, &.{}, w.alloc, null);
+    w.bloons.items[1].distance = 30;
+    var heli = std.mem.zeroes(specs.Heli);
+    heli.pursuit = 5;
+    heli.stop = 100;
+    heli.slow = 101;
+    heli.end_force = 1;
+    const cfg = specs.Config{ .speed = 60, .turn = 1, .heli = heli };
+    const wing = try cfg.setup(.Pursuit, .{}, 0, &.{}, 0);
+    w.data.aircraft = &.{wing};
+    var aircraft = [_]specs.State{wing.initial};
+    w.aircraft = &aircraft;
+    var pilot = w.data.weapons[0];
+    pilot.air = 0;
+    air.advance(&aircraft[0], &w, pilot);
+    try equal(@as(f32, 25.5), aircraft[0].destination.?.x);
+}
+
+test "an invulnerable leader stays out of the strong target cache" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    w.bloons.items[0].invulnerable = true;
+    var next = host;
+    next.id = 2;
+    next.distance = 10;
+    try w.addBloon(next);
+    try w.targets.begin(Bloon, model.Layer, w.bloons.items, w.factoryOrder(), w.data.layers, w.data.paths, &.{}, w.alloc, null);
+    try equal(@as(u32, 1), w.targets.preferred(.{ .last = false, .strong = true, .exclude_camo = false, .exclude_moab = false }));
+}
+
+test "degree one doubles direct and periodic Elite damage and survives a bank fork" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var spec = status.grow_block;
+    spec.dot = 1;
+    var gun = attack;
+    gun.effects = &.{0};
+    const base = [_]model.Attack{ gun, attack };
+    var bank = variants.Bank{ .base_specs = &.{spec}, .elite_layers = &.{3} };
+    var rules = std.mem.zeroes(@import("../towers/paragon.zig").Rules);
+    rules.degreeCount = 100;
+    rules.damageIncreaseForDegrees = 1;
+    rules.bonusBossDamagePerDegrees = 20;
+    const id = try bank.derive(arena.allocator(), &base, 0, .{}, &.{.{ .kind = .paragon, .value = 1, .degrees = &rules }});
+    const copy = try bank.clone(arena.allocator());
+    const main = copy.get(&base, id);
+    const periodic = copy.get(&base, copy.statuses()[main.effects[0]].dot);
+    for ([_]*const model.Attack{ main, periodic }) |a| {
+        try equal(1, eval.directDamage(a, &layer, 0));
+        try equal(2, eval.directDamage(a, &layer, 3));
+        try expect(a.modifiers[0].by_id.ptr == copy.elite_layers.ptr);
+    }
+}
+
 test "air rotation yields to a shorter live attack and releases it on target loss" {
     const air = @import("../towers/air/air.zig");
     const specs = @import("../catalog/types/air.zig");
@@ -1671,6 +1736,17 @@ test "homing replaces the airburst target and a map hit skips exhaustion" {
         .target = 2,
         .motion = .{ .emission_target = .{ .id = 2, .last_z = 160, .offset = 20 } },
     };
+    // An airburst with a dead target must not bind to the surviving host.
+    var bound = attack;
+    bound.behaviors = &.{.{ .bound = true }};
+    w.data.attacks = &.{ parent, bound };
+    var lost = shot;
+    try projectile.trigger(&lost, &w, .exhaust, null, false);
+    try w.flush();
+    try equal(2, w.shots.items[0].target);
+    try std.testing.expect(!w.shots.items[0].motion.allow_first);
+    w.shots.clearRetainingCapacity();
+    w.data.attacks = &.{ parent, attack };
     w.bloons.items[0].altitude = 60;
     flight.process(.{ .distance = 50 }, &w, &shot, &.{.{ .path = 0, .distance = 20 }});
     try equal(host.id, shot.motion.emission_target.id);
@@ -1682,6 +1758,178 @@ test "homing replaces the airburst target and a map hit skips exhaustion" {
     try equal(0, shot.ttl);
     try w.flush();
     try equal(0, w.shots.items.len);
+}
+
+test "a segment starts at path heading then turns at controller speed after the intro" {
+    const serpent = @import("../boss/serpent.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var segment = layer;
+    segment.step = 0;
+    segment.circles = &.{.{ 0, 6, 14 }};
+    segment.collision_axis = 1;
+    var w = try setup(arena.allocator(), &.{ layer, segment }, &.{});
+    var path = w.data.paths[0];
+    path.bends = &.{ 0, 30 };
+    path.angles = &.{ 90, 0 };
+    w.data.paths = &.{path};
+    const q = std.mem.zeroes(@import("../boss/spec.zig").Serpent);
+    w.data.encounters = &.{ .{ .behavior = .{ .Diamondback = q }, .tier = 1, .elite = true }, .{ .behavior = .DiamondbackHead, .tier = 1, .elite = true } };
+    try w.boss.actors.append(w.alloc, .{ .id = 1, .rule = 0, .maximum = 1, .lowest = 1, .started = w.clock - 1 });
+    try w.boss.actors.append(w.alloc, .{ .id = 2, .rule = 1, .parent = 0, .maximum = 1, .lowest = 1, .started = w.clock });
+    try w.addBloon(.{ .id = 2, .encounter = 1, .path = 0, .layer = 1, .hp = 1, .pos = .{}, .distance = 20 });
+    const b = &w.bloons.items[0];
+    const head = &w.bloons.items[1];
+    b.encounter = 0;
+    b.landing = w.clock + 2;
+    const s = &w.boss.actors.items[0];
+    try serpent.advance(&w, b, s, q);
+    try expect(head.invulnerable);
+    try equal(90, head.rotation);
+    w.clock += 1;
+    b.distance = 31;
+    try serpent.advance(&w, b, s, q);
+    try expect(!head.invulnerable);
+    try equal(45, head.rotation);
+    try equal(head.axis, w.collisionAxis(1).*);
+}
+
+test "a skull pauses the boss for the attack animation only" {
+    const runtime = @import("../boss/runtime.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    w.data.encounters = &.{.{ .behavior = .Bloonarius, .tier = 1, .elite = true, .skulls = &.{0.5} }};
+    try w.boss.actors.append(w.alloc, .{ .id = 1, .rule = 0, .maximum = 100, .lowest = 100, .started = 0 });
+    const b = &w.bloons.items[0];
+    const s = &w.boss.actors.items[0];
+    b.encounter = 0;
+    b.hp = 100;
+    try equal(50, try runtime.thresholds(&w, b, s, 50));
+    w.clock += 148;
+    try runtime.afterMove(&w, b);
+    try equal(0, s.speed);
+    w.clock += 1;
+    try runtime.afterMove(&w, b);
+    try equal(1, s.speed);
+}
+
+test "a thrown sibling draws a new destination and releases within three steps" {
+    const portal = @import("../boss/portal.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var q = std.mem.zeroes(@import("../boss/spec.zig").Portal);
+    q.throw_min = 5;
+    q.throw_max = 5;
+    w.data.encounters = &.{.{ .behavior = .{ .Phayze = q }, .tier = 1, .elite = true }};
+    try w.boss.actors.append(w.alloc, .{ .id = 1, .rule = 0, .maximum = 1, .lowest = 1, .started = 0 });
+    var child = host;
+    child.id = 2;
+    child.wind_step = 2;
+    child.gliding = true;
+    child.pos.x = 20;
+    const before = w.rng.draws;
+    try portal.inherit(&w, &child);
+    try equal(before + 1, w.rng.draws);
+    try equal(25, child.distance);
+    try expect(portal.glide(&w, &child));
+    try equal(22, child.pos.x);
+    try expect(!portal.glide(&w, &child));
+    try expect(!child.offTrack());
+    try equal(22, child.pos.x);
+}
+
+test "replacing a previous round clone preserves partial health and restores the new speed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.hp = 980;
+    var w = try setup(arena.allocator(), &.{blimp}, &.{});
+    const b = &w.bloons.items[0];
+    b.hp = 479;
+    try w.boss.cloned_speed.put(w.alloc, b.id, .{ .layer = b.layer, .speed = 50, .previous_hp = 960 });
+    status.refresh(b, &w);
+    try equal(50, b.speed.?);
+    status.replaceRoundClone(b, &w);
+    try equal(488, b.hp);
+    try expect(b.speed == null);
+    status.replaceRoundClone(b, &w);
+    try equal(488, b.hp);
+}
+
+test "a boss emission loses damage credit on a blimp split while retaining pops" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.moab = true;
+    blimp.children = &.{ 1, 1 };
+    var w = try setup(arena.allocator(), &.{ blimp, layer }, &.{});
+    w.bloons.items[0].wave = model.none;
+    for ([_]usize{ 0, 0, 1 }, 1..) |index, id| {
+        var shot = boss_shot;
+        shot.id = @intCast(id);
+        try damage.strike(&w, &shot, index);
+    }
+    try equal(1, w.cycles[0].damage);
+    try equal(3, w.cycles[0].pops);
+    try equal(0, w.cash);
+}
+
+test "spawn damage uses the projectile still registered before weapon travel" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.hp = 100;
+    blimp.moab = true;
+    var w = try setup(arena.allocator(), &.{ layer, blimp }, &.{});
+    var sabotage = attack;
+    sabotage.collidable = false;
+    sabotage.damage = 0;
+    sabotage.behaviors = &.{.{ .health = .{ .percent = 0.25, .tags = 0, .spawn_only = true } }};
+    w.data.attacks = &.{ attack, sabotage };
+    w.data.schedule = &.{.{ .frame = 1, .path = 0, .layer = 1, .hp = 100 }};
+    try w.addShot(.{ .id = 1, .weapon = 0, .attack = 1, .pos = .{}, .dir = .{}, .ttl = 1, .pierce = 2, .height = 0, .step = 0, .radius = 1, .origin = .{} });
+    w.next_shot = 2;
+    try rounds.advance(&w);
+    try equal(75, w.bloons.items[1].hp);
+    try equal(25, w.cycles[0].damage);
+}
+
+test "self destruction retains the last health only until the factory flush" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var grave = @import("../boss/state.zig").Actor{ .id = 1, .rule = 0, .maximum = 100, .lowest = 71, .started = 0, .release = w.clock };
+    const b = &w.bloons.items[0];
+    b.hp = 71;
+    try @import("../boss/lych.zig").grave(&w, b, &grave, .{ .initial = 0, .interval = 5, .rush = 2, .destroy = 4 });
+    try equal(0, b.hp);
+    try equal(1, w.boss.destroyed.items.len);
+    try equal(71, w.boss.destroyed.items[0].hp);
+    try equal(host.distance, w.boss.destroyed.items[0].distance);
+    try rounds.flushBloons(&w, true);
+    try equal(0, w.boss.destroyed.items.len);
+}
+
+test "a pulse exhausts the parent and leaves its new child for the next collision pass" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var pulse = std.mem.zeroes(@import("../boss/spec.zig").Storm);
+    pulse.radius = 8;
+    w.data.encounters = &.{.{ .behavior = .{ .Vortex = pulse }, .tier = 1, .elite = false }};
+    try w.boss.actors.append(w.alloc, .{ .id = 1, .rule = 0, .maximum = 1, .lowest = 1, .started = 0, .pulse = true });
+    var parent = attack;
+    parent.triggers = &.{.{ .kind = .exhaust_fraction, .child = 1, .at_bloon = false, .pass_hits = false, .every = 1, .count = 1, .cooldown = 0, .rotation = false, .pierce_fraction = 1, .duration_fraction = -1, .target_position = false }};
+    w.data.attacks = &.{ parent, attack };
+    try w.addShot(.{ .id = 1, .weapon = 0, .attack = 0, .pos = .{ .x = 5 }, .dir = .{ .x = 1 }, .ttl = 10, .pierce = 1, .height = 0, .step = 1, .radius = 1, .origin = .{} });
+    w.next_shot = 2;
+    try @import("../boss/storm.zig").projectiles(&w);
+    try equal(0, w.shots.items[0].ttl);
+    try equal(1, w.created.items.len);
+    try equal(5, w.created.items[0].pos.x);
+    try equal(1, w.created.items[0].attack);
 }
 
 test "a hit consuming every child leaves the destroyed target on its original model" {
@@ -2230,10 +2478,14 @@ test "a timed emission on expiry fires once even if the process deadline coincid
     var w = try setup(arena.allocator(), &.{layer}, &.{timer});
     try status.attachFor(&w, &w.bloons.items[0], 0, 0, 2);
     w.clock += 2;
+    w.bloons.items[0].pos.x = 12;
+    try status.update(&w, 0, 2, .before_move);
+    w.bloons.items[0].pos.x = 13;
     try status.update(&w, 0, 2, .after_move);
     try status.runTimed(&w, 0, w.process_list.active.items[1].timed_effect.order);
     try equal(0, w.bloons.items[0].effects.len);
     try equal(1, w.created.items.len);
+    try equal(12, w.created.items[0].pos.x);
 }
 
 test "a queued damage callback rechecks the current deadline before dealing damage" {

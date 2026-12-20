@@ -78,18 +78,34 @@ pub const Bank = struct {
     values: std.ArrayList(Attack) = .empty,
     base_specs: []const Spec = &.{},
     specs: std.ArrayList(Spec) = .empty,
+    elite_layers: []const u32 = &.{},
+
+    pub fn bindElite(bank: *Bank, alloc: Allocator, input: *const model.Inputs) !void {
+        if (input.encounters.len == 0) return;
+        var layers: std.ArrayList(u32) = .empty;
+        for (input.layers, 0..) |layer, i| {
+            if (layer.encounter == none) continue;
+            const q = input.encounters[layer.encounter];
+            if (q.elite and (q.family().main() or q.family().segment() or q.behavior == .Tombstone)) try layers.append(alloc, @intCast(i));
+        }
+        bank.elite_layers = layers.items;
+    }
 
     pub fn statuses(bank: *const Bank) []const Spec {
         return if (bank.specs.items.len == 0) bank.base_specs else bank.specs.items;
     }
 
     pub fn clone(bank: *const Bank, alloc: Allocator) !Bank {
-        const copy = Bank{ .keys = try bank.keys.clone(alloc), .values = try bank.values.clone(alloc), .base_specs = bank.base_specs, .specs = try bank.specs.clone(alloc) };
+        const copy = Bank{ .elite_layers = try alloc.dupe(u32, bank.elite_layers), .keys = try bank.keys.clone(alloc), .values = try bank.values.clone(alloc), .base_specs = bank.base_specs, .specs = try bank.specs.clone(alloc) };
         for (copy.keys.items, copy.values.items) |*entry, *v| {
             entry.effects = try alloc.dupe(Effect, entry.effects);
             v.triggers = try alloc.dupe(model.Trigger, v.triggers);
             v.effects = try alloc.dupe(u32, v.effects);
-            v.modifiers = try alloc.dupe(model.Modifier, v.modifiers);
+            const modifiers = try alloc.dupe(model.Modifier, v.modifiers);
+            for (modifiers) |*mod| {
+                if (bank.elite_layers.len != 0 and mod.by_id.ptr == bank.elite_layers.ptr) mod.by_id = copy.elite_layers;
+            }
+            v.modifiers = modifiers;
             var slots = Behavior.edit(v.behaviors);
             slots.levels = try alloc.dupe(u32, slots.levels);
             slots.winds = try alloc.dupe(@import("../combat/impact.zig").Wind, slots.winds);
@@ -149,7 +165,15 @@ pub const Bank = struct {
         for (effects) |effect| {
             const n = effect.value;
             switch (effect.kind) {
-                .paragon => try effect.degrees.?.bonus(@intFromFloat(n)).apply(alloc, &v),
+                .paragon => {
+                    try effect.degrees.?.bonus(@intFromFloat(n)).apply(alloc, &v);
+                    // PowerDegreeMutator.MutateTower (157f700) always adds
+                    // FinalEliteBossDamageBonus, including at degree one.
+                    if (v.damage != 0 and bank.elite_layers.len != 0) {
+                        if (extra.items.len == 0) try extra.appendSlice(alloc, v.modifiers);
+                        try extra.append(alloc, .{ .by_id = bank.elite_layers, .exact = true, .tags = 0, .every = false, .invert = false, .multiplier = 2, .uncapped = false, .add = 0 });
+                    }
+                },
                 .primordial => if (slots.primordial != null) {
                     slots.primordial_active = true;
                     v.reach *= n;
@@ -379,6 +403,8 @@ pub const Bank = struct {
             var periodic = Effects{};
             for (effects) |e| if (e.kind == .acidicMixture) {
                 if (periodic.count == 0) try periodic.add(.removeImmune, 1);
+                try periodic.append(e);
+            } else if (e.kind == .paragon) {
                 try periodic.append(e);
             };
             var ids: ?[]u32 = null;

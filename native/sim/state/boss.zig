@@ -105,6 +105,7 @@ pub const Flight = struct {
     to: Vec,
     height: f32,
     curve: u8,
+    rotation: ?f32 = null,
     started: u32,
     frames: u32,
 };
@@ -143,8 +144,12 @@ pub const Event = struct {
 };
 
 pub const Session = struct {
+    pub const Destroyed = struct { id: u32, layer: u32, path: u32, hp: u32, distance: f32 };
     event: Event = .{},
     info: []const @import("../../catalog/types/schedule.zig").LayerInfo = &.{},
+    destroyed: std.ArrayList(Destroyed) = .empty,
+    next_layers: ?[]const model.Layer = null,
+    cloned_speed: std.AutoHashMapUnmanaged(u32, struct { layer: u32, speed: f32, previous_hp: ?u32 = null }) = .empty,
     changed: bool = false,
     actors: std.ArrayList(Actor) = .empty,
     batches: std.ArrayList(Batch) = .empty,

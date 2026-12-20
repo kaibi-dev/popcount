@@ -211,7 +211,12 @@ pub fn trigger(self: *Shot, world: *World, event: Shot.Event, enemy: ?Bloon, dam
         // CreateProjectileOnExpire.Expired (fca970) forwards the parent
         // bloon even when the child spawns at the projectile's position.
         const inherit = child.has(.bound) or (child.only_target and (a.follow_target or event == .expire));
-        if (inherit) {
+        if (t.kind == .exhaust_fraction and child.has(.bound)) {
+            // CheckFraction (fc9470) forwards the original Target. Only a
+            // null reference permits CollideOnlyWithTarget.FilterCollision
+            // (fc2bd0) to choose a first contact, even if the target died.
+            target[0] = ref.id;
+        } else if (inherit) {
             // Expired (fca970) calls Target.set_bloon on the original
             // object. A recycled target gets its new ID at this point.
             // A reserved spawn already owns its slot before its HP is

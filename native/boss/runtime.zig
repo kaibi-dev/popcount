@@ -171,7 +171,13 @@ pub fn thresholds(w: *World, b: *Bloon, s: *state.Actor, damage_in: u32) !u32 {
 
 fn skull(w: *World, b: *Bloon, s: *state.Actor) !void {
     switch (s.spec(w).behavior) {
-        .Bloonarius => try emit.trigger(w, b, .skull, 1),
+        .Bloonarius => {
+            // PlayAnimTriggerAction.PerformAction (1313c40) installs the
+            // speed-zero mutator (1312ff0) for AttkSpew's 2.5 seconds.
+            s.release = w.clock +| 150;
+            s.speed = 0;
+            try emit.trigger(w, b, .skull, 1);
+        },
         .Dreadbloon => |q| try shell(w, b, s, q, true),
         .Vortex => |q| storm.skull(w, b, s, q),
         .Phayze => |q| portal.skull(w, b, s, q),
@@ -183,6 +189,10 @@ fn skull(w: *World, b: *Bloon, s: *state.Actor) !void {
 }
 
 pub fn advance(w: *World) !void {
+    if (w.boss.next_layers) |layers| {
+        w.data.layers = layers;
+        w.boss.next_layers = null;
+    }
     if (w.boss.flights.items.len != 0) @import("flight.zig").advance(w);
     if (w.boss.zones.items.len != 0 or w.boss.balls.items.len != 0) try heat.zones(w);
     if (w.boss.batches.items.len != 0) try emit.advance(w, null);
@@ -212,8 +222,12 @@ pub fn afterMove(w: *World, b: *Bloon) !void {
     if (b.hp == 0 or b.encounter == none) return;
     const s = w.boss.actor(b);
     switch (s.spec(w).behavior) {
+        .Bloonarius => if (w.clock +| 1 >= s.release) {
+            s.speed = 1;
+            s.release = none;
+        },
         .Vortex => |q| storm.afterMove(w, b, s, q),
-        .Phayze => |q| portal.advance(w, b, s, q),
+        .Phayze => |q| try portal.advance(w, b, s, q),
         .Diamondback => |q| try serpent.advance(w, b, s, q),
         .Lych => |q| try lych.advance(w, b, s, q),
         else => {},

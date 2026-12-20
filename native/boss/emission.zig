@@ -1,6 +1,5 @@
-//! Scheduled boss emissions use the normal bloon allocator, paths, tower
-//! entry callbacks and shared RNG. A batch retains its action's original
-//! fractional interval rather than rounding the interval before multiplying.
+//! Scheduled boss emissions use the normal bloon allocator, paths and shared
+//! RNG. A batch retains its fractional interval until the final frame calculation.
 const std = @import("std");
 const model = @import("../catalog/model.zig");
 const track = @import("../core/track.zig");
@@ -69,7 +68,10 @@ pub fn position(w: *World, b: *Bloon, distance: f32) void {
     }
     const path = w.data.paths[b.path];
     b.pos = path.point(w.caches[b.path], b.distance);
-    if (layer.circles.len != 0) b.orient(path.heading(b.distance));
+    if (layer.circles.len != 0) {
+        b.orient(path.heading(b.distance));
+        w.collisionAxis(b.layer).* = b.axis;
+    }
     b.affect(path, layer);
 }
 
@@ -108,15 +110,19 @@ fn child(w: *World, q: Batch) anyerror!bool {
     });
     b.wave = q.wave;
     if (owner.spec(w).behavior == .MiniLych or owner.spec(w).behavior == .Tombstone)
-        @import("lych.zig").undead(w, &b, owner);
+        try @import("lych.zig").undead(w, &b, owner);
     if (q.origin != .entrance) position(w, &b, target(w, source.?, q));
     if (q.animation != 0 and q.protected) {
         b.invulnerable = true;
         b.landing = w.clock +| q.animation +| 1;
-        if (q.max > 0) try @import("flight.zig").launch(w, source.?, &b, q);
+        try @import("flight.zig").launch(w, source.?, &b, q);
     }
     try w.addBloon(b);
-    try @import("../sim/round.zig").onSpawn(w, index);
+    // SpawnBloonsAction (1330ad0) and SpawnTombstoneBloonsAction
+    // (1331f90) create the entity directly. Only Spawner.Emit (12b2220)
+    // dispatches BloonManager.BloonSpawned (13099d0) to spawn listeners.
+    w.record(.spawn, null, index, index, null, null);
+    if (layer.encounter != model.none) try @import("runtime.zig").enter(w, &w.bloons.items[index]);
     const live = &w.bloons.items[index];
     if (live.encounter != model.none) {
         const s = w.boss.actor(live);

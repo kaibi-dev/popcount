@@ -249,15 +249,33 @@ const SentryShots = struct {
     previous: History.Map = .empty,
     current: History.Map = .empty,
     missiles: History.Map = .empty,
-    supplier_fire: ?u32 = null,
+    volleys: std.ArrayList(Volley) = .empty,
+    volley: usize = 0,
+    payloads: History.Map = .empty,
+    exhausted: History.Map = .empty,
+
+    const Volley = struct { raw: u32, index: usize, remaining: u32 = 1, payload: ?u32 = null };
+
+    fn addVolley(self: *SentryShots, raw: u32, index: usize) !void {
+        try self.volleys.append(std.heap.smp_allocator, .{ .raw = raw, .index = index });
+    }
+
+    fn clearVolleys(self: *SentryShots) void {
+        self.volleys.clearRetainingCapacity();
+        self.volley = 0;
+    }
 
     fn deinit(self: *SentryShots) void {
+        self.payloads.deinit(std.heap.smp_allocator);
+        self.exhausted.deinit(std.heap.smp_allocator);
+        self.volleys.deinit(std.heap.smp_allocator);
         self.missiles.deinit(std.heap.smp_allocator);
         self.previous.deinit(std.heap.smp_allocator);
         self.current.deinit(std.heap.smp_allocator);
     }
 
     fn begin(self: *SentryShots) void {
+        self.exhausted.clearRetainingCapacity();
         std.mem.swap(History.Map, &self.previous, &self.current);
         self.current.clearRetainingCapacity();
     }
@@ -281,14 +299,34 @@ const SentryShots = struct {
         return retired.get(raw).?;
     }
 
+    fn payload(self: *SentryShots, retired: *const Ids, shot: u32, name: u32) !?i64 {
+        if (self.previous.contains(shot)) return null;
+        var it = self.exhausted.iterator();
+        var source: ?u32 = null;
+        while (it.next()) |entry| {
+            if (entry.value_ptr.* != name) continue;
+            if (source != null) return error.AmbiguousProjectileOwner;
+            source = entry.key_ptr.*;
+        }
+        const parent = source orelse return null;
+        const raw = self.previous.get(parent) orelse return error.UnknownWorldProjectile;
+        _ = self.exhausted.remove(parent);
+        try History.record(&self.current, shot, raw);
+        return retired.get(raw) orelse error.UnknownWorldProjectile;
+    }
+
     fn resolve(self: *SentryShots, retired: *const Ids, id: ?u32) !i64 {
         const shot = id orelse return error.UnknownWorldProjectile;
         // Projectile.OnTowerDestroyed (fb3260) can clear the source
         // between an observed final emission and its first frame.
         const child = self.previous.get(shot) orelse blk: {
-            const raw = self.supplier_fire orelse return error.UnknownWorldProjectile;
-            self.supplier_fire = null;
-            break :blk raw;
+            if (self.volley >= self.volleys.items.len) return error.UnknownWorldProjectile;
+            const next = &self.volleys.items[self.volley];
+            if (next.remaining == 0) return error.UnknownWorldProjectile;
+            if (next.payload) |name| try History.record(&self.payloads, shot, name);
+            next.remaining -= 1;
+            if (next.remaining == 0) self.volley += 1;
+            break :blk next.raw;
         };
         const owner = retired.get(child) orelse return error.UnknownWorldProjectile;
         try History.record(&self.current, shot, child);
@@ -297,7 +335,8 @@ const SentryShots = struct {
 };
 
 test "a sacrificed supplier's last fire binds exactly one new shot" {
-    var shots = SentryShots{ .supplier_fire = 16 };
+    var shots = SentryShots{};
+    try shots.addVolley(16, 0);
     defer shots.deinit();
     var retired: Ids = .empty;
     defer retired.deinit(std.testing.allocator);
@@ -306,6 +345,34 @@ test "a sacrificed supplier's last fire binds exactly one new shot" {
     try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 89));
     shots.begin();
     try std.testing.expectEqual(2, try shots.resolve(&retired, 88));
+}
+
+test "retired volleys consume exact ordered counts and unique child evidence" {
+    var shots = SentryShots{};
+    defer shots.deinit();
+    var retired: Ids = .empty;
+    defer retired.deinit(std.testing.allocator);
+    try retired.put(std.testing.allocator, 19, 3);
+    try retired.put(std.testing.allocator, 15, 4);
+    try shots.addVolley(19, 0);
+    try shots.addVolley(15, 1);
+    shots.volleys.items[0].remaining = 2;
+    shots.volleys.items[0].payload = 81;
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, null));
+    try std.testing.expectEqual(3, try shots.resolve(&retired, 40));
+    try std.testing.expectEqual(3, try shots.resolve(&retired, 41));
+    try std.testing.expectEqual(4, try shots.resolve(&retired, 42));
+    try std.testing.expectError(error.UnknownWorldProjectile, shots.resolve(&retired, 43));
+    shots.begin();
+    try History.record(&shots.exhausted, 40, shots.payloads.get(40).?);
+    try History.record(&shots.exhausted, 41, shots.payloads.get(41).?);
+    try std.testing.expectError(error.AmbiguousProjectileOwner, shots.payload(&retired, 43, 81));
+    _ = shots.exhausted.remove(40);
+    try std.testing.expectEqual(null, try shots.payload(&retired, 43, 80));
+    try std.testing.expectEqual(3, (try shots.payload(&retired, 43, 81)).?);
+    try std.testing.expectEqual(null, try shots.payload(&retired, 44, 81));
+    try std.testing.expectEqual(4, try shots.resolve(&retired, 42));
+    try std.testing.expectError(error.DuplicateEntityId, shots.resolve(&retired, 42));
 }
 
 test "a detached UCAV explosion consumes one retired missile" {
@@ -445,7 +512,8 @@ fn bloonRows(s: *Stream, m: *const Match, view: observe.Frame, live: anytype, re
     const world = if (m.world) |*w| w else return error.MissingWorld;
     const bloon_z = try hasHeight(live);
     if (level == .internal and live.len != 0 and !bloon_z) return error.MissingHeightEvidence;
-    try s.bloon_rows.resize(std.heap.smp_allocator, live.len + view.bloon_count);
+    const destroyed = world.boss.destroyed.items;
+    try s.bloon_rows.resize(std.heap.smp_allocator, live.len + view.bloon_count + destroyed.len);
     const expected = s.bloon_rows.items[0..live.len];
     var count: usize = 0;
     for (live) |*row| {
@@ -469,7 +537,7 @@ fn bloonRows(s: *Stream, m: *const Match, view: observe.Frame, live: anytype, re
         count += 1;
     }
     const actual = s.bloon_rows.items[live.len..];
-    for (actual, world.bloons.items) |*b, *actor| {
+    for (actual[0..view.bloon_count], world.bloons.items) |*b, *actor| {
         const layer = &world.data.layers[actor.layer];
         b.* = .{
             .id = actor.id,
@@ -482,6 +550,12 @@ fn bloonRows(s: *Stream, m: *const Match, view: observe.Frame, live: anytype, re
             .distance = actor.distance,
             .leak = @floatFromInt(layer.below +| layer.hp),
         };
+    }
+    // Compare detached factory rows with the same exact fields and
+    // continuity checks as live rows, including zero XYZ and retained HP.
+    for (actual[view.bloon_count..], destroyed) |*b, actor| {
+        const layer = world.data.layers[actor.layer];
+        b.* = .{ .id = actor.id, .layer = actor.layer, .path = actor.path, .hp = actor.hp, .distance = actor.distance, .x = 0, .y = 0, .z = 0, .leak = @floatFromInt(layer.below +| layer.hp) };
     }
     try compareRows(Bloon, "bloon", actual, expected[0..count], &s.bloons, if (track) &report.bloonContinuations else null);
     if (bloon_z) report.bloonHeights += count;
@@ -507,8 +581,12 @@ fn shotRows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, s
         const q = if (@hasField(@TypeOf(row.*), "row")) cache.actor(row) else row.*;
         // A zero-pierce tombstone ties the child emission to a live
         // missile from the immediately preceding observation.
-        if (q.tower != 0xffffffff or q.x != 0 or q.y != 0 or q.pierce != 0) continue;
+        if (q.tower != 0xffffffff or q.x != 0 or q.y != 0) continue;
         const id = q.id orelse continue;
+        if (s.sentry_shots.payloads.fetchRemove(id)) |entry| {
+            if (s.sentry_shots.previous.contains(id)) try History.record(&s.sentry_shots.exhausted, id, entry.value);
+        }
+        if (q.pierce != 0) continue;
         if (try s.symbols.observed(q.name) != s.symbols.missile) continue;
         if (s.sentry_shots.previous.get(id)) |child| try History.record(&s.sentry_shots.missiles, id, child);
     };
@@ -524,6 +602,7 @@ fn shotRows(s: *Stream, m: *const Match, ids: *const Ids, view: observe.Frame, s
             if (q.id) |id| if (!s.sentry_shots.previous.contains(id) and try s.symbols.observed(q.name) == s.symbols.explosion) {
                 break :blk try s.sentry_shots.explosion(&s.retired, id);
             };
+            if (q.id) |id| if (try s.sentry_shots.payload(&s.retired, id, try s.symbols.observed(q.name))) |key| break :blk key;
             break :blk try s.sentry_shots.resolve(&s.retired, q.id);
         } else if (last_raw == q.tower) last_owner else blk: {
             last_raw = q.tower;
@@ -770,6 +849,15 @@ pub const Stream = struct {
                     if (s.level == .internal) result.fireOwners += 1;
                 }
             }
+            for (s.sentry_shots.volleys.items) |*v| {
+                const fire = w.fires.items[v.index];
+                const attack = w.attack(fire.attack);
+                v.remaining = attack.count;
+                for (attack.triggers) |trigger| if (trigger.kind == .exhaust_fraction) {
+                    if (v.payload != null) return error.AmbiguousProjectileOwner;
+                    v.payload = try s.symbols.simulated(w, trigger.child, "projectile");
+                };
+            }
         } else if (view.fire_count != 0) return error.MissingWorld;
         if (s.level == .standard) try compareRows(Fire, "fire", actual, s.pending.items, null, null) else if (view.fire_count != s.pending.items.len) return error.FireCountMismatch;
         s.names.clearRetainingCapacity();
@@ -981,7 +1069,7 @@ pub const Stream = struct {
         const raw = e.tower orelse return error.MissingFireOwner;
         const owner = ids.get(raw) orelse blk: {
             const id = retired.get(raw) orelse return error.UnknownFireOwner;
-            for (m.pending_suppliers.items) |t| if (t.id == id) break :blk id;
+            for (m.pending_sacrifices.items) |t| if (t.id == id) break :blk id;
             return error.UnknownFireOwner;
         };
         if (owner >= Companion.base) {
@@ -1045,8 +1133,7 @@ pub const Stream = struct {
                 }
                 const owner = if (s.level == .internal) try fireOwner(m, ids, &s.retired, e) else 0;
                 if (s.level == .internal and !ids.contains(e.tower.?)) {
-                    if (s.sentry_shots.supplier_fire != null) return error.AmbiguousProjectileOwner;
-                    s.sentry_shots.supplier_fire = @intCast(e.tower.?);
+                    try s.sentry_shots.addVolley(@intCast(e.tower.?), s.pending.items.len);
                 }
                 try s.pending.append(std.heap.smp_allocator, .{
                     .owner = owner,
@@ -1059,7 +1146,7 @@ pub const Stream = struct {
                 result.weaponFires += 1;
                 continue;
             }
-            defer s.sentry_shots.supplier_fire = null;
+            defer s.sentry_shots.clearVolleys();
             result.ticks += 1;
             const view = try s.tick(m, e, &result);
             const spawns = result.sentrySpawns;

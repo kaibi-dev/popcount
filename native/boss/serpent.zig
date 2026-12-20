@@ -125,8 +125,21 @@ pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Serpent) !void {
         const distance = b.distance - offset(q, i, tail);
         child.path = b.path;
         const start = w.data.paths[b.path].spawn - w.data.layers[child.layer].radius * 1.25;
+        const rotation = child.rotation;
         emit.position(w, child, @max(start, distance));
-        part.setInvulnerable(w, child, b.landing != 0 or (s.release != model.none and w.clock < s.release));
+        if (w.clock != s.started +| 1 and w.data.layers[child.layer].circles.len != 0) {
+            // UpdateSegmentPositions (13279a0) uses the controller's
+            // total speed for LerpAngle, not the stationary segment's.
+            const motion = @import("../bloons/bloon.zig");
+            const step = motion.speedFrames(b, w.data.layers[b.layer]) * b.track_speed * w.map_speed;
+            const heading = child.rotation;
+            child.orient(rotation);
+            motion.turnAlongPath(child, heading, step);
+            w.collisionAxis(child.layer).* = child.axis;
+        }
+        // SpawnDeathAnim.Process (1363040) clears the segment
+        // override after the last stationary turn.
+        part.setInvulnerable(w, child, b.landing > w.clock +| 1 or (s.release != model.none and w.clock < s.release));
         if (part.spec(w).behavior == .DiamondbackMiddle) middle -|= 1;
     }
 }

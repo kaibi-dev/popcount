@@ -90,20 +90,24 @@ fn reflected(incoming: Vec, sample: f32, scale: f32) Vec {
     return out;
 }
 
-// Scheduled pulses precede collision. A skull pulse is raised during
-// collision and is consumed on the boss's turn, before projectile travel.
-pub fn projectiles(w: *World) void {
+// TimeTrigger (13783a0) and DestroyProjectilesInRadiusAction (130e260)
+// exhaust the post-collision factory. Children enter after this iterator.
+pub fn projectiles(w: *World) !void {
     for (w.boss.actors.items) |*s| {
         if (!s.pulse or s.spec(w).behavior != .Vortex) continue;
         const b = s.bloon(w) orelse continue;
         const q = s.spec(w).behavior.Vortex;
-        var kept: usize = 0;
-        for (w.shots.items) |*shot| {
-            if (b.pos.sub(shot.pos).len2() <= q.radius * q.radius and !(q.ignore_powers and w.attack(shot.attack).value(.power_projectile))) continue;
-            w.shots.items[kept] = shot.*;
-            kept += 1;
+        try w.shot_factory.shots(w.alloc, w.shots.items, w.tick, false);
+        var order = w.shot_factory.order(w.shots.items.len);
+        while (order.next()) |i| {
+            const shot = &w.shots.items[i];
+            if (shot.ttl == 0 or shot.pierce == 0) continue;
+            if (b.pos.sub(shot.pos).len2() <= q.radius * q.radius and !(q.ignore_powers and w.attack(shot.attack).value(.power_projectile))) {
+                try @import("../combat/projectile.zig").trigger(shot, w, .exhaust, null, false);
+                shot.ttl = 0;
+                shot.travel_due = false;
+            }
         }
-        w.shots.items.len = kept;
         s.pulse = false;
     }
 }

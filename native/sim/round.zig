@@ -20,7 +20,6 @@ const status = @import("../bloons/status.zig");
 // Age.OnRoundPassed (fac060) and Age.Process (fac3f0) separately
 // govern survival across a boundary and which clock consumes lifetime.
 fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
-    if (self.boss.actors.items.len != 0) @import("../boss/storm.zig").projectiles(self);
     // CollisionChecker.Process (1271b20) enumerates the projectile
     // factory. Travel delegates still run in creation order.
     try self.shot_factory.shots(self.alloc, self.shots.items, self.tick, false);
@@ -58,6 +57,10 @@ fn collisionsPass(self: *World, comptime between_rounds: bool) !void {
     // Contact callbacks have already emitted their children. Publish
     // them after the factory iterator closes, before weapon emissions.
     try self.flush();
+    if (self.boss.actors.items.len != 0) {
+        try @import("../boss/storm.zig").projectiles(self);
+        try self.flush();
+    }
 }
 
 // Only entries visited by the collision pass have travel_due set.
@@ -138,8 +141,9 @@ fn flyover(self: *World) !void {
 
 const Scheduled = struct {
     first: usize,
-    cursor: usize,
     child_weapons: bool = false,
+    cursor: usize,
+    damaged: @import("std").ArrayList(struct { index: usize, hp: u32 }) = .empty,
 };
 
 // Path.Process (12af4b0) has already published its target proxies.
@@ -147,15 +151,21 @@ const Scheduled = struct {
 // split a survivor. Zero HP keeps these entries out of live queries
 // until the end of the locked process pass (bf99d0).
 fn reserveWave(self: *World) !Scheduled {
-    const pending = Scheduled{ .first = self.bloons.items.len, .cursor = self.cursor };
+    var pending = Scheduled{ .first = self.bloons.items.len, .cursor = self.cursor };
     while (self.cursor < self.data.schedule.len) : (self.cursor += 1) {
         const event = self.data.schedule[self.cursor];
         if (event.frame > self.frame) break;
         if (self.bloons.items.len >= model.max_entities) return error.TooManyBloons;
         var b = bloon.spawn(self, event);
-        b.hp = 0;
         if (self.overlap) |flow| b.wave = flow.spawned;
         try self.addBloon(b);
+        const index = self.bloons.items.len - 1;
+        // Spawner.Emit (12b2220) calls BloonManager.BloonSpawned (13099d0)
+        // before travel can expire DamagePercentOfMax (fdbc40).
+        try damageOnSpawn(self, index);
+        const hp = self.bloons.items[index].hp;
+        if (hp != event.hp) try pending.damaged.append(self.alloc, .{ .index = index, .hp = hp });
+        self.bloons.items[index].hp = 0;
     }
     return pending;
 }
@@ -416,6 +426,7 @@ fn compactBloons(world: *World) !factory_order.Remap {
 
 pub fn flushBloons(world: *World, round_end: bool) !void {
     if (!round_end and world.tick / 60 == world.factory.epoch) return;
+    world.boss.destroyed.clearRetainingCapacity();
     try world.process_list.flush(world);
     if (!round_end and world.brackets.items.len != 0)
         try world.targets.beforeFlush(world.alloc, world.factory.order(world.brackets.items.len));
@@ -533,6 +544,13 @@ fn process(self: *World, comptime between_rounds: bool) !void {
                     entry.suction = model.none;
                 } else @import("../towers/scrapper.zig").move(&self.scrappers[b.held_by], self, b);
             },
+            .glide => |id| {
+                if (id == model.none) continue;
+                if (list.bloons.get(id)) |i| {
+                    if (@import("../boss/portal.zig").glide(self, &self.bloons.items[i])) continue;
+                }
+                entry.glide = model.none;
+            },
             .wind => |id| {
                 if (id == model.none) continue;
                 if (list.bloons.get(id)) |i| {
@@ -588,9 +606,14 @@ fn move(self: *World, pending: Scheduled) !void {
     // existing projectile has already moved. Publish it this tick.
     try finishTravel(self);
     if (self.lives > 0) {
+        var damaged = pending.damaged.items;
         for (self.data.schedule[pending.cursor..self.cursor], pending.first..) |event, i| {
             self.bloons.items[i].hp = event.hp;
-            try onSpawn(self, i);
+            if (damaged.len != 0 and damaged[0].index == i) {
+                self.bloons.items[i].hp = damaged[0].hp;
+                damaged = damaged[1..];
+            }
+            try publishSpawn(self, i);
         }
     }
     // A later leak can destroy earlier survivors in this same pass.
@@ -608,12 +631,7 @@ fn move(self: *World, pending: Scheduled) !void {
     }
 }
 
-pub fn onSpawn(self: *World, index: usize) !void {
-    const b = &self.bloons.items[index];
-    self.record(.spawn, null, index, index, null, null);
-    if (self.data.encounters.len != 0) try boss_runtime.enter(self, b);
-    for (self.benjamin) |entry| @import("../towers/heroes/benjamin.zig").spawn(entry, self, b);
-    if (self.preemptive) try weapon.onSpawn(self, b);
+fn damageOnSpawn(self: *World, index: usize) !void {
     for (self.shots.items) |*shot| {
         const a = self.attack(shot.attack);
         const health = a.get(.health) orelse continue;
@@ -625,6 +643,19 @@ pub fn onSpawn(self: *World, index: usize) !void {
         try @import("../combat/damage.zig").strikeAt(self, shot, index, true);
         if (self.bloons.items[index].hp == 0) break;
     }
+}
+
+pub fn onSpawn(self: *World, index: usize) !void {
+    try damageOnSpawn(self, index);
+    try publishSpawn(self, index);
+}
+
+fn publishSpawn(self: *World, index: usize) !void {
+    const b = &self.bloons.items[index];
+    self.record(.spawn, null, index, index, null, null);
+    if (self.data.encounters.len != 0) try boss_runtime.enter(self, b);
+    for (self.benjamin) |entry| @import("../towers/heroes/benjamin.zig").spawn(entry, self, b);
+    if (self.preemptive) try weapon.onSpawn(self, b);
     if (self.forests.len != 0 and self.bloons.items[index].hp != 0) try @import("../towers/forest.zig").spawn(self, index);
 }
 

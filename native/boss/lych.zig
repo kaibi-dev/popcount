@@ -87,7 +87,13 @@ fn spawnGrave(w: *World, b: *Bloon, q: Lych) !void {
 
 pub fn grave(w: *World, b: *Bloon, s: *Actor, q: spec.Grave) !void {
     if (s.release != model.none) {
-        if (w.clock >= s.release) b.hp = 0;
+        if (w.clock >= s.release) {
+            // DestroySelfAction.Process (130e8d0) destroys without damage.
+            // The factory retains the unlinked row with its original HP
+            // and a cleared transform until Factory.Flush (1eaaa50).
+            try w.boss.destroyed.append(w.alloc, .{ .id = b.id, .layer = b.layer, .path = b.path, .hp = b.hp, .distance = b.distance });
+            b.hp = 0;
+        }
     } else if (s.next <= w.clock) {
         s.next = w.clock +| q.interval;
         try emit.trigger(w, b, .regular, 1);
@@ -96,7 +102,7 @@ pub fn grave(w: *World, b: *Bloon, s: *Actor, q: spec.Grave) !void {
 
 // SpawnTombstoneBloonsAction.SpawnBloon (1331f90) changes a clone of
 // the model, leaving naturally occurring blimps at ordinary round stats.
-pub fn undead(w: *World, b: *Bloon, source: *const Actor) void {
+pub fn undead(w: *World, b: *Bloon, source: *const Actor) !void {
     if (source.parent == model.none) return;
     const owner = &w.boss.actors.items[source.parent];
     if (owner.spec(w).behavior != .Lych) return;
@@ -106,6 +112,7 @@ pub fn undead(w: *World, b: *Bloon, source: *const Actor) void {
     if (hp != 0) b.hp = hp;
     const speed = w.data.layers[b.layer].speed;
     b.speed = speed * q.grave_speed + speed;
+    try w.boss.cloned_speed.put(w.alloc, b.id, .{ .layer = b.layer, .speed = b.speed.? });
 }
 
 pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Lych) !void {

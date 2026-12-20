@@ -134,6 +134,9 @@ pub fn degrade(b: *Bloon, world: anytype, child: u32, sibling: bool) !void {
             for (entries.items) |*e| e.cleared = true;
         }
     }
+    // Clearing AddBossSkinMutator (131ce40) also clears alwaysRecordsDamage.
+    // The zero lowestLayerNumber of a boss emission survives the split.
+    if (old.moab and b.wave == model.none) b.unpaid = true;
     b.changeLayer(world.data.layers, child, sibling);
     b.hp = next.hp;
     b.revived = false;
@@ -280,6 +283,13 @@ pub fn speedFrames(b: *const Bloon, layer: Layer) f32 {
     return if (b.zone_scale != 1 or b.speed != null) (b.speed orelse layer.speed) * b.zone_scale * @as(f32, 1.0 / 60.0) else layer.step;
 }
 
+pub fn turnAlongPath(b: *Bloon, heading: f32, step: f32) void {
+    var delta = heading - b.rotation;
+    delta = std.math.clamp(delta - @floor(delta / 360) * 360, 0, 360);
+    if (delta > 180) delta -= 360;
+    b.orient(b.rotation + delta * std.math.clamp(step * 0.5, 0, 1));
+}
+
 fn advancePosition(b: *Bloon, world: anytype) bool {
     var path = &world.data.paths[b.path];
     const layer = &world.data.layers[b.layer];
@@ -319,28 +329,16 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     }
     if (b.trance) |*state| if (@import("../towers/heroes/trance.zig").move(state, b, world, layer.*)) return true;
     if (b.held_by != model.none) return true;
+    if (world.boss.actors.items.len != 0) b.zone_scale *= @import("../boss/runtime.zig").motion(world, b);
+    if (b.gliding) return true;
     if (b.wind_step > 0) {
         if (world.process_list.winds.contains(b.id)) return true;
         const to = path.point(world.caches[b.path], b.distance);
-        if (b.gliding) {
-            const dz = geometry.trackHeight(b, world) - geometry.height(b, world);
-            const reach = layer.step * 3;
-            if (to.sub(b.pos).len2() + dz * dz > reach * reach) {
-                _ = approach(b, world, to, geometry.trackHeight(b, world), b.wind_step, true);
-                return true;
-            }
-            b.gliding = false;
-            b.wind_step = 0;
-            // MoveToBoss.Process (1358dc0) removes the mutator. The
-            // following path turn is what restores the track position.
-            return true;
-        }
         if (approach(b, world, to, geometry.trackHeight(b, world), b.wind_step, true)) b.wind_step = 0;
         return true;
     }
     if (world.clock < b.idol_stun) b.zone_scale = 0;
     if (world.clock < b.shove_until) b.zone_scale *= b.shove_factor;
-    if (world.boss.actors.items.len != 0) b.zone_scale *= @import("../boss/runtime.zig").motion(world, b);
     const speed = speedFrames(b, layer.*);
     const step = speed * b.track_speed * world.map_speed;
     b.distance += step;
@@ -362,10 +360,7 @@ fn advancePosition(b: *Bloon, world: anytype) bool {
     } else b.pos = path.point(cache, b.distance);
     b.altitude = null;
     if (layer.circles.len != 0) {
-        var delta = path.heading(b.distance) - b.rotation;
-        delta = std.math.clamp(delta - @floor(delta / 360) * 360, 0, 360);
-        if (delta > 180) delta -= 360;
-        b.orient(b.rotation + delta * std.math.clamp(step * 0.5, 0, 1));
+        turnAlongPath(b, path.heading(b.distance), step);
         world.collisionAxis(b.layer).* = b.axis;
     }
     if (path.effects.len != 0) b.affect(path.*, layer.*);

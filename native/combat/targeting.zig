@@ -234,6 +234,9 @@ pub const Frame = struct {
                 self.range.add(n, i, paths[b.path].center(caches[b.path], b.distance), layer.circles.len != 0);
                 n += 1;
             }
+            // Path.FindBestBloon (12adca0) skips invulnerable proxies
+            // without removing them from the segment or collision grid.
+            if (@hasField(Bloon, "invulnerable") and b.invulnerable) continue;
             const lane = &self.lanes[b.path];
             // All filters give the same answer until a disallowed actor
             // appears. Split the proxy tables only at that first divergence.

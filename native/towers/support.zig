@@ -19,8 +19,34 @@ pub fn permits(m: *const Match, t: *const Tower, mutation: Mutation) bool {
     return !m.profile(t).ignore_mutators or mutation.permits(m.data().shop[t.shop].name);
 }
 
+// ShinobiTactics.Attatched (10ce600) and SelfStackingSupportCompounding
+// (10bc6b0) exclude the owners already committed to the sacrifice.
+fn pendingAlly(m: *const Match, source: *const Tower, t: *const Tower) bool {
+    if (source.paragon == null or source.shop != t.shop or source.changed != m.tick) return false;
+    for (m.pending_sacrifices.items) |owner| if (owner.id == t.id) return true;
+    return false;
+}
+
+test "new support excludes pending sacrifices but includes a later same-tick placement" {
+    var m: Match = undefined;
+    m.tick = 12;
+    var source = Tower{ .id = 1, .shop = 0, .profile = 0, .pos = .{}, .terrain = .{}, .worth = 1, .changed = m.tick };
+    var victim = source;
+    victim.id = 2;
+    var placed = source;
+    placed.id = 3;
+    source.paragon = std.mem.zeroes(@import("paragon.zig").State);
+    m.pending_sacrifices = .empty;
+    defer m.pending_sacrifices.deinit(std.testing.allocator);
+    try m.pending_sacrifices.append(std.testing.allocator, victim);
+    const buff = Buff{ .group = 0, .kind = .range, .value = 1, .own = false, .everywhere = true };
+    try std.testing.expect(!applies(&m, &buff, &source, &victim, 0));
+    try std.testing.expect(applies(&m, &buff, &source, &placed, 0));
+}
+
 fn applies(m: *const Match, b: *const Buff, source: *const Tower, t: *const Tower, category: u32) bool {
     if (b.paragon != (t.paragon != null)) return false;
+    if (pendingAlly(m, source, t)) return false;
     if (!b.own and t == source) return false;
     if (!included(b.bases, t.shop)) {
         // PCAT 117 originally restricted both Bomb Expert effects
@@ -474,7 +500,7 @@ pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants
         if (t.magazine) |mag| try out.append(.{ .kind = .ammo, .value = 0, .additive = 1, .ammo = mag.spec });
         for (chosen.items[0..chosen.count]) |buff| try out.add(buff.kind, buff.value);
         try grants.effects(m, t, &out, orbiting);
-        if (m.data().setup.encounters.len != 0) try t.boss.effects(&out);
+        if (m.data().setup.encounters.len != 0 and t.changed != m.tick) try t.boss.effects(&out);
         return out;
     }
     try paragonSupport(t, m.profile(t).hero != null, false, &out);
@@ -502,6 +528,7 @@ pub fn weaponEffects(m: *const Match, t: *const Tower, orbiting: bool) !variants
         const cfg = &m.profile(source).support;
         if (zombies == null) zombies = cfg.zombies;
         const ally = cfg.allies orelse continue;
+        if (pendingAlly(m, source, t)) continue;
         if (!included(ally.targets, t.shop)) continue;
         if (source == t and ally.kind != .shinobi) continue;
         const dist = t.pos.sub(source.pos).len2();

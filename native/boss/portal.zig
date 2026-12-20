@@ -65,17 +65,56 @@ fn camo(w: *const World, original: u32) u32 {
 // ThrowBloonsAction (1332f60) retargets track distance immediately.
 // MoveToBoss (13589e0, 1358dc0) then moves the visual/collision position
 // in XYZ at the new model's speed until within three ordinary steps.
-fn throwFollowers(w: *World, b: *const Bloon, q: Portal) void {
-    for (w.bloons.items) |*other| {
+pub fn glide(w: *World, b: *Bloon) bool {
+    if (b.hp == 0 or !b.gliding) return false;
+    const geometry = @import("../bloons/geometry.zig");
+    const bloon = @import("../bloons/bloon.zig");
+    const to = w.data.paths[b.path].point(w.caches[b.path], b.distance);
+    const z = geometry.trackHeight(b, w);
+    const dz = z - geometry.height(b, w);
+    const speed = bloon.speedFrames(b, w.data.layers[b.layer]);
+    const reach = speed * 3;
+    if (to.sub(b.pos).len2() + dz * dz > reach * reach) {
+        _ = bloon.approach(b, w, to, z, speed * b.wind_step, true);
+        return true;
+    }
+    b.gliding = false;
+    b.wind_step = 0;
+    return false;
+}
+
+// MoveToBoss.Attatched (13589e0) draws an offset for each attachment,
+// including a newly published sibling. Keep the same-path arithmetic order.
+fn destination(w: *World, b: *Bloon, boss: *const Bloon, q: Portal) void {
+    const d = w.rng.single() * (q.throw_max - q.throw_min) + q.throw_min;
+    const distance = if (b.path == boss.path) b.distance + ((boss.distance - b.distance) + d) else boss.distance + d;
+    b.path = boss.path;
+    b.distance = @min(distance, w.data.paths[b.path].length);
+}
+
+pub fn inherit(w: *World, child: *Bloon) !void {
+    for (w.boss.actors.items) |*s| {
+        if (s.spec(w).behavior != .Phayze) continue;
+        if (s.bloon(w)) |boss| {
+            destination(w, child, boss, s.spec(w).behavior.Phayze);
+            try w.process_list.register(.{ .glide = child.id });
+            return;
+        }
+    }
+}
+
+fn throwFollowers(w: *World, b: *const Bloon, q: Portal) !void {
+    var order = w.factoryOrder();
+    while (order.next()) |i| {
+        const other = &w.bloons.items[i];
         if (other.hp == 0 or other.id == b.id or other.offTrack() or other.distance > b.distance + q.throw_min) continue;
         if (w.data.layers[other.layer].is_boss) continue;
         if (q.add_camo and !w.data.layers[other.layer].camo) other.changeLayer(w.data.layers, camo(w, other.layer), false);
-        const d = w.rng.single() * (q.throw_max - q.throw_min) + q.throw_min;
         const old_z = @import("../bloons/geometry.zig").height(other, w);
-        other.path = b.path;
-        other.distance = @min(b.distance + d, w.data.paths[b.path].length);
-        other.wind_step = w.data.layers[other.layer].step * q.throw_speed;
+        destination(w, other, b, q);
+        other.wind_step = q.throw_speed;
         if (other.wind_step > 0) {
+            try w.process_list.register(.{ .glide = other.id });
             other.gliding = true;
             other.landing = w.clock +| 1;
             other.altitude = old_z;
@@ -83,7 +122,7 @@ fn throwFollowers(w: *World, b: *const Bloon, q: Portal) void {
     }
 }
 
-pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Portal) void {
+pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Portal) !void {
     // UpdateShieldSpeed (135d2a0) runs after the boss movement delegate.
     if (s.armour == 0 and s.portal.dash_to == null and s.release == model.none) s.speed = 1;
     if (w.clock >= s.next) suppress(w, b, s, q);
@@ -93,7 +132,7 @@ pub fn advance(w: *World, b: *Bloon, s: *Actor, q: Portal) void {
         w.boss.refresh(w);
     }
     if (w.clock >= s.portal.throw) {
-        throwFollowers(w, b, q);
+        try throwFollowers(w, b, q);
         s.portal.throw = w.clock +| q.throw_interval;
     }
     // DashForwardsAction (13659e0, 1365b80) compares PercThroughMap,

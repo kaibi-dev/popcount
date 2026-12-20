@@ -227,21 +227,23 @@ fn goalFor(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) Vec 
         return goal;
     }
     if (s.mode == .Pursuit and h.pursuit != null) {
-        var best: f64 = std.math.inf(f64);
-        const last = self.destination;
-        for (world.bloons.items) |b| {
-            if (b.hp == 0 or b.invulnerable) continue;
+        // PathSupplierHeli.Targets (10feb80) gives GetPursuitTarget
+        // (1106850) the path's published order. GetPursuitDestination
+        // (1106350) projects from the selected actor's current position.
+        var query = world.attack(w.attack).*;
+        query.global = true;
+        query.through = true;
+        var pilot = w;
+        pilot.mode = .First;
+        if (bloon.select(world, pilot, &query, null, null)) |aim| {
+            const b = world.bloons.items[world.indexOf(aim.id).?];
             const layer = world.data.layers[b.layer];
-            if (layer.camo and !world.attack(w.attack).camo) continue;
             const path = world.data.paths[b.path];
-            const left = @as(f64, path.leak) - b.distance;
-            if (left >= best) continue;
-            best = left;
             const reach = h.pursuit.? + layer.radius * 0.5;
             const d = @min(b.distance + reach, path.length);
             const cache = world.caches[b.path];
             const to = if (world.cached) cache.sample(d) else path.point(cache, d);
-            self.destination = pursuitPoint(b.pos, to) orelse last;
+            self.destination = pursuitPoint(b.pos, to) orelse self.destination;
         }
         const target = self.destination orelse self.pos;
         return .{ .x = std.math.clamp(target.x, -150, 150), .y = std.math.clamp(target.y, -116, 116) };

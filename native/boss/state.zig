@@ -25,7 +25,12 @@ pub fn restore(s: *Session, m: *@import("../sim/match.zig").Match, w: *World, pr
         s.curves = try old.boss.curves.clone(a);
         s.zones = try old.boss.zones.clone(a);
         s.balls = try old.boss.balls.clone(a);
+        s.destroyed = try old.boss.destroyed.clone(a);
         s.wind = try old.boss.wind.clone(a);
+        if (old.boss.cloned_speed.count() != 0) for (w.bloons.items) |b| {
+            const clone = old.boss.cloned_speed.get(b.id) orelse continue;
+            if (clone.layer == b.layer) try s.cloned_speed.put(a, b.id, clone);
+        };
         s.failed = old.boss.failed;
     }
     s.roster = try a.alloc(Target, m.towers.items.len);

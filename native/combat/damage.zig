@@ -637,6 +637,9 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
         spread(world, target, first_child);
         for (world.bloons.items[first_child..]) |*child| try bloon.enterZones(child, world);
         const parent = &world.bloons.items[target];
+        if (parent.gliding) for (world.bloons.items[first_child..]) |*child| {
+            try @import("../boss/portal.zig").inherit(world, child);
+        };
         if (parent.wind_step != 0) if (world.process_list.winds.get(parent.id)) |wind| {
             for (world.bloons.items[first_child..]) |*child| try @import("impact.zig").attachWind(world, child, wind);
         };

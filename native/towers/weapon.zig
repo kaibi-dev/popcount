@@ -185,10 +185,13 @@ fn trackThrow(self: *Cycle, world: *World, w: model.Weapon, aim: bloon.Aim) void
 
 // These modifiers have enough state to repeat CalcRateFrames when
 // a mutator changes between shots, without acquiring a new target.
-fn dynamicReload(w: model.Weapon, a: *const model.Attack) bool {
-    if (w.momentum != model.none) return true;
+pub fn leakSensitive(a: *const model.Attack) bool {
     const rules = a.get(.rules) orelse return false;
     return rules.factors.len == 1 and rules.factors[0].kind == .leak;
+}
+
+fn dynamicReload(w: model.Weapon, a: *const model.Attack) bool {
+    return w.momentum != model.none or leakSensitive(a);
 }
 
 // Weapon.UpdatedModel (f43470) refreshes a live reload using the
@@ -858,10 +861,11 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                 if (shot.pierce > 0) try world.addShot(shot);
                 try world.flush();
             } else if (payload.instant) {
-                // InstantDamageEmission.Emit (f33870) accepts a position.
+                // InstantDamageEmission.Emit (f33870) uses Target.GetPosition
+                // (d063e0), including the visible collision circle on a blimp.
                 // Process (f33bc0) collides only if the target still has a bloon.
                 shot.factory_slot = try world.shot_factory.instant(world.alloc, world.shots.items);
-                shot.pos = b.pos;
+                shot.pos = b.pos.add(selected.offset);
                 shot.height = b.height;
                 // SpawnDart (f42d40) emits the entire fractional volley
                 // before InstantDamageEmission.Process (f33bc0). Each
@@ -889,7 +893,6 @@ pub fn fireAs(self: *Cycle, world: *World, index: u32, forced: ?bloon.Aim, weapo
                     // InstantDamageEmission.Process (f33bc0) delivers
                     // one collision. Instant.Process (fe79d0) follows a
                     // surviving target with the original circle offset.
-                    shot.pos = b.pos.add(selected.offset);
                     try world.addShot(shot);
                 } else if (shot.pierce > 0 and shot.motion.bounce_due != null) {
                     // The collision callback runs at birth. The first

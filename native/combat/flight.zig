@@ -86,10 +86,14 @@ fn closest(self: Seek, world: *const World, shot: *const Shot, minimum: f32, nea
             continue;
         }
         if (minimum > 0 and b.pos.sub(shot.pos).len2() < minimum * minimum) continue;
-        const center = if (brackets) |saved| blk: {
-            const q = saved[i];
-            break :blk if (world.cached) world.data.paths[q.path].center(world.caches[q.path], q.distance) else b.pos;
-        } else geometry.center(b, world);
+        // GetClosestTarget (1309fb0) queries the same segment list as
+        // attacks, using the proxy captured before the bloon moved.
+        const center = if (world.cached) blk: {
+            const q = if (brackets) |saved| saved[i] else Bracket{ .path = b.path, .distance = b.distance };
+            const path = &world.data.paths[q.path];
+            if (!path.canTargetSegment(q.distance, world.attack(shot.attack).collision.moab)) continue;
+            break :blk path.center(world.caches[q.path], q.distance);
+        } else b.pos;
         const d = center.sub(shot.pos).len2();
         if (world.events == null and nearest and d >= search.best) continue;
         const layer = &world.data.layers[b.layer];

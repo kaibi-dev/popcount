@@ -1807,6 +1807,23 @@ test "an icicle stripped before its first travel turn is absent at frame end" {
     try equal(0, w.shots.items.len);
 }
 
+test "fractional instant volleys start on the selected blimp circle" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    var instant = attack;
+    instant.instant = true;
+    instant.only_target = true;
+    instant.missed_rate = 0.5;
+    w.data.attacks = &.{instant};
+    w.cycles[0].fraction = 0.75;
+    w.bloons.items[0].pos = .{ .x = 10 };
+    try weapons.fireAs(&w.cycles[0], &w, 0, .{ .id = 1, .offset = .{ .x = -4, .y = 2 } }, w.data.weapons[0]);
+    try equal(1, w.shots.items.len);
+    try equal(6, w.shots.items[0].pos.x);
+    try equal(2, w.shots.items[0].pos.y);
+}
+
 test "surplus instant projectiles keep their age and never acquire an unrelated target" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2783,6 +2800,23 @@ test "acidic mixture reaches nested periodic damage and survives a bank clone" {
     try equal(6, eval.directDamage(copy.get(&base, emitted.payload), &tagged, 0));
     try equal(9, base[1].immune);
     try equal(1, copy.statuses()[0].dot);
+}
+
+test "a vulnerable bloon can still occupy a protected path segment" {
+    const track = @import("../core/track.zig");
+    const protected = track.Effect{ .immune = true, .moab_immune = true, .speed = 1 };
+    const path = track.Path{
+        .length = 21,
+        .spawn = 0,
+        .leak = 21,
+        .bends = &.{ 0, 5, 12, 21 },
+        .effects = &.{ protected, protected, .{ .immune = true, .moab_immune = false, .speed = 1 }, .{ .immune = false, .moab_immune = false, .speed = 1 } },
+    };
+    try expect(!path.effect(6).moab_immune);
+    try expect(!path.canTargetSegment(6, null));
+    try expect(path.canTargetSegment(7, null));
+    try expect(path.canTargetSegment(7, true));
+    try expect(!path.canTargetSegment(7, false));
 }
 
 test "a visible segment can supply sight for an obstructed circle inside the search envelope" {

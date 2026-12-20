@@ -984,7 +984,14 @@ const Slots = struct {
             // A support update can change the base rate without replacing
             // the weapon. Keep the last emission and any pending windup.
             const weapon = world.data.weapons[index];
-            if (weapon.variants == null) @import("../towers/weapon.zig").refreshRate(c, world, weapon);
+            // SpawnDart (f42d40) samples LeakDangerAttackSpeed (fa0dc0).
+            // Neither a round boundary nor a path change (12b8b00) is a
+            // Weapon.UpdatedModel (f43470). Process (f41f80) still tests
+            // the previous emission's rate until the attack changes.
+            const weapons = @import("../towers/weapon.zig");
+            const preserve_rate = source.data.weapons[id].attack == weapon.attack and
+                weapons.leakSensitive(world.attack(weapon.attack));
+            if (weapon.variants == null and !preserve_rate) weapons.refreshRate(c, world, weapon);
             // EmissionCamoIfTargetIsCamo.UpdatedModel (f29780).
             if (source.data.weapons[id].attack != weapon.attack) c.camo_clone = false;
             c.spent_ammo = 0;

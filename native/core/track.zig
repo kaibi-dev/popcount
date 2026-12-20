@@ -286,6 +286,21 @@ pub const Path = struct {
         return cache.sample(self.midpoint(distance));
     }
 
+    // PathSegment.GatherPathInfoData (12ac460) samples the segment centre.
+    // Path.IsSegmentInRange (12af0a0) filters it independently of the
+    // live bloon's invulnerability, even for a global query.
+    pub fn canTargetSegment(self: *const Path, distance: f32, moab: ?bool) bool {
+        if (self.targetable.len != 0) {
+            const index: usize = @intFromFloat(distance / 7);
+            if (index >= self.targetable.len or !self.targetable[index]) return false;
+        }
+        if (self.effects.len == 0) return true;
+        const flags = self.effect(self.midpoint(distance));
+        if (self.targetable.len == 0 and flags.no_target) return false;
+        if (moab) |only| return if (only) !flags.moab_immune else !flags.immune;
+        return !flags.immune or !flags.moab_immune;
+    }
+
     pub fn bend(self: Path, distance: f32) usize {
         const sample = @trunc(distance / interval) * interval;
         var lo: usize = 0;

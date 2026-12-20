@@ -563,6 +563,9 @@ fn selectRanked(world: anytype, w: model.Weapon, a: *const model.Attack, cone: ?
         const saved = world.cached and !off_track and index < world.targets.segments.len;
         const segment = if (saved) world.targets.segments[index] else @import("../combat/seeking.zig").Bracket{ .path = b.path, .distance = b.distance };
         const path = &world.data.paths[segment.path];
+        // Attack.GetPathSegmentsInRange (10d6ab0) builds the candidate
+        // list before Targetting.GetGlobalBest (131a3e0) looks up its proxy.
+        if (world.cached and !off_track and !path.canTargetSegment(segment.distance, a.filter.moab)) continue;
         const point = if (world.cached and !off_track) path.center(world.caches[segment.path], segment.distance) else b.pos;
         const distance2 = point.sub(w.pos).len2();
         // Attack.GetPathSegmentsInRange and its fast path (10d6ab0,

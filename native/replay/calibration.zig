@@ -366,10 +366,56 @@ fn bindAbility(m: *const sim.Match, ids: *const evidence.Ids, state: Node, recor
     return error.MissingAbility;
 }
 
-fn resolveAction(m: *const sim.Match, ids: *const evidence.Ids, state: Node, command: Decision) !sim.Action {
+// Headless traces carry ObjectId.Raw, while PCAT uses scene keys. The first
+// removable has raw ID 27 in the 27219645 headless captures. Map.Initialise
+// (129b1c0) attaches ordinary removeables before regen controls in model order
+// (1273270). AddBehaviorFromModelAndBox (12730a0) allocates a proxy and a box.
+fn recordedMapId(spec: *const @import("../catalog/types/maps.zig").Spec, op: sim.Op, raw: i64) !i64 {
+    var next: i64 = 27;
+    for (spec.obstacles) |o| {
+        if (o.regen != null and op == .remove) continue;
+        if (op == .remove and raw == next) return o.id;
+        next += 2;
+    }
+    if (op == .gizmo) {
+        // PathManager, Spawner, then the first gizmo's owning entity.
+        // CreateMap (12933d0, 12a2b80) omits disabled areas. Each supported
+        // MapGizmo (12a5df0) has one behaviour in addition to its entity.
+        next += 3;
+        for (spec.regions) |area| next += @intFromBool(area.enabled);
+        for (spec.controls) |control| {
+            if (control.kind != .gizmo) continue;
+            if (raw == next) return control.id;
+            next += 3;
+        }
+    }
+    return error.UnknownMapObject;
+}
+
+test "recorded gizmo IDs count enabled areas and skip scene-only controls" {
+    const maps = @import("../maps/maps.zig");
+    const area = maps.Region{ .enabled = true, .area = maps.inactive, .wall = null, .circles = &.{} };
+    var hidden = area;
+    hidden.enabled = false;
+    const spec = maps.Spec{
+        .regions = &.{ area, hidden },
+        .controls = &.{
+            .{ .kind = .click, .id = 90, .name = "Click", .x = 0, .y = 0, .price = 0, .canUse = true, .offlineOnly = true },
+            .{ .kind = .gizmo, .id = 91, .name = "Motor", .x = 0, .y = 0, .price = 0, .canUse = true, .offlineOnly = false },
+            .{ .kind = .gizmo, .id = 92, .name = "Core", .x = 0, .y = 0, .price = 0, .canUse = true, .offlineOnly = false },
+        },
+    };
+    try std.testing.expectEqual(91, try recordedMapId(&spec, .gizmo, 31));
+    try std.testing.expectError(error.UnknownMapObject, recordedMapId(&spec, .gizmo, 32));
+    try std.testing.expectEqual(92, try recordedMapId(&spec, .gizmo, 34));
+}
+
+fn resolveAction(m: *const sim.Match, ids: *const evidence.Ids, state: Node, command: Decision, private: bool) !sim.Action {
     var action = try command.action(m.data());
     if (command.op == .ability) {
         action.id = try bindAbility(m, ids, state, command.id orelse return error.UnknownRecordedAbility);
+    } else if (command.op == .remove or command.op == .gizmo) {
+        if (private) action.id = try recordedMapId(&m.data().maps, command.op, action.id);
     } else if (command.id) |id| {
         action.id = ids.get(id) orelse return error.UnknownRecordedTower;
     }
@@ -589,7 +635,7 @@ const DuringRunner = struct {
             if (when < tick) return error.DuringTickMismatch;
             if (self.m.frame != try event.read(u32, "frame")) return error.DuringFrameMismatch;
             const command = try Decision.parse(try event.need("action"));
-            const action = try resolveAction(self.m, self.ids, self.state.*, command);
+            const action = try resolveAction(self.m, self.ids, self.state.*, command, self.private);
             if (self.private) try self.pending.capture(self.a, self.m, self.ids, action);
             try self.m.apply(action);
             const after = try event.need("after");
@@ -684,7 +730,7 @@ pub fn compare(a: Allocator, io: Io, c: *@import("../catalog/catalog.zig").Catal
         progress.round = m.number;
         const command = try Decision.parse(try step.need("action"));
         errdefer std.log.err("decision {d} ({s}), round {d}", .{ i, @tagName(command.op), m.number });
-        const action = try resolveAction(m, &ids, state, command);
+        const action = try resolveAction(m, &ids, state, command, private);
         if (private) {
             const obs = try pending.observe(a, m, &ids);
             try masks.check(a, obs.m, obs.ids, state, try View.read(obs.m), action);

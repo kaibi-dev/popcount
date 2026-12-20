@@ -117,7 +117,9 @@ fn perform(q: Step, m: *Match, signal: Signal) void {
         .cycle => {
             // CycleAreasAction.PerformAction (12bada0) mutates the chosen
             // area first, then the other entries in cyclic order.
-            const round = signal.number -| 1;
+            // Spawner.Init (12b3710) already set CurrentRound to startRound - 1
+            // on restore. CheckForRoundEnd (12b1a70) increments it after RoundEnd.
+            const round = if (signal.restored != null) signal.number else signal.number -| 1;
             const relative = if (q.relative) round -| (m.data().start - 1) else round;
             const at = (relative / q.period) % q.regions.len;
             for (0..q.regions.len) |j| {

@@ -32,6 +32,26 @@ internal sealed class HeadlessHost : IDisposable
     private bool offlineOnly;
     private long lastPoll;
 
+    // This snapshot never leaves the host. Reading counts is independent of
+    // the clone's stock and cannot grant or spend a player's powers.
+    private static Dictionary<string, int> PlayerPowers()
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var pair in Il2CppAssets.Scripts.Unity.Game.Player.Data.powers)
+            result.Add(pair.Key, pair.Value.ValueInt);
+        return result;
+    }
+
+    private void VerifyProfile(Dictionary<string, int> before)
+    {
+        var data = Il2CppAssets.Scripts.Unity.Game.Player.Data;
+        if (data.acquiredKnowledge.Count != acquiredKnowledge.Length ||
+            acquiredKnowledge.Any(id => !data.acquiredKnowledge.Contains(id)) ||
+            data.powers.Count != before.Count ||
+            before.Any(p => !data.powers.ContainsKey(p.Key) || data.powers[p.Key].ValueInt != p.Value))
+            throw new InvalidOperationException("Player knowledge or power inventory changed");
+    }
+
     // Mod Helper emits parameterless round and result events for every simulation.
     // Suppress duplicate client notifications only inside a synchronous private call.
     private static bool DeliverGameEvent() => !privateCall;
@@ -138,7 +158,7 @@ internal sealed class HeadlessHost : IDisposable
     private void Publish(string status) => Write("host.json", new {
         schema = 1, eventVersion = 2, childVersion = 1, profileVersion = 1, seedVersion = 1, probeVersion = 1, maxPage = 1024, session = id, next, status, process = Environment.ProcessId,
         version = UnityEngine.Application.version, map = template.map.mapName,
-        heroVersion = 1, bossVersion = 1, acquiredKnowledge,
+        heroVersion = 1, bossVersion = 1, knowledgeVersion = 1, acquiredKnowledge,
         mode = template.gameMode, hero, seed = template.randomSeed, doubleCash, expected, rulesMap
     });
 
@@ -185,7 +205,18 @@ internal sealed class HeadlessHost : IDisposable
             privateCall = true;
             var start = NativeMetrics.Now;
             int before = metrics?.Ticks ?? 0;
-            var result = Dispatch(request);
+            var op = request.GetProperty("op").GetString();
+            var guarded = (op == "reset" && request.TryGetProperty("knowledge", out _)) ||
+                (op == "act" && request.GetProperty("action").GetProperty("op").GetString() is "power" or "link" or "ambush");
+            if (guarded)
+            {
+                RequireOffline();
+                offlineOnly = true;
+            }
+            var powers = guarded ? PlayerPowers() : null;
+            object result;
+            try { result = Dispatch(request); }
+            finally { if (powers != null) VerifyProfile(powers); }
             if (metrics is { } m)
             {
                 m.Dispatch += NativeMetrics.Now - start;
@@ -220,7 +251,8 @@ internal sealed class HeadlessHost : IDisposable
         if (op == "reset")
         {
             Release();
-            offlineOnly = rulesMap != null || request.TryGetProperty("hero", out _) ||
+            bool overrideKnowledge = request.TryGetProperty("knowledge", out var knowledge);
+            offlineOnly = overrideKnowledge || rulesMap != null || request.TryGetProperty("hero", out _) ||
                 request.TryGetProperty("boss", out _) || request.TryGetProperty("elite", out _);
             if (offlineOnly) RequireOffline();
             if (request.TryGetProperty("profile", out var profile) && profile.GetBoolean())
@@ -269,11 +301,22 @@ internal sealed class HeadlessHost : IDisposable
                 boundary["cash"] = p.cash;
                 boundary["lives"] = p.lives;
             }
-            var expectedBoundary = boundary.ToJsonString();
             var start = NativeMetrics.Now;
-            var bridge = ClonedGame.Create(template, activeHero, doubleCash, seed, probe, boss);
+            string[] active = Array.Empty<string>();
+            var resolved = overrideKnowledge ? ClonedGame.WithKnowledge(template, knowledge, out active) : ClonedGame.Copy(template);
+            if (overrideKnowledge)
+            {
+                if (probe == null)
+                {
+                    boundary["cash"] = resolved.cash;
+                    boundary["lives"] = resolved.startingHealth;
+                }
+                boundary["shield"] = resolved.startingShield;
+            }
+            var expectedBoundary = boundary.ToJsonString();
+            var bridge = ClonedGame.Create(resolved, activeHero, doubleCash, seed, probe, boss);
             game = new NativeGame(bridge, activeHero, metrics);
-            if (request.TryGetProperty("hero", out _)) game.VerifyHero();
+            if (overrideKnowledge || request.TryGetProperty("hero", out _)) game.VerifyHero();
             if (metrics != null)
             {
                 metrics.Init = NativeMetrics.Now - start;
@@ -283,7 +326,10 @@ internal sealed class HeadlessHost : IDisposable
             if (JsonSerializer.Serialize(actual) != expectedBoundary)
                 throw new InvalidOperationException("Initial state mismatch. Observed " +
                     expectedBoundary + " headless " + JsonSerializer.Serialize(actual));
-            return game.State();
+            if (!overrideKnowledge) return game.State();
+            var state = JsonSerializer.SerializeToNode(game.State())!.AsObject();
+            state["knowledge"] = JsonSerializer.SerializeToNode(active);
+            return state;
         }
         if (game == null) throw new InvalidOperationException("Reset the private simulation first");
         if (offlineOnly) RequireOffline();

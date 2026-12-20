@@ -256,7 +256,7 @@ pub fn controlMatch(c: Context, channel: anytype, v: Options) !Node {
     if (v.micro) |path| {
         const plan = try commands.Plan.parse(c.a, try c.file(path), try last.read(u32, "round"));
         for (plan.steps) |order| switch (try order.action.read(commands.Op, "op")) {
-            .paragon, .merge, .pet => return error.UnexpectedAction,
+            .paragon, .merge, .pet, .power, .link, .ambush => return error.UnexpectedAction,
             else => {},
         };
         _ = try boundary(c, channel, last);

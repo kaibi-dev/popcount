@@ -1,9 +1,14 @@
+using System.Text.Json;
+using Il2CppAssets.Scripts.Data.Knowledge;
 using Il2CppAssets.Scripts.Models;
 using Il2CppAssets.Scripts.Models.Map;
 using Il2CppAssets.Scripts.Models.Map.Spawners;
 using Il2CppAssets.Scripts.Models.Rounds;
 using Il2CppAssets.Scripts.Models.SimulationBehaviors;
+using Il2CppAssets.Scripts.Models.Towers.Behaviors;
+using Il2CppAssets.Scripts.Models.Towers.Behaviors.Abilities.Behaviors;
 using Il2CppAssets.Scripts.SimulationTests;
+using Il2CppAssets.Scripts.Unity;
 using Il2CppAssets.Scripts.Unity.Bridge;
 
 namespace Popcount;
@@ -108,6 +113,85 @@ internal static class ClonedGame
         return copy;
     }
 
+    // UI.LoadGameEnumerator builds [difficulty, mode, ...ActiveKnowledge.Get()].
+    // CreateModded (13a6770) clones the base before resolving those names in
+    // AllMods. Never stack them on the already modded idle capture.
+    internal static GameModel WithKnowledge(GameModel template, JsonElement selection, out string[] active)
+    {
+        var basis = Game.instance.model;
+        var choices = basis.allKnowledge.ToDictionary(k => k.name, StringComparer.Ordinal);
+        var ids = selection.ValueKind switch {
+            JsonValueKind.String when selection.GetString() == "all" => choices.Keys.ToArray(),
+            JsonValueKind.String when selection.GetString() == "none" => Array.Empty<string>(),
+            JsonValueKind.Array => selection.EnumerateArray().Select(x => x.GetString() ?? "").ToArray(),
+            _ => throw new ArgumentException("Expected all, none, or knowledge IDs")
+        };
+        var selected = ids.ToHashSet(StringComparer.Ordinal);
+        if (selected.Count != ids.Length || !selected.IsSubsetOf(choices.Keys))
+            throw new ArgumentException("Duplicate or unknown knowledge ID");
+        if (ids.Length > 0 && template.gameMode is "Clicks" or "CHIMPS")
+            throw new ArgumentException("Knowledge disabled for this mode");
+        // CreateModded resets the static CT relic manager. Only enter with
+        // empty relic state, in a standard solo host at the main menu.
+        if (RelicKnowledgeManager.activeCtRelics?.Count > 0 || template.wasFastTrackApplied)
+            throw new InvalidOperationException("Expected standard rules without relics or Fast Track");
+
+        var mods = new Il2CppSystem.Collections.Generic.List<string>();
+        mods.Add(template.difficultyId);
+        mods.Add(template.gameMode);
+        var effects = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var k in basis.allKnowledge.Where(k => selected.Contains(k.name)))
+        {
+            if (k.mod == null || k.mod.name != k.name || basis.GetModModel(k.name) == null)
+                throw new InvalidOperationException($"Unresolved knowledge mod {k.name}");
+            mods.Add(k.name);
+            foreach (var m in k.mod.mutatorMods) effects.Add(m.GetIl2CppType().Name);
+        }
+        var copy = basis.CreateModded(mods, null, null, CopyMap(template.map),
+            CopyDefinition<RoundSetModel>(template.roundSet));
+        if (copy == null || copy.Pointer == basis.Pointer || copy.towers.Pointer == basis.towers.Pointer ||
+            copy.bloons.Pointer == basis.bloons.Pointer || copy.powers.Pointer == basis.powers.Pointer ||
+            copy.heroSet.Pointer == basis.heroSet.Pointer || copy.map.Pointer == template.map.Pointer)
+            throw new InvalidOperationException("Shared knowledge model");
+        // The UI sets these match identifiers after CreateModded. Keep the
+        // native result for rules, behaviors, towers, powers and inventories.
+        copy.gameMode = template.gameMode;
+        copy.difficultyId = template.difficultyId;
+        copy.selectedDifficultyRating = template.selectedDifficultyRating;
+        copy.gameType = template.gameType;
+        copy.subGameType = template.subGameType;
+        copy.randomSeed = template.randomSeed;
+        VerifyEffects(copy, effects);
+        active = selected.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        return copy;
+    }
+
+    private static void VerifyEffects(GameModel model, HashSet<string> effects)
+    {
+        void Check(string kind, Func<bool> applied)
+        {
+            if (effects.Contains(kind) && !applied())
+                throw new InvalidOperationException($"Knowledge effect missing: {kind}");
+        }
+        if (model.startingHealth <= 0 || model.cash < 0 || model.heroSet.Length == 0)
+            throw new InvalidOperationException("Incomplete mode rules");
+        // 58.2 constructor (13ac0f0) and MoreCash's StartingCashModModel.
+        // Other modes can replace or scale cash in CalcStartingCash (13a5c00).
+        if (model.gameMode is "Standard" or "Easy" or "Medium" or "Hard" &&
+            model.cash != (effects.Contains("StartingCashModModel") ? 850 : 650))
+            throw new InvalidOperationException("Unexpected standard starting cash");
+        Check("StartingShieldModModel", () => model.gameMode == "Impoppable" || model.startingShield == 25);
+        Check("AmbushTechModModel", () => model.GetPowerWithId("TechBot")?
+            .GetDescendant<TechBotLinkModel>()?.ambushTechActive == true);
+        Check("PreGamePrepModModel", () => model.behaviors.Any(m => m.TryCast<PreGamePrepModel>() != null));
+        Check("HeroXpInjectionModModel", () => model.behaviors.Any(m => m.TryCast<HeroXpInjectionModel>()?.levels == 2));
+        Check("WingmonkeyModModel", () => model.behaviors.Any(m => m.TryCast<WingmonkeySimulationModel>() != null));
+        Check("TCBOOModModel", () => model.towers.Any(t => t.BaseId == "SuperMonkey" &&
+            t.GetDescendant<MonkeyTempleModel>()?.checkForThereCanOnlyBeOne == true));
+        Check("DoorGunnerModModel", () => model.towers.Any(t => t.BaseId == "HeliPilot" &&
+            t.GetDescendant<RedeployModel>()?.isDoorGunnerActive == true));
+    }
+
     internal readonly record struct Probe(int first, int last, int cash, int lives);
     internal readonly record struct Boss(string Family, bool Elite)
     {
@@ -137,9 +221,9 @@ internal static class ClonedGame
         }
     }
 
-    internal static UnityToSimulation Create(GameModel model, string hero, bool doubleCash, int? seed = null, Probe? probe = null, Boss? boss = null)
+    // Takes ownership of the private model returned by Copy or WithKnowledge.
+    internal static UnityToSimulation Create(GameModel copy, string hero, bool doubleCash, int? seed, Probe? probe, Boss? boss)
     {
-        var copy = Copy(model);
         if (seed.HasValue) copy.randomSeed = seed.Value;
         if (boss.HasValue) copy.endRound = Boss.Last;
         if (probe is { } p)

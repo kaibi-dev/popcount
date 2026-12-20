@@ -8,7 +8,9 @@ const Text = tools.Text;
 const Allocator = tools.Allocator;
 const eq = tools.eq;
 
-pub const Op = enum { ability, target, aim, cursor, place, upgrade, sell, level, collect, remove, gizmo, item, spell, start, paragon, merge, pet };
+pub const Op = enum { ability, target, aim, cursor, place, upgrade, sell, level, collect, remove, gizmo, item, spell, start, paragon, merge, pet, power, link, ambush };
+const Power = @import("../catalog/types/power_inventory.zig").Kind;
+
 pub fn decision(op: Op) bool {
     return switch (op) {
         .start, .place, .upgrade, .sell, .level, .target => true,
@@ -45,6 +47,9 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         .pet => &.{ "id", "path", "x", "y" },
         .spell => &.{"spell"},
         .item => &.{ "item", "x", "y" },
+        .power => &.{ "power", "x", "y" },
+        .link => &.{ "id", "target" },
+        .ambush => &.{ "id", "x", "y" },
         .cursor => &.{ "x", "y" },
         .aim => &.{ "id", "points", "x", "y" },
         .ability => &.{ "id", "tower", "name", "target", "points", "x", "y" },
@@ -56,7 +61,7 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         } else return error.UnexpectedArguments;
     }
     switch (op) {
-        .sell, .upgrade, .level, .target, .gizmo, .remove, .aim, .paragon, .merge, .pet => _ = try q.read(u32, "id"),
+        .sell, .upgrade, .level, .target, .gizmo, .remove, .aim, .paragon, .merge, .pet, .link, .ambush => _ = try q.read(u32, "id"),
         .ability => {
             if (q.has("id")) {
                 if (q.has("tower") or q.has("name")) return error.UnexpectedArguments;
@@ -85,6 +90,27 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         .target => _ = try q.read(bool, "previous"),
         .spell => try name(q, "spell"),
         .cursor => try point(q),
+        .power => {
+            // Record the native model ID and point count used by Decision.
+            const key = try q.str("power");
+            const kind = if (eq(key, "TimeStop")) Power.DartTime else std.meta.stringToEnum(Power, key) orelse return error.UnknownPower;
+            switch (kind) {
+                .BananaFarmerPro, .TechBotPrime, .PortableLakePro, .SuperMonkeyBeacon, .MonkeyBoostPro => return error.UnknownPower,
+                else => {},
+            }
+            if (kind.targeted() or q.has("x") or q.has("y")) {
+                try powerPoint(q);
+                if (!kind.targeted() and (try q.read(f64, "x") != 0 or try q.read(f64, "y") != 0)) return error.InvalidPoint;
+            }
+            if (!eq(key, @tagName(kind)) or (!kind.targeted() and q.has("x"))) {
+                q = try out.copy(a, src);
+                try out.put(a, &q, "power", kind);
+                out.remove(&q, "x");
+                out.remove(&q, "y");
+            }
+        },
+        .link => if (q.has("target") and try q.read(u32, "id") == try q.read(u32, "target")) return error.InvalidTechLink,
+        .ambush => if (q.has("x") or q.has("y")) try powerPoint(q),
         .item => {
             try name(q, "item");
             try point(q);
@@ -104,6 +130,17 @@ pub fn immediate(a: Allocator, src: Node) !Node {
         else => {},
     }
     return q;
+}
+
+fn powerPoint(q: Node) !void {
+    if (!q.has("x") or !q.has("y")) return error.MissingField;
+    if (@abs(try q.read(f64, "x")) > 150 or @abs(try q.read(f64, "y")) > 116) return error.InvalidPoint;
+}
+
+pub fn placement(action: Node) !?Text {
+    if (action.get("op").is("place")) return try action.str("tower");
+    if (action.get("op").is("power") and (try action.read(Power, "power")).tower()) return try action.str("power");
+    return null;
 }
 
 pub const Timed = struct {
@@ -142,6 +179,8 @@ pub const Timed = struct {
             .collect => if (self.action.has("id")) &.{"id"} else &.{},
             .target, .aim, .upgrade, .sell, .level, .paragon, .pet => &.{"id"},
             .merge => &.{ "id", "target" },
+            .link => if (self.action.has("target")) &.{ "id", "target" } else &.{"id"},
+            .ambush => &.{"id"},
             else => &.{},
         };
     }
@@ -179,6 +218,10 @@ pub const Plan = struct {
             s.* = try Timed.parse(a, row, last);
             if (s.round > 0) last = s.round;
             var checked = try out.copy(a, row);
+            if (s.action.get("op").is("power") and !s.action.has("x")) {
+                out.remove(&checked, "x");
+                out.remove(&checked, "y");
+            }
             try out.update(a, &checked, s.action);
             try out.add(a, &commands, checked);
         }
@@ -227,7 +270,7 @@ pub fn program(a: Allocator, input: Node, first: u32, last: u32) ![]const Timed 
                 orders.appendAssumeCapacity(.{ .action = start, .round = round });
                 started = true;
             }
-            if (step.action.get("op").is("place")) placed += 1;
+            if (try placement(step.action) != null) placed += 1;
             for (try step.placementFields()) |field| {
                 const ordinal = try step.action.read(u32, field);
                 if (ordinal == 0 or ordinal > placed) return error.UnknownPlacement;

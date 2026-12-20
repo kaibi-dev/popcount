@@ -26,6 +26,7 @@ pub const Options = struct {
     profile: bool = false,
     seed: ?i32 = null,
     hero: ?Text = null,
+    knowledge: ?Node = null,
     boss: ?@import("../boss/spec.zig").Family = null,
     elite: bool = false,
     probe: ?@import("../core/probe.zig").Probe = null,
@@ -39,6 +40,9 @@ pub const Options = struct {
         while (it.next()) |key| {
             if (eq(key, "--profile")) {
                 v.profile = true;
+            } else if (eq(key, "--knowledge")) {
+                if (v.knowledge != null) return error.RepeatedOption;
+                v.knowledge = try parseKnowledge(c.a, try it.value());
             } else if (eq(key, "--hero")) {
                 if (v.hero != null) return error.RepeatedOption;
                 v.hero = try it.value();
@@ -99,6 +103,19 @@ pub const Options = struct {
     }
 };
 
+fn parseKnowledge(a: common.Allocator, value: Text) !Node {
+    if (eq(value, "all") or eq(value, "none")) return out.node(a, value);
+    var ids = out.array(a);
+    var it = std.mem.splitScalar(u8, value, ',');
+    while (it.next()) |raw| {
+        const id = @import("../assets/source.zig").trim(raw);
+        if (id.len == 0 or eq(id, "all") or eq(id, "none")) return error.InvalidKnowledge;
+        if (try ids.hasString(id)) return error.DuplicateKnowledge;
+        try out.add(a, &ids, id);
+    }
+    return ids;
+}
+
 fn execute(s: *Session, v: Options, src: Node, initial: Node, capture: ?*Capture) !Node {
     const c = s.c;
     switch (v.mode) {
@@ -148,6 +165,10 @@ pub fn run(c: Context, args: []const Text) !void {
     defer channel.dir.close(c.io);
     var s = try Session.init(c, &channel, snapshot, v.hero);
     defer s.deinit();
+    if (v.knowledge) |knowledge| {
+        if ((channel.host.read(u32, "knowledgeVersion") catch 0) != 1) return error.UnsupportedKnowledgeOverride;
+        s.knowledge = knowledge;
+    }
     if (v.probe) |probe| {
         if ((channel.host.read(u32, "probeVersion") catch 0) != 1) return error.UnsupportedProbe;
         s.probe = probe;

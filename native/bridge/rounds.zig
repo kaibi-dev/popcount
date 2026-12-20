@@ -173,10 +173,10 @@ const Purchases = struct {
         // Compare the two adjacent responses while both arenas are valid.
         const before = s.state.get("towers");
         try d.submit(action);
-        if (action.get("op").is("place")) {
+        if (try commands.placement(action)) |name| {
             var result: ?u32 = null;
             for (try s.state.items("towers")) |tower| {
-                if (!tower.get("tower").is(try action.str("tower"))) continue;
+                if (!tower.get("tower").is(name)) continue;
                 const id = try tower.read(u32, "id");
                 if (try common.id(before, id) != null) continue;
                 if (result != null) return error.UnexpectedPurchase;

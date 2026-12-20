@@ -5,6 +5,7 @@ using Il2CppAssets.Scripts.Models.Towers;
 using Il2CppAssets.Scripts.Simulation.Corvus.TowerManager;
 using Il2CppAssets.Scripts.Unity.Bridge;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using TechBotLink = Il2CppAssets.Scripts.Simulation.Towers.Behaviors.Abilities.Behaviors.TechBotLink;
 using AbilityInput = Il2CppAssets.Scripts.Simulation.Towers.Behaviors.Abilities.CustomInputData;
 using Point2 = Il2CppAssets.Scripts.Simulation.SMath.Vector2;
 
@@ -188,8 +189,109 @@ internal sealed partial class NativeGame
             h.hero.level >= model.levelUnlockedAt && (Active || model.canBeActivatedBetweenRounds) &&
             shop.GetModifiedCost(name, true) <= bridge.GetAvailableCash(player), "Item unavailable");
         var p = Point(j);
-        Require(bridge.CheckGeraldoPurchaseLocation(p, player, model!), "Item location unavailable");
-        bridge.PurchaseGeraldoItem(player, p, model!);
+        int remaining = stock.remaining;
+        // The UI branches on towerId. PurchaseGeraldoItem_Impl (7e10d0)
+        // only dispatches behaviors. CreateTowerAt also assigns the parent.
+        if (!string.IsNullOrEmpty(model!.towerId))
+        {
+            Require(Il2CppAssets.Scripts.Unity.Game.IsOfflineMode, "Ground items require offline mode");
+            var tower = model.GetGeraldoItemTowerModel(Sim, player, "");
+            Require(tower != null && tower.geraldoItemName == name, "Missing item tower");
+            double before = bridge.GetAvailableCash(player);
+            int cost = shop.GetModifiedCost(name, true);
+            int Owned() => Towers().Count(t => t.owner == player && t.Def.geraldoItemName == name &&
+                t.tower.ParentId.Raw == h.Id.Raw);
+            int count = Owned();
+            PlaceShopTower(tower!, p);
+            Require(Owned() == count + 1 && Math.Abs(bridge.GetAvailableCash(player) - (before - cost)) < 0.0001,
+                "Native item ownership or payment mismatch");
+        }
+        else
+        {
+            Require(bridge.CheckGeraldoPurchaseLocation(p, player, model), "Item location unavailable");
+            bridge.PurchaseGeraldoItem(player, p, model);
+        }
+        Require(stock.remaining == remaining - 1, "Native purchase did not debit one item");
+    }
+
+    // InputManager.CreateTowerAt (12c1180) runs placement, activation and
+    // creation once. Pass the resolved tower directly, as UI placement does.
+    private void PlaceShopTower(TowerModel tower, UnityEngine.Vector2 p)
+    {
+        Require(Sim.GetInputManager(player).CreateTowerAt(new Point2(p.x, p.y), tower,
+            ObjectId.Invalid, false, false, false, false, -1, tower.cost != 0, -1), "Invalid shop placement");
+    }
+
+    private void Power(JsonElement j)
+    {
+        string? id = j.GetProperty("power").GetString();
+        if (id == "TimeStop") id = "DartTime";
+        Require(id is "SuperMonkeyStorm" or "MonkeyBoost" or "Thrive" or "DartTime" or "CashDrop" or
+            "RoadSpikes" or "GlueTrap" or "MoabMine" or "CamoTrap" or "BananaFarmer" or "Pontoon" or
+            "PortableLake" or "TechBot" or "EnergisingTotem", "Unknown standard power");
+        var model = bridge.Model.GetPowerWithId(id);
+        Require(model != null && model.PowerId == id && !model.isDisabledByGameMode &&
+            (string.IsNullOrEmpty(model.availableInMode) || model.availableInMode == bridge.Model.gameMode) &&
+            (Active || model.canBeActivatedBetweenRounds), "Power unavailable");
+        bool targeted = model!.tower != null || id is "CashDrop" or "RoadSpikes" or "GlueTrap" or "MoabMine" or "CamoTrap";
+        var p = targeted || j.TryGetProperty("x", out _) || j.TryGetProperty("y", out _) ? Point(j) : default;
+        Require(Math.Abs(p.x) <= 150 && Math.Abs(p.y) <= 116 && (targeted || (p.x == 0 && p.y == 0)),
+            "Invalid power position");
+        var history = Sim.powerManager.powerPlaceHistory;
+        int count = history.Count;
+        // 12780d0 only debits Simulation.GetPowerInventory(player).
+        // Player stock is consumed separately by PowersMenu (e53210).
+        Require((model.tower != null || bridge.CheckPowerLocation(p, model)) &&
+            Sim.powerManager.CheckAndConsumePower(model, player), "Invalid power location or exhausted simulation stock");
+        if (model.tower != null)
+        {
+            Require(model.tower.powerName == id, "Mismatched power tower");
+            PlaceShopTower(model.tower, p);
+        }
+        else bridge.ActivatePower(player, p, model);
+        Require(history.Count == count + 1 && history[count].owner == player && history[count].powerId == id,
+            "Native power activation mismatch");
+    }
+
+    private void TechBot(JsonElement j, bool ambush)
+    {
+        var bot = Own(j);
+        Require(bot.Def.BaseId == "TechBot", "Expected TechBot");
+        var link = bot.tower.entity.GetBehaviorInDependants<TechBotLink>()
+            ?? throw new ArgumentException("TechBot link unavailable");
+        // Both controls are native ability behaviors, including the hidden
+        // Ambush action. They need the owning ability's ID, not the tower ID.
+        var input = new AbilityInput { objectIdValue = ObjectId.Invalid };
+        if (ambush)
+        {
+            var zone = link.GetAmbushTech();
+            Require(link.techBotLinkModel.ambushTechActive && zone != null, "Ambush Tech unavailable");
+            if (!j.TryGetProperty("x", out _) && !j.TryGetProperty("y", out _))
+            {
+                Require(zone!.IsZoneActive(), "No ambush zone");
+                zone.Deselect();
+                return;
+            }
+            var p = Point(j);
+            Require(Math.Abs(p.x) <= 150 && Math.Abs(p.y) <= 116, "Invalid ambush position");
+            input.vector2Value = new Point2(p.x, p.y);
+            bridge.ApplyAbilityCustomInputData(player, bot.Id, zone!.ability.Id, input);
+            Require(zone.IsZoneActive(), "Native ambush failed");
+            return;
+        }
+        if (!j.TryGetProperty("target", out _))
+        {
+            Require(link.linkedTowers.Count > 0, "No link to remove");
+            link.UnlinkAllTowers();
+            return;
+        }
+        var target = Own(j, "target");
+        var allowed = link.GetCustomInputData()?.TryCast<TechBotCIData>();
+        Require(allowed != null && allowed.validTowerIds.ToList().Any(x => x.Raw == target.Id.Raw),
+            "Invalid TechBot target");
+        input.objectIdValue = target.Id;
+        bridge.ApplyAbilityCustomInputData(player, bot.Id, link.ability.Id, input);
+        Require(link.linkedTowers.ToList().Any(t => t.Id.Raw == target.Id.Raw), "Native link failed");
     }
 
     private void CastSpell(JsonElement j)

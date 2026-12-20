@@ -23,6 +23,7 @@ pub const Session = struct {
     profile: bool = false,
     seed: ?i32 = null,
     hero: ?Text = null,
+    knowledge: ?Node = null,
     probe: ?@import("../core/probe.zig").Probe = null,
     batch: u32 = 1024,
     page_size: u32 = 128,
@@ -98,6 +99,7 @@ pub const Session = struct {
 
     pub fn boundary(self: *const Session) !Node {
         var result = try common.summary(self.c.a, self.state);
+        if (self.knowledge != null) try out.put(self.c.a, &result, "knowledge", try self.meta.need("knowledge"));
         if (self.state.has("cashSpent")) try out.put(self.c.a, &result, "cashSpent", self.state.get("cashSpent"));
         if (self.state.get("abilities").nonempty()) try out.put(self.c.a, &result, "abilities", self.state.get("abilities"));
         try out.put(self.c.a, &result, "stateHash", try common.digest(self.c.a, self.state));
@@ -110,29 +112,62 @@ pub const Session = struct {
         if (self.probe != null or self.seed != null) try out.put(a, &request, "seed", try self.meta.read(i32, "seed"));
         if (self.probe) |probe| try out.put(a, &request, "probe", probe);
         if (self.hero) |hero| try out.put(a, &request, "hero", hero);
+        if (self.knowledge) |knowledge| try out.put(a, &request, "knowledge", knowledge);
         const boss = self.meta.get("boss");
         if (boss.exists()) try out.extend(a, &request, .{ .boss = try boss.str("family"), .elite = try boss.read(bool, "elite") });
         return request;
     }
 
+    fn verifyStock(self: *const Session, actual: Node, captured: Node) !void {
+        if (self.knowledge == null) return common.check("shop", actual, captured);
+        // Knowledge can grant free purchases, change prices and extend range.
+        // Keep the captured roster, unlocks, terrain and stock limits pinned.
+        var expected = try out.copy(self.c.a, captured);
+        for ([_]Text{ "price", "free", "range" }) |key| {
+            if (!captured.has(key)) continue;
+            if (try actual.read(f64, key) < 0) return error.InvalidStock;
+            try out.put(self.c.a, &expected, key, actual.get(key));
+        }
+        try common.check("shop", actual, expected);
+    }
+
     pub fn verifyShop(self: *const Session, shop: Node) !void {
         const original = try self.snapshot.need("shop");
-        const hero = self.hero orelse return common.check("shop", shop, original);
+        if (self.hero == null and self.knowledge == null) return common.check("shop", shop, original);
+        const hero = try self.meta.str("hero");
         const rows = try shop.list();
         const expected = try original.list();
         if (rows.len != expected.len) return error.ShopSizeMismatch;
         var found = false;
         for (rows, expected) |actual, captured| {
             if (!try captured.flag("hero")) {
-                try common.check("shop", actual, captured);
+                try self.verifyStock(actual, captured);
                 continue;
             }
             if (found or !captured.get("tower").is(try self.snapshot.get("meta").str("hero")) or
                 !try actual.flag("hero") or !actual.get("tower").is(hero) or !try actual.flag("available")) return error.InvalidHeroShop;
-            if (captured.get("tower").is(hero)) try common.check("shop", actual, captured);
+            if (captured.get("tower").is(hero)) try self.verifyStock(actual, captured);
             found = true;
         }
         if (!found) return error.InvalidHeroShop;
+    }
+
+    pub fn resolveKnowledge(self: *Session, active: Node) !void {
+        const requested = self.knowledge orelse return error.UnexpectedKnowledge;
+        const ids = try active.list();
+        if (requested.is("all")) {
+            if (ids.len == 0) return error.MissingKnowledge;
+        } else {
+            const expected = if (requested.is("none")) 0 else (try requested.list()).len;
+            if (ids.len != expected) return error.MismatchedKnowledge;
+        }
+        for (ids, 0..) |row, i| {
+            const id = try row.string();
+            if (id.len == 0 or (i > 0 and !std.mem.lessThan(u8, try ids[i - 1].string(), id))) return error.InvalidKnowledge;
+            if (!requested.is("all") and !try requested.hasString(id)) return error.MismatchedKnowledge;
+        }
+        // The response arena is recycled on the next pair of calls.
+        try out.put(self.c.a, &self.meta, "knowledge", try self.c.clone(active));
     }
 
     pub fn reset(self: *Session) !Node {
@@ -142,6 +177,15 @@ pub const Session = struct {
         if (!self.playing() or try self.running()) return error.PrivateHostNotIdle;
         for ([_]Text{ "map", "mode", "difficulty", "hero" }) |key| try common.check(key, s.get(key), self.meta.get(key));
         var initial = try out.copy(self.c.a, try self.snapshot.need("state"));
+        if (self.knowledge != null) {
+            try self.resolveKnowledge(try s.need("knowledge"));
+            // The host independently matches these against CreateModded.
+            // Explicit probe overrides below still take precedence.
+            for ([_]Text{ "availableCash", "lives", "shield" }) |key| {
+                if (try s.read(f64, key) < 0) return error.InvalidInitialState;
+                try out.put(self.c.a, &initial, key, s.get(key));
+            }
+        }
         if (self.meta.has("boss")) try out.put(self.c.a, &initial, "endRound", calendar.last);
         if (self.probe) |p| {
             try out.extend(self.c.a, &initial, .{ .round = p.first, .startRound = p.first, .endRound = p.last, .availableCash = p.cash, .lives = p.lives });
@@ -162,7 +206,9 @@ pub const Session = struct {
             try common.check("rounds", page, try out.node(self.c.a, rounds[i .. i + limit]));
         }
         const count = try self.verifyGrids();
-        return out.node(self.c.a, .{ .map = try self.meta.str("map"), .version = src.version, .shop = (try shop.list()).len, .placements = count, .previews = rounds.len, .initialHash = try common.digest(self.c.a, s) });
+        var result = try out.node(self.c.a, .{ .map = try self.meta.str("map"), .version = src.version, .shop = (try shop.list()).len, .placements = count, .previews = rounds.len, .initialHash = try common.digest(self.c.a, s) });
+        if (self.knowledge != null) try out.extend(self.c.a, &result, .{ .knowledge = self.meta.get("knowledge"), .shopHash = try common.digest(self.c.a, shop) });
+        return result;
     }
 
     fn verifyGrids(self: *Session) !usize {

@@ -191,6 +191,79 @@ test "private hero reset replaces only the hero slot and uses the assembled boss
     try std.testing.expect(!plain.has("hero") and !plain.has("boss") and !plain.has("elite") and !plain.has("seed"));
 }
 
+test "private knowledge reset uses selectors or arrays and retains verified IDs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = common.Context{ .a = a, .io = std.testing.io, .w = undefined, .env = undefined };
+    const args = [_]common.Text{ "--session", "test", "--snapshot", "capture", "--knowledge" };
+    const hero = .{ .tower = "Quincy", .hero = true, .available = true, .price = 500 };
+    const snapshot = try out.node(a, .{ .meta = .{ .hero = "Quincy" }, .shop = .{
+        .{ .tower = "DartMonkey", .hero = false, .price = 200, .free = 0, .range = 32 }, hero,
+    } });
+    var session = Session{ .c = c, .snapshot = snapshot, .channel = undefined, .meta = try out.copy(a, snapshot.get("meta")) };
+    defer session.deinit();
+    const active = try out.node(a, .{ "ManaShield", "MoreCash" });
+    for ([_]common.Text{ "all", "none", "MoreCash,ManaShield" }) |raw| {
+        session.knowledge = (try Options.parse(c, &(args ++ .{raw}))).knowledge;
+        const payload = try (try session.resetRequest()).need("knowledge");
+        if (std.mem.indexOfScalar(u8, raw, ',') != null) {
+            try std.testing.expect(common.equal(payload, try out.node(a, .{ "MoreCash", "ManaShield" })));
+            try std.testing.expectError(error.MismatchedKnowledge, session.resolveKnowledge(try out.node(a, .{ "ManaShield", "Other" })));
+        } else try std.testing.expect(payload.is(raw));
+        const ids = if (payload.is("none")) out.array(a) else active;
+        try session.resolveKnowledge(ids);
+        try std.testing.expect(common.equal(ids, session.meta.get("knowledge")));
+        session.state = try privateState(a, 0, false, false);
+        try std.testing.expect(common.equal(ids, (try session.boundary()).get("knowledge")));
+    }
+    try session.verifyShop(try out.node(a, .{ .{ .tower = "DartMonkey", .hero = false, .price = 0, .free = 1, .range = 34 }, hero }));
+    try std.testing.expectError(error.InvalidStock, session.verifyShop(try out.node(a, .{ .{ .tower = "DartMonkey", .hero = false, .price = -1, .free = 1, .range = 34 }, hero })));
+    try std.testing.expectError(error.InvalidKnowledge, Options.parse(c, &(args ++ .{"ManaShield,,MoreCash"})));
+    try std.testing.expectError(error.InvalidKnowledge, Options.parse(c, &(args ++ .{"all,ManaShield"})));
+    try std.testing.expectError(error.DuplicateKnowledge, Options.parse(c, &(args ++ .{"MoreCash,MoreCash"})));
+    try std.testing.expectError(error.RepeatedOption, Options.parse(c, &(args ++ .{ "none", "--knowledge", "all" })));
+}
+
+test "power actions normalize global points and bind TechBot placements only" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const input = try Node.parse(a,
+        \\{"startThrough":1,"untilIdle":true,"steps":[
+        \\ {"op":"place","tower":"Quincy","x":0,"y":3},
+        \\ {"op":"power","power":"RoadSpikes","x":15,"y":3},
+        \\ {"op":"power","power":"TechBot","x":25,"y":4},
+        \\ {"op":"link","id":2,"target":1},
+        \\ {"op":"ambush","id":2,"x":-5,"y":8},
+        \\ {"op":"link","id":2},{"op":"ambush","id":2}]}
+    );
+    const orders = try commands.program(a, input, 1, 1);
+    try std.testing.expect(try commands.placement(orders[1].action) == null);
+    try std.testing.expectEqualStrings("TechBot", (try commands.placement(orders[2].action)).?);
+    const ids = [_]?u32{ 45, 98 };
+    const link = try rounds.bindPlacements(a, orders[3], &ids);
+    try std.testing.expect(common.equal(link, try out.node(a, .{ .op = "link", .id = 98, .target = 45 })));
+    const zone = try rounds.bindPlacements(a, orders[4], &ids);
+    try std.testing.expect(common.equal(zone, try out.node(a, .{ .op = "ambush", .id = 98, .x = -5, .y = 8 })));
+    try std.testing.expectError(error.SoldTower, rounds.bindPlacements(a, orders[3], &.{ null, 98 }));
+    for (orders[5..7]) |clear| try std.testing.expectEqual(98, try (try rounds.bindPlacements(a, clear, &ids)).read(u32, "id"));
+    const global = try commands.immediate(a, try out.node(a, .{ .op = "power", .power = "SuperMonkeyStorm", .x = 0, .y = 0 }));
+    try std.testing.expect(common.equal(global, try out.node(a, .{ .op = "power", .power = "SuperMonkeyStorm" })));
+    const plan = try commands.Plan.parse(a, try Node.parse(a,
+        \\[{"op":"power","power":"TimeStop","x":0,"y":0,"frame":4,"round":1}]
+    ), 1);
+    try std.testing.expect(common.equal(try plan.commands.at(0), try out.node(a, .{ .op = "power", .power = "DartTime", .frame = 4, .round = 1 })));
+    try std.testing.expectError(error.MissingField, commands.immediate(a, try out.node(a, .{ .op = "power", .power = "TechBot" })));
+    try std.testing.expectError(error.UnknownPower, commands.immediate(a, try out.node(a, .{ .op = "power", .power = "Other" })));
+    try std.testing.expectError(error.InvalidPoint, commands.immediate(a, try out.node(a, .{ .op = "power", .power = "MonkeyBoost", .x = 1, .y = 0 })));
+    try std.testing.expectError(error.UnexpectedArguments, commands.immediate(a, try out.node(a, .{ .op = "link", .id = 1, .x = 2 })));
+    try std.testing.expectError(error.MissingField, commands.immediate(a, try out.node(a, .{ .op = "ambush", .id = 1, .x = 2 })));
+    try std.testing.expectError(error.InvalidTechLink, commands.immediate(a, try out.node(a, .{ .op = "link", .id = 1, .target = 1 })));
+    try std.testing.expectError(error.InvalidPoint, commands.immediate(a, try out.node(a, .{ .op = "ambush", .id = 1, .x = 151, .y = 0 })));
+    try std.testing.expectError(error.UnexpectedAction, commands.sequence(a, try out.node(a, .{global}), true));
+}
+
 test "private timing fields stay off the action wire and only tower references are bound" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

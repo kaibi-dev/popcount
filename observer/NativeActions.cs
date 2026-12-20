@@ -101,6 +101,9 @@ internal sealed partial class NativeGame
             case "aim": Aim(j); break;
             case "ability": Activate(j); break;
             case "item": BuyItem(j); break;
+            case "power": Power(j); break;
+            case "link": TechBot(j, false); break;
+            case "ambush": TechBot(j, true); break;
             case "spell": CastSpell(j); break;
             case "gizmo":
             {

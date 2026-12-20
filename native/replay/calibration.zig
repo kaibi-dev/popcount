@@ -394,6 +394,7 @@ fn bindCompanions(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, after: 
 fn trackIds(a: Allocator, m: *const sim.Match, ids: *evidence.Ids, command: Decision, after: Node) !void {
     switch (command.op) {
         .place => try recordPurchase(a, m, ids, after),
+        .power => if (command.power.?.tower()) try recordPurchase(a, m, ids, after),
         .item => try bindCompanions(a, m, ids, after),
         .sell, .upgrade, .paragon, .ability => {
             // BloodSacrifice.Activate (114aea0) removes the target immediately.

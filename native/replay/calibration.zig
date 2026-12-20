@@ -221,7 +221,7 @@ fn boundary(a: Allocator, m: *const sim.Match, ids: *const evidence.Ids, state: 
             const c = Companion.find(m, key) orelse return error.MissingCompanion;
             const sauce = std.mem.startsWith(u8, c.name, "HotSauceCreature");
             const dark = std.mem.eql(u8, c.name, "DarkPhoenixV1");
-            const family = if (c.item) |u| @tagName(u.kind) else if (dark) "DarkPhoenix" else if (sauce) "HotSauceCreature" else if (std.mem.eql(u8, c.name, "SpiritTower")) "Spirit-Tower" else if (std.mem.eql(u8, c.name, "DroneSwarmDrone")) "Drone" else if (std.mem.eql(u8, c.name, "UCAVPerma")) "UCAV" else c.name;
+            const family = if (c.item) |u| @tagName(u.kind) else if (std.mem.eql(u8, c.name, "ComancheDefenceHeli")) "HeliPilot" else if (dark) "DarkPhoenix" else if (sauce) "HotSauceCreature" else if (std.mem.eql(u8, c.name, "SpiritTower")) "Spirit-Tower" else if (std.mem.eql(u8, c.name, "DroneSwarmDrone")) "Drone" else if (std.mem.eql(u8, c.name, "UCAVPerma")) "UCAV" else c.name;
             if (!row.get("model").is(c.name) or !row.get("tower").is(family)) return error.TowerModelMismatch;
             try check("owner", m.data().player, try row.read(i64, "owner"));
             const tier: u32 = if (sauce or c.item != null) (if (std.mem.endsWith(u8, c.name, "V3")) @as(u32, 3) else if (std.mem.endsWith(u8, c.name, "V2")) @as(u32, 2) else 1) else @intFromBool(dark);

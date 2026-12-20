@@ -108,7 +108,7 @@ pub fn strikeAt(world: *World, shot: *Shot, target: usize, spawning: bool) !void
         if (a.contact_delay != 0) shot.motion.last_contact = world.tick;
         world.after.clearRetainingCapacity();
         const base = a.damage +| shot.motion.bonus_damage;
-        if (base == 0) return;
+        if (base == 0 and a.modifiers.len == 0) return;
         var points = eval.damageAt(a, b, world, base, shot.elapsed + 1, shot.motion.damage_base, shot.motion.bounces > 0);
         if (points != 0) points = (points + b.bonus) +| shot.motion.winter_bonus;
         return degrade(world, shot, target, shot.attack, shot.weapon, points, &.{});
@@ -286,7 +286,7 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
         if (spec.chance > 0) {
             if (!eval.allows(spec.filter, layer, b, world) or world.rng.double() > spec.chance) continue;
         }
-        if (spec.after and base > 0) {
+        if (spec.after and (base > 0 or points > 0)) {
             try world.after.append(world.alloc, id);
         } else {
             try status.attachFromShot(world, b, id, shot.weapon, shot.elapsed, a);
@@ -297,7 +297,9 @@ noinline fn strikeSpecial(world: *World, shot: *Shot, target: usize, spawning: b
         }
     }
     if (b.properties(layer) & a.immune != 0) return;
-    if (base == 0 and cold_bonus == 0 and !a.has(.rime)) return;
+    // Damage.Collide (fdca20) applies tag bonuses before the damage
+    // cap. A zero-base missile can still damage its MOAB target.
+    if (base == 0 and points == 0 and cold_bonus == 0 and !a.has(.rime)) return;
     if (a.get(.rules)) |rules| if (rules.crit_roll) |crit| {
         if (shot.motion.rolled == null) shot.motion.rolled = world.rng.double() <= shot.motion.crit_chance;
         if (shot.motion.rolled.?) {
@@ -445,7 +447,11 @@ noinline fn degradeBranches(world: *World, shot: ?*Shot, target: usize, payload:
     // RecieveDamage (12f43d0) passes one distribution flag to the
     // stepper, which never rechecks immunity on intermediate children.
     const source = world.data.layers[source_layer];
-    const distribute = a.distribute and (a.has(.trap) or a.has(.shark) or a.override_distribution or
+    // Damage.Collide (fdca20) passes distributeToChildren separately
+    // from the modified amount. PCAT 117 forces this flag on for zero
+    // base damage, losing the MAD missile's non-distributing hit.
+    const missile = a.damage == 0 and a.modifiers.len != 0 and a.triggers.len != 0 and a.triggers[0].kind == .exhaust_pierce;
+    const distribute = !missile and a.distribute and (a.has(.trap) or a.has(.shark) or a.override_distribution or
         source.distribute or a.value(.force_carry) & source.tags != 0);
     const birth = initial.revive_as;
     // ExecuteDamageTask (12f1020) calls GetModifiedDamage, then Damage

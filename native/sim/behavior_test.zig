@@ -147,6 +147,33 @@ test "pursuit follows the path leader snapshot and ignores a later change in ran
     try equal(@as(f32, 25.5), aircraft[0].destination.?.x);
 }
 
+test "Comanche shares pursuit offsets with Heli Pilots in the same mode" {
+    const air = @import("../towers/air/air.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var w = try setup(arena.allocator(), &.{layer}, &.{});
+    try w.targets.begin(Bloon, model.Layer, w.bloons.items, w.factoryOrder(), w.data.layers, w.data.paths, &.{}, w.alloc, null);
+    var h = std.mem.zeroes(air.Heli);
+    h.pursuit = 5;
+    h.stop = 100;
+    h.slow = 101;
+    h.end_force = 1;
+    const cfg = air.Config{ .speed = 60, .turn = 1, .heli = h };
+    const pilot = try cfg.setup(.Pursuit, .{}, 0, &.{}, 0);
+    var touch = pilot;
+    touch.mode = .FollowTouch;
+    var child = pilot;
+    child.reinforcement = true;
+    w.data.aircraft = &.{ pilot, touch, child };
+    var aircraft = [_]air.State{ pilot.initial, touch.initial, child.initial };
+    w.aircraft = &aircraft;
+    var weapon = w.data.weapons[0];
+    weapon.air = 2;
+    air.advance(&aircraft[2], &w, weapon);
+    try equal(25.5, aircraft[2].destination.?.x);
+    try equal(15, aircraft[2].destination.?.y);
+}
+
 test "an invulnerable leader stays out of the strong target cache" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1932,6 +1959,37 @@ test "a pulse exhausts the parent and leaves its new child for the next collisio
     try equal(1, w.created.items[0].attack);
 }
 
+test "a zero-base missile applies its tag bonus only to the struck layer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var blimp = layer;
+    blimp.moab = true;
+    blimp.tags = 1;
+    blimp.children = &.{1};
+    var w = try setup(arena.allocator(), &.{ blimp, layer }, &.{});
+    var missile = attack;
+    missile.damage = 0;
+    missile.modifiers = &.{.{ .tags = 1, .every = false, .invert = false, .multiplier = 1, .add = 450, .uncapped = false }};
+    missile.triggers = &.{.{
+        .kind = .exhaust_pierce,
+        .child = 1,
+        .at_bloon = false,
+        .pass_hits = false,
+        .every = 1,
+        .count = 1,
+        .cooldown = 2,
+        .rotation = false,
+        .pierce_fraction = 1,
+        .duration_fraction = -1,
+        .target_position = false,
+    }};
+    w.data.attacks = &.{ missile, attack };
+    var shot = boss_shot;
+    try damage.strike(&w, &shot, 0);
+    try equal(1, w.bloons.items[0].layer);
+    try equal(1, w.bloons.items[0].hp);
+}
+
 test "a hit consuming every child leaves the destroyed target on its original model" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2205,6 +2263,27 @@ test "cascading applications reset the first duration and keep its damage model 
     try equal(216, b.effects[0].expires);
     try equal(190, b.effects[0].due.?);
     try equal(1, w.process_list.effect_order);
+}
+
+test "a copied cascading shock refreshes only its remaining duration and keeps the tick cadence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var effect = dot("shock", 57);
+    effect.cascade = true;
+    effect.layers = 5;
+    var w = try setup(arena.allocator(), &.{layer}, &.{effect});
+    var b = host;
+    try status.attachFor(&w, &b, 0, 0, 60);
+    b.elapsed = 30;
+    w.clock += 30;
+    try status.degrade(&w, &b, false, true);
+    try status.publish(&w, &b, true);
+    b.elapsed += 10;
+    w.clock += 10;
+    try status.attachFor(&w, &b, 0, 0, 60);
+    try equal(70, b.effects[0].expires);
+    try equal(157, b.effects[0].due.?);
+    try equal(5, b.effects[0].layers);
 }
 
 test "a later application keeps the original damage callback after the first timer expires" {

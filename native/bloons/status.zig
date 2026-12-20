@@ -392,12 +392,7 @@ fn applyFor(world: *World, b: *Bloon, id: u32, slot: u32, duration: u32, forward
                 updated[i].layers = layers;
                 if (extend) {
                     updated[i].expires = start +| (old.expires -| old.start);
-                    // A freeze forwarded in the split itself recharges the
-                    // copied layer counter (12eec30). The current countdown
-                    // stays intact, but the next direct hit can reset it to
-                    // the full duration of that charged freeze.
-                    const recharged = forwarded and spec.kind == .FreezeModel and old.layers != 0 and start == old.start;
-                    updated[i].start = if (recharged) updated[i].expires -| resolved.frames else start;
+                    updated[i].start = start;
                 }
                 b.effects = updated;
             }
@@ -555,9 +550,10 @@ pub fn degrade(world: *World, b: *Bloon, moab: bool, sibling: bool) !void {
         if (spec.kind == .FreezeModel and spec.layers > 0 and e.layers == 0 and world.data.layers[b.layer].children.len == 0) continue;
         effects[len] = e;
         // Mutable.CopyMutatorsFrom (1275fb0) passes the remaining
-        // timer to AddMutator. This becomes the sibling's own reset
-        // duration on a later cascading freeze (1275420).
-        if (sibling and spec.kind == .FreezeModel) effects[len].start = b.elapsed;
+        // timer to AddMutator. A later cascade restores that duration
+        // (1275420), independently of charge resets (12f49a0) and
+        // DamageOverTime.PostDegrade's inherited lastTick (13242c0).
+        if (sibling and (spec.kind == .FreezeModel or spec.cascade) and spec.hex == 0) effects[len].start = b.elapsed;
         if (e.layers != model.none) effects[len].layers -|= 1;
         len += 1;
     }
@@ -846,7 +842,7 @@ test "a sibling resets a cascading freeze to the time left when it split" {
     try std.testing.expectEqual(4, b.effects[0].layers);
 }
 
-test "a split hit recharges an existing freeze without extending the copied deadline" {
+test "a forwarded hit resets layer charges but preserves the copied freeze duration" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var w = try mutationWorld(arena.allocator());
@@ -866,7 +862,7 @@ test "a split hit recharges an existing freeze without extending the copied dead
     try std.testing.expectEqual(3, b.effects[0].layers);
     b.elapsed = 87;
     try attachFor(&w, b, 0, 0, 90);
-    try std.testing.expectEqual(177, b.effects[0].expires);
+    try std.testing.expectEqual(133, b.effects[0].expires);
 }
 
 test "a forwarded freeze charges only the original host" {

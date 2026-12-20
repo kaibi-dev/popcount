@@ -285,7 +285,8 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
         if (w.air != model.none and w.controller and (self.data.aircraft[w.air].drone != null or (w.slot == @import("../towers/subtower.zig").Phoenix.slot and self.data.aircraft[w.air].plane != null))) {
             if (try @import("../towers/air/drones.zig").initialize(self, i)) continue;
         }
-        const path_controller = w.controller and w.air != model.none and (self.data.aircraft[w.air].plane != null or (w.slot == 0 and self.data.aircraft[w.air].hover != null) or self.attack(w.attack).has(.rotate_air_unit));
+        const reinforcement = w.air != model.none and self.data.aircraft[w.air].reinforcement;
+        const path_controller = w.controller and w.air != model.none and !reinforcement and (self.data.aircraft[w.air].plane != null or (w.slot == 0 and self.data.aircraft[w.air].hover != null) or self.attack(w.attack).has(.rotate_air_unit));
         if (path_controller and (cycle.companion.born orelse 0) > self.tick) continue;
 
         defer if (path_controller and (cycle.child == .absent or cycle.companion.born == null)) {
@@ -313,7 +314,10 @@ fn combat(self: *World, bound: ?*const Match) !Scheduled {
             pending.child_weapons = true;
             continue;
         }
-        if (w.controller and w.air != model.none and !path_controller) {
+        // The child tower's attacks use the same AirUnit transform
+        // (f9c9e0, f9caf0) before HeliMovement.Process (10581b0).
+        defer if (reinforcement and (i + 1 == self.data.firing or self.data.weapons[i + 1].air != w.air)) air.advance(&self.aircraft[w.air], self, w.*);
+        if (w.controller and w.air != model.none and !path_controller and !reinforcement) {
             air.advance(&self.aircraft[w.air], self, w.*);
             if (self.gunners.len != 0) @import("../towers/air/door_gunner.zig").follow(self, w.air);
         }

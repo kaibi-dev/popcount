@@ -776,7 +776,9 @@ const Slots = struct {
                 // The original air attack keeps the movement registration
                 // when a model update inserts another weapon ahead of it.
                 .controller = i == (if (aircraft != none and t.weapon_order.len == p.weapons.len) t.weapon_order[0] else @as(u32, 0)),
-                .mode = part.priority orelse t.mode orelse .First,
+                // RotateToPointer.Process (110b270) reads the tower's
+                // pointer override independently of bloon priority.
+                .mode = if (attack.value(.turn) > 0 and (t.mode == .Normal or t.mode == .Locked)) t.mode.? else part.priority orelse t.mode orelse .First,
                 .pos = pos,
                 .height = height,
                 .income = s.income,
@@ -1058,6 +1060,9 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     data.firing = @intCast(slots.list.items.len);
     try @import("../towers/abilities/casting.zig").timers(m, a, &data, slots.list.items);
     try slots.fighters();
+    for (slots.wings.items, 0..) |*setup, j| {
+        if (setup.heli != null and setup.drone == null and j < setup.initial.drone.entered.len) setup.initial.drone.ordinal = @intCast(j);
+    }
     data.aircraft = slots.wings.items;
     var rods: std.ArrayList(@import("../towers/sky.zig").Rod) = .empty;
     if (old) |source| for (source.rods.items) |item| {
@@ -1263,6 +1268,12 @@ pub fn build(m: *Match, a: Allocator, old: ?*const World) !World {
     for (w.data.weapons[0..data.firing], 0..) |part, i| {
         if (part.orbit != null and w.attack(part.attack).value(.magus) == .phoenix) {
             w.cycles[i].companion.born = part.not_before;
+            continue;
+        }
+        // ComancheDefence.Process (1039080) creates a tower per heli.
+        // Its weapon slots share a birth tick across rebindings.
+        if (part.air != none and w.data.aircraft[part.air].reinforcement) {
+            if (w.cycles[i].companion.born == null) w.cycles[i].companion.born = w.tick;
             continue;
         }
         if (part.air == none or w.data.aircraft[part.air].plane == null) continue;

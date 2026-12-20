@@ -220,6 +220,20 @@ pub fn pursuitPoint(from: Vec, to: Vec) ?Vec {
     return null;
 }
 
+// HeliGroupOffset.Update/GetAvailableOffset (136c380, 136bfe0)
+// enumerate the base tower family in factory order for each target
+// mode. ComancheDefenceHeli shares the HeliPilot formation.
+fn groupOffset(world: *const World, index: u32, s: Setup) Vec {
+    var ordinal: u32 = 0;
+    var count: u32 = 0;
+    for (world.data.aircraft, 0..) |other, i| {
+        if (other.heli == null or other.drone != null or other.mode != s.mode) continue;
+        if (i == index) ordinal = count;
+        count += 1;
+    }
+    return @import("drones.zig").formation(ordinal, count);
+}
+
 fn goalFor(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) Vec {
     if (s.drone) |drone| {
         const goal = @import("drones.zig").guide(&self.drone, world, drone, w, self.pos, h.pursuit.?, self.destination);
@@ -243,7 +257,9 @@ fn goalFor(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) Vec 
             const d = @min(b.distance + reach, path.length);
             const cache = world.caches[b.path];
             const to = if (world.cached) cache.sample(d) else path.point(cache, d);
-            self.destination = pursuitPoint(b.pos, to) orelse self.destination;
+            // FindPursuitDestination (1056220) adds the offset before
+            // clamping to the map. Keep the last goal between targets.
+            if (pursuitPoint(b.pos, to)) |p| self.destination = p.add(groupOffset(world, w.air, s));
         }
         const target = self.destination orelse self.pos;
         return .{ .x = std.math.clamp(target.x, -150, 150), .y = std.math.clamp(target.y, -116, 116) };
@@ -266,12 +282,12 @@ fn repulsion(self: State, world: *const World, index: u32, h: Heli) Vec {
     const drone = world.data.aircraft[index].drone != null;
     // HeliEnter/HeliExit (1056e80, 1056f30) keep a list in entry
     // order. GetRepulsionVector (1056b10) accumulates live offsets in
-    // that order, which matters when three or more drones overlap.
+    // that order, which matters when three or more aircraft overlap.
     var order: [32]usize = undefined;
     var n: usize = 0;
     for (world.aircraft, world.data.aircraft, 0..) |other, config, i| {
         if (index == i or config.heli == null) continue;
-        if (drone and config.drone != null and n < order.len) {
+        if (drone == (config.drone != null) and (drone or i < order.len) and n < order.len) {
             const entered = self.drone.entered[other.drone.ordinal];
             if (entered == 0) continue;
             var j = n;
@@ -280,10 +296,10 @@ fn repulsion(self: State, world: *const World, index: u32, h: Heli) Vec {
             n += 1;
             continue;
         }
-        const d = distance(self.pos, other.pos);
-        if (d >= h.repel_radius) continue;
-        total = total.add(if (drone) self.pos.sub(other.pos) else other.pos);
-        force += (@as(f32, @floatCast(h.repel_radius - d)) / h.repel_radius) * h.repel_force;
+        if (self.pos.sub(other.drone.before).len2() >= h.repel_radius * h.repel_radius) continue;
+        const diff = self.pos.sub(other.pos);
+        total = total.add(diff);
+        force += ((h.repel_radius - @sqrt(diff.len2())) / h.repel_radius) * h.repel_force;
         count += 1;
     }
     for (order[0..n]) |i| {
@@ -293,14 +309,27 @@ fn repulsion(self: State, world: *const World, index: u32, h: Heli) Vec {
         count += 1;
     }
     if (count == 0) return .{};
-    const away = if (drone) total else self.pos.sub(.{ .x = total.x / count, .y = total.y / count });
-    const magnitude = @sqrt(away.len2());
+    const magnitude = @sqrt(total.len2());
     if (magnitude == 0) return .{};
-    const unit = Vec{ .x = away.x / magnitude, .y = away.y / magnitude };
+    const unit = Vec{ .x = total.x / magnitude, .y = total.y / magnitude };
     return unit.scaled(force / count);
 }
 
 fn heli(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) void {
+    // Attatched (1055a00) registers the repulsion zone before
+    // Process (10581b0). Membership uses the sampled positions,
+    // while GetRepulsionVector (1056b10) reads live transforms.
+    if (s.drone == null) {
+        self.drone.before = self.pos;
+        for (world.aircraft, world.data.aircraft, 0..) |other, cfg, j| {
+            if (j >= self.drone.entered.len) break;
+            if (j == w.air or cfg.heli == null or cfg.drone != null) continue;
+            const entered = &self.drone.entered[j];
+            if (self.pos.sub(other.drone.before).len2() >= h.repel_radius * h.repel_radius) entered.* = 0 else if (entered.* == 0) {
+                entered.* = world.tick;
+            }
+        }
+    }
     const goal = s.delivery orelse s.retreat orelse goalFor(self, world, s, h, w);
     const delta = Vec{ .x = goal.x - self.pos.x, .y = @floatCast(@as(f64, goal.y) - self.pos.y + h.tilt) };
     const len = @sqrt(delta.len2());
@@ -317,7 +346,8 @@ fn heli(self: *State, world: *World, s: Setup, h: Heli, w: model.Weapon) void {
     const speed = @sqrt(self.velocity.len2());
     if (speed > cap) self.velocity = self.velocity.scaled(cap / speed);
     self.pos = self.pos.add(self.velocity.scaled(step));
-    if (!s.reinforcement) {
+    // CreateDefenceHeli (1037bf0) clears canMoveOutsideScreen.
+    if (s.retreat == null) {
         self.pos.x = std.math.clamp(self.pos.x, -150, 150);
         self.pos.y = std.math.clamp(self.pos.y, -116, 116);
     }

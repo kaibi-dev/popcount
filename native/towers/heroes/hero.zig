@@ -82,7 +82,20 @@ pub const Companion = struct {
             }
             return null;
         }
-        if (slot.air != model.none and w.data.aircraft[slot.air].drone != null) {
+        if (slot.air != model.none and w.data.aircraft[slot.air].reinforcement) {
+            // CreateDefenceHeli (1037bf0) installs multiple attacks
+            // on one child tower. Credit the child once per weapon.
+            child.key += (slot.slot - @import("../air/comanche.zig").base) / 64;
+            child.name = "ComancheDefenceHeli";
+            child.mode = w.data.aircraft[slot.air].mode;
+            for (w.data.weapons[0..w.data.firing], 0..) |other, j| {
+                if (j == index or other.air != slot.air) continue;
+                child.index = @min(child.index, j);
+                child.damage += w.cycles[j].companion.damage;
+                child.pops += w.cycles[j].companion.pops;
+            }
+            child.range = w.attack(w.data.weapons[child.index].attack).reach;
+        } else if (slot.air != model.none and w.data.aircraft[slot.air].drone != null) {
             const swarm = slot.slot >= @import("../air/drones.zig").Swarm.base;
             child.key += @as(i64, (slot.slot % 0x100000) / 64) + (if (swarm) @as(i64, 16) else 0);
             if (swarm) child.range *= w.aircraft[slot.air].drone.range_scale;

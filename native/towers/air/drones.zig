@@ -110,9 +110,9 @@ pub const Swarm = struct {
 pub const Setup = specs.Drones.Setup;
 pub const Pilot = specs.Drones.Pilot;
 
-// HeliGroupOffset.CalculateAvailableOffsets (136bc40) puts a drone
+// HeliGroupOffset.CalculateAvailableOffsets (136bc40) puts one aircraft
 // in the center, then fills rings with at least 15 units of spacing.
-fn formation(index: usize, count: usize) Vec {
+pub fn formation(index: usize, count: usize) Vec {
     if (index == 0) return .{};
     var start: usize = 1;
     var radius: f32 = 15;

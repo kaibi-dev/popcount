@@ -1090,7 +1090,7 @@ fn launch(world: *World, w: model.Weapon, slot: u32, a: *const model.Attack, b: 
     // FireFromAirUnit.EmitRotation (f9caf0) sets the aircraft heading
     // before EmissionWithOffsets (f2d230) or ParallelEmission (f3a170)
     // rotates the eject position and the projectile direction.
-    if (a.airborne and (a.has(.rotate_air_unit) or a.has(.parallel) or a.flags.aim_at_bloon or fighter or (w.controller and world.aircraft[w.air].pilot != null) or
+    if (a.airborne and (world.data.aircraft[w.air].reinforcement or a.has(.rotate_air_unit) or a.has(.parallel) or a.flags.aim_at_bloon or fighter or (w.controller and world.aircraft[w.air].pilot != null) or
         (markers.len != 0 and !closest_marker))) rotation = world.aircraft[w.air].angle;
     // RotateToTarget.ApplyRotation (110ce60) adds additionalRotation
     // in degrees. GetEjectPosition (f40cb0) rotates by that stored angle

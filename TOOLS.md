@@ -11,9 +11,17 @@ $tools = '.\zig-out\popcount-tools-dev.exe'
 
 Omit `-Ddev` for optimized release builds named `popcount.exe` and `popcount-tools.exe`. Only `tools` installs the optional executable. `check-tools` exercises capture, map binding and browser replay against local fixtures. It never connects to the game.
 
-## Offline replay
+## Live browser play & offline replay
 
 ```powershell
+# Single catalog (live play + replay)
+& $tools view runs/cubism.pcat --port 8999
+
+# Multi-map directory switcher (auto-discovers every *.pcat in runs/)
+& $tools view runs --port 8999
+& $tools view --dir runs --port 8999
+
+# Offline trace export / replay
 & $pc pack examples/observation.json examples/models.json runs/view.pcat
 & $pc tactical runs/view.pcat examples/tactical.json > runs/episode.json
 & $pc verify runs/view.pcat runs/episode.json
@@ -21,9 +29,31 @@ Omit `-Ddev` for optimized release builds named `popcount.exe` and `popcount-too
 & $tools view runs/view.pcat runs/episode.json
 ```
 
-With `--out`, the tool writes a new JSON file with frames, decisions and sample indices, then exits. Without it, the viewer prints a loopback URL. Open it manually and stop the server with Ctrl+C. `--port N` selects a fixed port. The server embeds the four web assets, checks Host and Origin, and accepts at most 4 MiB per request. It cannot open paths from browser input or access the live adapters.
+With `--out`, the tool writes a new JSON file with frames, decisions and sample indices, then exits. Without it, the viewer prints a loopback URL (`--port N` selects a fixed port). The server embeds its six static web assets (`index.html`, `viewer.css`, `viewer.js`, `board.js`, `sprites.js`, `upgrades.js`), checks Host and Origin, and accepts at most 4 MiB per request. It cannot open arbitrary paths from browser input or access the live game adapters.
 
-Omit the trace to inspect greedy play. Import a complete `run`, `plan` or `tactical` trace against the same catalog. Native traces pass through the simulator's verifier. The browser exports an inspectable trace for reopening and branching here. Each edit creates a fresh match and checks every retained boundary. When reviewing a timed action mid-wave, take over at the preceding idle decision. The shop uses the simulator's affordable positions and site prices. Display coordinates are rounded to three decimal places. The viewer accepts at most 512 decisions and thins long runs while retaining each decision boundary. Use `compare` or `verify` for numerical evidence.
+- **Multi-catalog switching:** Passing a directory (or `--dir DIR` or multiple `.pcat` paths) scans only the 20-byte PCAT header + metadata JSON of each file to populate the top-bar map dropdown, keeping only the active catalog in RAM and switching live via `POST /live/switch`.
+- **Live Play mode (default):** Runs a stateful `sim.Match` session (`/live/init`, `/live/step`, `/live/action`, `/live/preview`, `/live/undo`, `/live/reset`, `/live/trace`) with **continuous free `(x, y)` placement** validated against exact `Match.location` / `Match.canBuy` geometry (with an optional `Grid` toggle to overlay the 237-point RL placement grid). Supports all 24 engine `Op`s at any tick including mid-wave (`place`, `start` + Auto-Start, `upgrade` with real BTD6 upgrade names, hero `level`, `paragon` with cash investment slider, `target`, `sell`, `ability` including tower/1-point/2-point targeting, `aim`/patrol, live `cursor` tracking, `collect`, `deposit`, `remove` obstacles, `gizmo`, `power`, Geraldo `item`, Corvus `spell`, Beast Handler `merge`/`pet`, `focus`, `marked`, `toggle`, TechBot `link`/`ambush`), live telemetry for flying aircraft, sentries, pickups, and bloon status overlays, undo (`Cmd/Ctrl+Z`), and reproducible timed trace export.
+- **Replay mode:** Switch to the `Replay` tab (or open a trace JSON) to scrub greedy or recorded `run`/`plan`/`tactical` traces, inspect policy candidates, or click **Play Live from Here** to fork into Live Play at any decision.
+
+## Offline BTD6 Maplist & custom map importer
+
+Any BTD6 Map Editor / Maplist custom map can be compiled into a standalone playable `.pcat` catalog offline (no running game required) by pairing its decoded `CustomMapModel` JSON with any donor `.pcat` catalog (which supplies the tower/upgrade/bloon/round/hero/MK definitions):
+
+```bash
+# Browse the BTD6 Maplist
+python3 tools/maplist.py list --limit 30 --search verdant
+
+# Download share code(s) directly from Ninja Kiwi's static CDN and compile to runs/*.pcat
+python3 tools/maplist.py fetch ZFGLPDU ZFFBOHD ZFHMLGR --out-dir runs
+
+# Use a specific donor catalog (e.g. All-MK / Boss / different hero)
+python3 tools/maplist.py fetch ZFGLPDU --base runs/DarkCastle-Bloonarius-AllMK-Benjamin.pcat --out-dir runs
+
+# Low-level Zig CLI (takes a decoded CustomMapModel JSON directly)
+./zig-out/popcount-tools custom-map runs/base.pcat custom.json runs/out.pcat --code ZFGLPDU --name "Verdant Voyage"
+```
+
+`tools/maplist.py` queries `https://api.sarto.dev/btd6maplist/api/maps` for listings and fetches raw compressed map documents from `https://static-api.nkstatic.com/appdocs/11/es/maps/{CODE}` (`zlib.decompress(base64.b64decode(...))`). `popcount-tools custom-map` ([native/bridge/custom_map.zig](native/bridge/custom_map.zig)) samples cubic Bézier splines per Build 27219645 `SplineUtils.CalculateEvenlySpacedPoints` (`0x1458DA0`), builds `2 × pathWidth` track ribbons, applies area heights (`100` for sight-blocking unplaceable walls, `layer / 100` for other areas, translucent `placementOnly` masks for `isTowerPlacementBlockingOnly`), compiles `pathEnabledSequence` into `AlternateRoundMultiPath`, remaps all per-area placement/subtower/mine/handler/Geraldo surface tables, recomputes the 237-point placement grid, and self-validates the output PCAT 117 archive before saving.
 
 ## Dump and model inspection
 

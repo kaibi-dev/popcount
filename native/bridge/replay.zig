@@ -22,6 +22,63 @@ fn extent(width: *f64, points: Node) !void {
     }
 }
 
+const Bounds = [4]f64;
+const arena = Bounds{ -150, -116, 150, 116 };
+
+fn areaBounds(a: Allocator, layout: *Node, catalog: *const Catalog) !?Bounds {
+    const areas = try out.rows(layout, "areas");
+    if (areas.len == 0) return null;
+    const maps = catalog.data.maps;
+    var bounds = Bounds{ 150, 116, -150, -116 };
+    var base = false;
+    for (areas, 0..) |*area, i| {
+        // Layout is in source order. Placement is sorted by descending height
+        // and reverse source order, including inactive regions.
+        const height = if (i < maps.order.len and maps.order[i] < maps.regions.len)
+            maps.regions[maps.order[i]].area.height
+        else blk: {
+            // Older catalogs without a map script retain only the active rings.
+            const ring = try @import("../ingest/terrain.zig").ring(a, area.get("points"));
+            for (catalog.data.setup.terrain.areas) |region| {
+                if (std.mem.eql(u8, std.mem.sliceAsBytes(ring.edges), std.mem.sliceAsBytes(region.outer.edges))) break :blk region.height;
+            }
+            break :blk try area.value(f32, "height", 0);
+        };
+        try out.put(a, area, "height", height);
+        if (base or try area.flag("isDisabled")) continue;
+        if (area.get("name").is("AreaModel_BaseArea")) {
+            base = true;
+            bounds = .{ 150, 116, -150, -116 };
+        }
+        for (try area.items("points")) |row| {
+            const p = try @import("../ingest/json.zig").point(row);
+            bounds = .{ @min(bounds[0], p.x), @min(bounds[1], p.y), @max(bounds[2], p.x), @max(bounds[3], p.y) };
+        }
+    }
+    bounds = .{ @max(bounds[0], arena[0]), @max(bounds[1], arena[1]), @min(bounds[2], arena[2]), @min(bounds[3], arena[3]) };
+    return if (bounds[0] < bounds[2] and bounds[1] < bounds[3]) bounds else arena;
+}
+
+fn layers(a: Allocator, catalog: *const Catalog) !Node {
+    var result = out.array(a);
+    for (catalog.data.setup.layers, catalog.data.info) |layer, info| {
+        try out.add(a, &result, .{
+            .name = info.name,
+            .base = info.base,
+            .hp = layer.hp,
+            .radius = layer.radius,
+            .moab = layer.moab,
+            .bad = layer.bad,
+            .boss = layer.is_boss,
+            .camo = layer.camo,
+            .lead = layer.lead,
+            .fortified = layer.fortified,
+            .regrow = layer.grow_frames != 0 or std.mem.indexOf(u8, info.name, "Regrow") != null,
+        });
+    }
+    return result;
+}
+
 pub const Scene = struct {
     catalog: *Catalog,
     meta: Node,
@@ -30,6 +87,8 @@ pub const Scene = struct {
     layout: Node,
     towers: Node,
     models: Node,
+    layer_info: Node,
+    grid: Node,
 
     pub fn open(a: Allocator, bytes: Text) !Scene {
         var raw: Text = undefined;
@@ -49,19 +108,37 @@ pub const Scene = struct {
             } else return error.MissingLane;
         }
         var width: f64 = 100;
-        for (paths) |p| try extent(&width, p.get("points"));
+        const bounds = try areaBounds(a, &layout, catalog);
+        if (bounds == null) for (paths) |p| try extent(&width, p.get("points"));
         const stats = try info.need("stats");
         var towers = out.object();
-        for (try info.items("items")) |item| {
+        const items = try info.items("items");
+        if (items.len != catalog.data.shop.len) return error.MismatchedShop;
+        for (items, catalog.data.shop) |item, shop| {
             const tower = try item.str("tower");
             const sites = info.get("grid").get(tower);
-            try extent(&width, sites);
+            if (bounds == null) try extent(&width, sites);
             var offer = try out.copy(a, item);
             const model = stats.get(try item.str("model"));
             if (model.exists()) try out.update(a, &offer, model);
+            if (!common.eq(tower, shop.name)) return error.MismatchedShop;
+            const category: Text = switch (shop.category) {
+                1 => "Primary",
+                2 => "Military",
+                4 => "Magic",
+                8 => "Support",
+                16 => "Hero",
+                else => if (try item.flag("hero")) "Hero" else "Tower",
+            };
+            try out.extend(a, &offer, .{
+                .shape = .{ .radius = shop.shape.radius, .width = shop.shape.width, .height = shop.shape.height },
+                .category = category,
+                .land = shop.land,
+                .water = shop.water,
+            });
             try out.put(a, &towers, tower, offer);
         }
-        try out.put(a, &layout, "bounds", [4]f64{ -width, -width * 0.7, width, width * 0.7 });
+        try out.put(a, &layout, "bounds", bounds orelse Bounds{ -width, -width * 0.7, width, width * 0.7 });
         return .{
             .catalog = catalog,
             .meta = meta,
@@ -69,12 +146,18 @@ pub const Scene = struct {
             .layout = layout,
             .towers = towers,
             .models = stats,
+            .layer_info = try layers(a, catalog),
+            .grid = info.get("sites"),
             .name = try std.fmt.allocPrint(a, "{s} · {s}", .{ try meta.str("map"), try meta.str("patch") }),
         };
     }
 
     pub fn render(scene: *const Scene, a: Allocator, request: Node, w: *std.Io.Writer) !void {
-        if (request.v != .object or try request.value(usize, "scenario", 0) != 0) return error.UnknownScenario;
+        return scene.renderWithScenarios(a, request, 0, &.{scene.name}, w);
+    }
+
+    pub fn renderWithScenarios(scene: *const Scene, a: Allocator, request: Node, scenario: usize, scenarios: []const Text, w: *std.Io.Writer) !void {
+        if (request.v != .object or try request.value(usize, "scenario", scenario) != scenario) return error.UnknownScenario;
         const source = request.get("trace");
         const native = source.has("snapshot");
         const data = &scene.catalog.data;
@@ -99,7 +182,7 @@ pub const Scene = struct {
         var film = Film{ .a = a, .m = m, .lanes = scene.lanes };
         defer film.deinit();
         try film.begin();
-        const initial = try summary(a, m);
+        const initial = try summary(&film);
         var steps = out.array(a);
         if (!source.exists()) {
             while (true) {
@@ -130,21 +213,67 @@ pub const Scene = struct {
             .frames = film.frames.items,
             .ends = film.ends.items,
             .stride = film.stride,
-            .scenario = 0,
-            .scenarios = [1]Text{scene.name},
+            .scenario = scenario,
+            .scenarios = scenarios,
             .layout = scene.layout.v,
+            .mapStates = film.map_states.items,
             .towers = scene.towers.v,
             .models = scene.models.v,
+            .layers = scene.layer_info.v,
             .waves = data.end,
             .previewEnd = data.start + data.rounds.len - 1,
         }, .{ .emit_null_optional_fields = false }, w);
     }
 };
 
-fn summary(a: Allocator, m: *sim.Match) !Node {
-    // The next observation invalidates the engine's borrowed bytes.
+fn vertices(a: Allocator, ring: @import("../core/track.zig").Ring) !Node {
+    var points = out.array(a);
+    for (ring.edges) |edge| try out.add(a, &points, [2]f32{ edge[0], edge[1] });
+    return points;
+}
+
+pub fn mapState(a: Allocator, m: *sim.Match, state: Node) !?Node {
+    const spec = &m.data().maps;
+    if (spec.obstacles.len + spec.controls.len + spec.events.len + spec.motions.len == 0) return null;
+    var snapshot = try common.subset(a, state, &.{ "obstacles", "gizmos" });
+    if (m.maps.dynamic()) {
+        var patches = out.array(a);
+        for (spec.order, 0..) |index, source| {
+            const mode = m.maps.modes[index];
+            const moving = m.maps.motion.polygons.len > 0 and m.maps.motion.polygons[index] != null;
+            if (!moving and mode != .converted and (mode == .original) == spec.regions[index].enabled) continue;
+            var patch = try out.node(a, .{ .index = source, .isDisabled = mode == .hidden });
+            if (mode == .converted) {
+                const s = m.maps.surfaces[index];
+                const kind: Text = if (s.land) "land" else if (s.water) "water" else if (s.shallow) "shallowWater" else "unplaceable";
+                try out.put(a, &patch, "type", kind);
+            }
+            if (moving and mode != .hidden) {
+                const area = m.maps.areas[index];
+                var holes = out.array(a);
+                for (area.holes) |hole| try out.add(a, &holes, try vertices(a, hole));
+                try out.extend(a, &patch, .{ .points = try vertices(a, area.outer), .holes = holes });
+            }
+            try out.add(a, &patches, patch);
+        }
+        var blockers = out.array(a);
+        for (m.data().setup.terrain.circles) |c| try out.add(a, &blockers, .{ .x = c[0], .y = c[1], .radius = c[3] });
+        try out.extend(a, &snapshot, .{ .patches = patches, .blockers = blockers });
+    }
+    return snapshot;
+}
+
+// Keep changing map details beside the film, outside the verified trace.
+// Like tower summaries, each snapshot is indexed by completed decision.
+fn summary(film: *Film) !Node {
+    const a = film.a;
+    const m = film.m;
     const bytes = try a.dupe(u8, try observe.state(m));
-    return common.summary(a, try Node.parse(a, bytes));
+    const state = try Node.parse(a, bytes);
+    if (try mapState(a, m, state)) |snapshot| {
+        try film.map_states.append(a, snapshot.v);
+    }
+    return common.summary(a, state);
 }
 
 fn encoded(a: Allocator, q: Decision) !Node {
@@ -155,7 +284,7 @@ fn append(film: *Film, steps: *Node, action: Node, policy: Node, stop: ?u32, exp
     if ((try steps.list()).len >= max_steps) return error.TooManyDecisions;
     const decision = try Decision.parse(action);
     try film.step(try decision.action(film.m.data()), stop);
-    const after = try summary(film.a, film.m);
+    const after = try summary(film);
     if (expected.exists() and !common.equal(expected, after)) return error.ReplayMismatch;
     var row = try out.node(film.a, .{ .action = action, .after = after });
     if (policy.exists()) try out.put(film.a, &row, "policy", policy);

@@ -52,8 +52,8 @@ const Sample = struct {
     shield: f64,
     cash: f64,
     active: bool,
-    units: [][4]f64,
-    projectiles: [][2]f64,
+    units: [][7]f64,
+    projectiles: [][4]f64,
     shots: [0]u32 = .{},
     shop: ?Shop = null,
 
@@ -69,14 +69,29 @@ const Sample = struct {
     fn read(film: *Film) !Sample {
         const m = film.m;
         const f = try observe.Frame.read(m, true);
-        const units = try heap.alloc([4]f64, f.bloon_count);
+        const units = try heap.alloc([7]f64, f.bloon_count);
         errdefer heap.free(units);
-        for (units, f.bloons[0..f.bloon_count]) |*unit, enemy| unit.* = .{
-            coordinate(enemy.pos.x), coordinate(enemy.pos.y), @floatFromInt(enemy.hp), @floatFromInt(film.lanes[enemy.path]),
-        };
-        const projectiles = try heap.alloc([2]f64, f.shot_count);
+        // Frame.read preserves actor order. Read round-scaled health and
+        // heading here without changing the observer ABI or trace summaries.
+        for (units, f.bloons[0..f.bloon_count], 0..) |*unit, enemy, i| {
+            const world = &m.world.?;
+            const actor = &world.bloons.items[i];
+            const layer = &world.data.layers[enemy.layer];
+            const heading = if (layer.circles.len != 0) actor.rotation else if (layer.moab or layer.is_boss) world.data.paths[enemy.path].heading(enemy.distance) else 90;
+            unit.* = .{
+                coordinate(enemy.pos.x),               coordinate(enemy.pos.y),    @floatFromInt(enemy.hp),
+                @floatFromInt(film.lanes[enemy.path]), @floatFromInt(enemy.layer), @floatFromInt(layer.hp),
+                coordinate(90 - heading),
+            };
+        }
+        const projectiles = try heap.alloc([4]f64, f.shot_count);
         errdefer heap.free(projectiles);
-        for (projectiles, f.shots[0..f.shot_count]) |*point, shot| point.* = .{ coordinate(shot.pos.x), coordinate(shot.pos.y) };
+        for (projectiles, f.shots[0..f.shot_count], 0..) |*point, shot, i| {
+            // Stationary economy pickups follow the moving projectiles.
+            const shots = m.world.?.shots.items;
+            const angle = if (i < shots.len) 90 - shots[i].dir.rotation() else 0;
+            point.* = .{ coordinate(shot.pos.x), coordinate(shot.pos.y), @floatFromInt(shot.owner), coordinate(angle) };
+        }
         return .{
             .tick = f.tick,
             .wave = f.round,
@@ -96,6 +111,7 @@ pub const Film = struct {
     m: *match.Match,
     lanes: []const usize,
     frames: std.ArrayList(Sample) = .empty,
+    map_states: std.ArrayList(std.json.Value) = .empty,
     ends: std.ArrayList(usize) = .empty,
     stride: u32 = 1,
     samples: usize = 0,

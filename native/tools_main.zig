@@ -18,7 +18,8 @@ const usage =
     \\popcount-tools parity LEDGER.json [CACHE_ROOT]
     \\popcount-tools decompile [--namespace NAME] [--out DIR] [--show|--list|--annotate|--prepare|--usage]
     \\                  [--dump DIR] [--game DIR] [--ghidra DIR] [--java DIR] NAME...|--all
-    \\popcount-tools view CATALOG [TRACE] [--port N | --out FILE]
+    \\popcount-tools view CATALOG|DIR [TRACE] [--dir DIR] [--port N | --out FILE]
+    \\popcount-tools custom-map BASE.pcat CUSTOM.json OUT.pcat [--code CODE] [--name NAME] [--base-terrain land|water]
     \\
 ;
 pub fn main(init: std.process.Init) !void {
@@ -29,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
     const c = common.Context{ .a = a, .io = init.io, .w = &output.interface, .env = init.environ_map };
     defer c.w.flush() catch {};
     if (args.len == 1 or common.eq(args[1], "--help")) return c.w.writeAll(usage);
-    const command = std.meta.stringToEnum(enum { audit, state, @"bind-map", capture, live, headless, symbols, decompile, parity, view }, args[1]) orelse return error.UnknownCommand;
+    const command = std.meta.stringToEnum(enum { audit, state, @"bind-map", capture, live, headless, symbols, decompile, parity, view, @"custom-map" }, args[1]) orelse return error.UnknownCommand;
     switch (command) {
         .state => {
             if (args.len != 2) return error.InvalidArguments;
@@ -43,6 +44,7 @@ pub fn main(init: std.process.Init) !void {
         .symbols => try @import("bridge/symbols.zig").run(c, args[2..]),
         .headless => try @import("bridge/headless.zig").run(c, args[2..]),
         .view => try @import("bridge/view.zig").run(c, args[2..]),
+        .@"custom-map" => try @import("bridge/custom_map.zig").run(c, args[2..]),
         .audit => try @import("bridge/audit.zig").run(c, args[2..]),
     }
     try c.w.flush();

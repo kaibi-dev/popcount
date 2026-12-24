@@ -36,3 +36,16 @@ $game = (Get-Content -Raw btd6_engine_dump/dump-info.json | ConvertFrom-Json).in
 & $pc schema btd6_engine_dump $game runs/model.layout
 & $pc assemble runs/model.layout $game Cubism runs/cubism.pcat --seed 42 --hero Quincy
 ```
+
+### Live Browser Simulator & Maplist Importer
+
+```bash
+# Play or replay any catalog(s) in runs/ with the top-bar map switcher
+./zig-out/popcount-tools view runs --port 8999
+
+# Browse BTD6 Maplist and import custom map share codes offline (no game launch)
+python3 tools/maplist.py list --limit 25
+python3 tools/maplist.py fetch ZFGLPDU --out-dir runs
+```
+
+See [Local Tools](TOOLS.md#live-browser-play--offline-replay) for full keyboard shortcuts, 24-op live controls, and custom map options.

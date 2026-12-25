@@ -281,8 +281,15 @@ def train(args: argparse.Namespace) -> None:
                     pg2 = -mb_adv * ratio.clamp(1.0 - args.clip_coef, 1.0 + args.clip_coef)
                     pg_loss = torch.max(pg1, pg2).mean()
                     v_loss = F.smooth_l1_loss(out.value, mb_ret)
-                    ent = out.entropy.mean()
-                    loss = pg_loss + args.vf_coef * v_loss - args.ent_coef * ent
+                    op_ent = out.entropy.mean()
+                    # Un-diluted sub-head entropy (averaged ONLY over active PLACE/UPGRADE/ABILITY steps!)
+                    sub_ent = (
+                        out.sub_entropy[out.sub_active].mean()
+                        if out.sub_active.any()
+                        else op_ent.new_zeros(())
+                    )
+                    ent = op_ent + sub_ent
+                    loss = pg_loss + args.vf_coef * v_loss - args.ent_coef * op_ent - (args.ent_coef * 1.5) * sub_ent
 
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -293,7 +300,7 @@ def train(args: argparse.Namespace) -> None:
                     v_losses.append(float(v_loss.item()))
                     entropies.append(float(ent.item()))
                     approx_kls.append(mb_kl)
-                    del out, mb_obs, log_ratio, ratio, loss, pg_loss, v_loss, ent
+                    del out, mb_obs, log_ratio, ratio, loss, pg_loss, v_loss, ent, op_ent, sub_ent
                     if args.target_kl > 0.0 and len(approx_kls) >= 16 and float(np.mean(approx_kls[-16:])) > args.target_kl:
                         kl_stop = True
                         break
@@ -301,6 +308,8 @@ def train(args: argparse.Namespace) -> None:
                     kl_stop = True
 
             opt_dt = time.perf_counter() - opt_t0
+            if device.type == "cuda" and update % 10 == 0:
+                torch.cuda.empty_cache()
             sps = B / max(1e-6, rollout_dt + opt_dt)
 
             if update % args.log_every == 0 or update == 1:
@@ -416,7 +425,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--clip-coef", type=float, default=0.2)
     p.add_argument("--target-kl", type=float, default=0.03, help="Early-stop PPO update if 16-mb running KL exceeds threshold")
     p.add_argument("--vf-coef", type=float, default=0.5)
-    p.add_argument("--ent-coef", type=float, default=0.006)
+    p.add_argument("--ent-coef", type=float, default=0.015)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--spatial-ch", type=int, default=32)

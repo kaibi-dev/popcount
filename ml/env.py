@@ -600,7 +600,7 @@ class PopcountLCCEnv:
                 if entry is not None:
                     act = entry
                     meta.micro_actions += 1
-                    action_costs[env_i] = 0.0003
+                    action_costs[env_i] = 0.002
                     meta.zero_tick_streak += 1
                 else:
                     ticks = 6 if active else 0
@@ -628,7 +628,7 @@ class PopcountLCCEnv:
                     x, y = cell_to_world(cell, dx, dy)
                     act = PcAction(op=base_act.op, shop=PC_HOLD, id=base_act.id, path=PC_HOLD, x=x, y=y, points=1)
                     meta.micro_actions += 1
-                    action_costs[env_i] = 0.0003
+                    action_costs[env_i] = 0.002
                     meta.zero_tick_streak += 1
                 else:
                     ticks = 6 if active else 0

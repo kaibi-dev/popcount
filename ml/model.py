@@ -108,7 +108,9 @@ class ActionOutput:
     cell: torch.Tensor          # [B] int64
     offset: torch.Tensor        # [B, 2] float32 in [-2, 2]
     log_prob: torch.Tensor      # [B] float32
-    entropy: torch.Tensor       # [B] float32
+    entropy: torch.Tensor       # [B] float32 (op normalized entropy)
+    sub_entropy: torch.Tensor   # [B] float32 (active sub-head normalized entropy)
+    sub_active: torch.Tensor    # [B] bool (whether a sub-head was active)
     value: torch.Tensor         # [B] float32
 
 
@@ -246,7 +248,9 @@ class PopcountAgent(nn.Module):
         else:
             op = given_op
         log_prob = op_dist.log_prob(op)
-        entropy = op_dist.entropy() / math.log(NUM_OPS)
+        op_entropy = op_dist.entropy() / math.log(NUM_OPS)
+        sub_entropy = torch.zeros(B, dtype=torch.float32, device=device)
+        sub_active = torch.zeros(B, dtype=torch.bool, device=device)
 
         # Precompute sub-arg distributions
         shop_dist = masked_categorical(self._pair_logits(self.shop_head, ctx, enc["shop"]).squeeze(-1), obs["shop_mask"])
@@ -266,7 +270,7 @@ class PopcountAgent(nn.Module):
         sub_arg = torch.zeros(B, dtype=torch.long, device=device) if given_sub_arg is None else given_sub_arg.clone()
 
         def apply_branch(op_code: int, dist: Categorical) -> None:
-            nonlocal log_prob, entropy
+            nonlocal log_prob, sub_entropy, sub_active
             mask = op == op_code
             if not mask.any():
                 return
@@ -276,7 +280,8 @@ class PopcountAgent(nn.Module):
             lp = dist.log_prob(sub_arg.clamp(0, dist.probs.shape[-1] - 1))
             norm_ent = dist.entropy() / math.log(max(2, dist.probs.shape[-1]))
             log_prob = torch.where(mask, log_prob + lp, log_prob)
-            entropy = torch.where(mask, entropy + 0.35 * norm_ent, entropy)
+            sub_entropy = torch.where(mask, norm_ent, sub_entropy)
+            sub_active = sub_active | mask
 
         apply_branch(AgentOp.PLACE, shop_dist)
         apply_branch(AgentOp.UPGRADE, upg_dist)
@@ -327,7 +332,7 @@ class PopcountAgent(nn.Module):
                 cell = torch.where(needs_spatial, c_sample, cell)
             norm_cell_ent = cell_dist.entropy() / math.log(PC_GRID_CELLS)
             log_prob = torch.where(needs_spatial, log_prob + cell_dist.log_prob(cell), log_prob)
-            entropy = torch.where(needs_spatial, entropy + 0.20 * norm_cell_ent, entropy)
+            sub_entropy = torch.where(needs_spatial, sub_entropy + 0.25 * norm_cell_ent, sub_entropy)
 
             # Sub-cell continuous offset (dx, dy) in [-2, 2]
             gy = (cell // PC_GRID_W).clamp(0, PC_GRID_H - 1)
@@ -340,9 +345,7 @@ class PopcountAgent(nn.Module):
                 off_sample = mean if deterministic else off_dist.sample().clamp(-2.0, 2.0)
                 offset = torch.where(needs_spatial.unsqueeze(-1), off_sample, offset)
             off_lp = off_dist.log_prob(offset.float()).sum(dim=-1)
-            off_ent = off_dist.entropy().mean(dim=-1)
             log_prob = torch.where(needs_spatial, log_prob + off_lp, log_prob)
-            entropy = torch.where(needs_spatial, entropy + 0.03 * off_ent, entropy)
 
         return (
             ActionOutput(
@@ -351,7 +354,9 @@ class PopcountAgent(nn.Module):
                 cell=cell,
                 offset=offset,
                 log_prob=log_prob.float(),
-                entropy=entropy.float(),
+                entropy=op_entropy.float(),
+                sub_entropy=sub_entropy.float(),
+                sub_active=sub_active,
                 value=enc["value"].float(),
             ),
             place_mask_out,

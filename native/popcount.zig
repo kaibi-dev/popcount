@@ -63,6 +63,7 @@ export fn pc_env_actions(m: *Match, all: bool, bytes: *[*]const u8, length: *usi
 const decisions = @import("actions/decisions.zig");
 const Batch = decisions.Batch;
 const tactical = @import("offline/tactical.zig");
+const raster = @import("offline/raster.zig");
 
 export fn pc_env_tactical(m: *Match, opts: ?*const tactical.Options, result: *tactical.View) ?[*:0]const u8 {
     const config = tactical.Options.config(opts) catch |err| return @errorName(err);
@@ -111,6 +112,62 @@ export fn pc_batch_tactical_views(b: *const Batch) ?[*]const tactical.View {
 
 export fn pc_batch_step_timed(b: *Batch, indices: [*]const u32, ticks: [*]const u32, count: usize, until_idle: bool) ?[*:0]const u8 {
     b.stepTimed(indices[0..count], ticks[0..count], until_idle) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_step_actions(b: *Batch, actions: [*]const match.Action, ticks: [*]const u32, count: usize, until_idle: bool) ?[*:0]const u8 {
+    b.stepActions(actions[0..count], ticks[0..count], until_idle) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_fork_lane(b: *const Batch, lane: usize, result: **Match) ?[*:0]const u8 {
+    if (lane >= b.matches.len) return @errorName(error.InvalidLane);
+    if (b.errors[lane]) |err| return @errorName(err);
+    result.* = b.matches[lane].fork() catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_site(b: *const Batch, lane: usize, shop: u32, x: f32, y: f32, exclude: i64, price: *f32) bool {
+    if (lane >= b.matches.len or b.errors[lane] != null) return false;
+    return pc_env_site(b.matches[lane], shop, x, y, exclude, price);
+}
+
+export fn pc_env_static_raster(m: *const Match, out: [*]f32, length: usize) ?[*:0]const u8 {
+    raster.fillStatic(m, out[0..length]) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_dynamic_raster(m: *const Match, out: [*]f32, length: usize) ?[*:0]const u8 {
+    raster.fillDynamic(m, out[0..length]) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_env_site_mask(m: *const Match, shop: u32, mask: [*]u8, prices: ?[*]f32, length: usize) ?[*:0]const u8 {
+    raster.fillSiteMask(m, shop, mask[0..length], if (prices) |p| p[0..length] else null) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_static_raster(b: *const Batch, lane: usize, out: [*]f32, length: usize) ?[*:0]const u8 {
+    if (lane >= b.matches.len) return @errorName(error.InvalidLane);
+    if (b.errors[lane]) |err| return @errorName(err);
+    raster.fillStatic(b.matches[lane], out[0..length]) catch |err| return @errorName(err);
+    return null;
+}
+
+export fn pc_batch_dynamic_raster(b: *const Batch, out: [*]f32, length: usize) ?[*:0]const u8 {
+    const stride = raster.dynamic_len;
+    if (length != b.matches.len * stride) return @errorName(error.InvalidBufferLength);
+    for (b.matches, b.errors, 0..) |m, err, i| {
+        if (err) |e| return @errorName(e);
+        raster.fillDynamic(m, out[i * stride ..][0..stride]) catch |e| return @errorName(e);
+    }
+    return null;
+}
+
+export fn pc_batch_site_mask(b: *const Batch, lane: usize, shop: u32, mask: [*]u8, prices: ?[*]f32, length: usize) ?[*:0]const u8 {
+    if (lane >= b.matches.len) return @errorName(error.InvalidLane);
+    if (b.errors[lane]) |err| return @errorName(err);
+    raster.fillSiteMask(b.matches[lane], shop, mask[0..length], if (prices) |p| p[0..length] else null) catch |err| return @errorName(err);
     return null;
 }
 

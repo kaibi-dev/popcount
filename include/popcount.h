@@ -237,6 +237,29 @@ const pc_tactical_view *pc_batch_tactical_views(const pc_batch *);
 const char *pc_batch_step_timed(pc_batch *, const uint32_t *indices,
                                 const uint32_t *ticks, size_t count, bool until_idle);
 
+/* Continuous action batch stepping and spatial rasterization (ABI 4 extension).
+ * Grid covers [-150, 150] x [-116, 116] at 4x4 spacing (75x58 = 4350 cells),
+ * laid out CHW row-major. Set actions[lane].op = PC_HOLD to advance without acting. */
+#define PC_GRID_W 75
+#define PC_GRID_H 58
+#define PC_GRID_CELLS (PC_GRID_W * PC_GRID_H)
+#define PC_STATIC_CHANNELS 10
+#define PC_DYNAMIC_CHANNELS 8
+
+const char *pc_batch_step_actions(pc_batch *, const pc_action *actions,
+                                  const uint32_t *ticks, size_t count, bool until_idle);
+const char *pc_batch_fork_lane(const pc_batch *, size_t lane, pc_env **out);
+bool pc_batch_site(const pc_batch *, size_t lane, uint32_t shop, float x, float y,
+                   int64_t exclude, float *price);
+const char *pc_env_static_raster(const pc_env *, float *out, size_t length);
+const char *pc_env_dynamic_raster(const pc_env *, float *out, size_t length);
+const char *pc_env_site_mask(const pc_env *, uint32_t shop, uint8_t *mask,
+                             float *prices, size_t length);
+const char *pc_batch_static_raster(const pc_batch *, size_t lane, float *out, size_t length);
+const char *pc_batch_dynamic_raster(const pc_batch *, float *out, size_t length);
+const char *pc_batch_site_mask(const pc_batch *, size_t lane, uint32_t shop,
+                               uint8_t *mask, float *prices, size_t length);
+
 #ifdef __cplusplus
 }
 #endif

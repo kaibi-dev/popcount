@@ -344,6 +344,27 @@ pub const Batch = struct {
         try b.dispatch(indices, ticks, until_idle);
     }
 
+    pub fn stepActions(b: *Batch, actions: []const sim.Action, ticks: []const u32, until_idle: bool) !void {
+        if (b.tactical == null) return error.TacticalBatchRequired;
+        if (actions.len != b.matches.len or ticks.len != b.matches.len) return error.InvalidBatchSize;
+        const op_count = @typeInfo(sim.Op).@"enum".field_names.len;
+        var active: usize = 0;
+        for (actions, ticks, b.errors, 0..) |act, n, err, i| {
+            if (err != null) return error.ResetRequired;
+            if (act.op != none and act.op >= op_count) return error.InvalidChoice;
+            if (n > model.max_frames or n > 0x7fffffff - b.matches[i].tick) return error.ClockLimit;
+            active += @intFromBool(act.op != none or n != 0);
+        }
+        if (active == 0) return;
+        var work = Work{ .batch = b, .actions = actions, .ticks = ticks, .until_idle = until_idle };
+        if (active > 1 and b.workers != null) {
+            b.workers.?.dispatch(&work, active);
+        } else {
+            for (0..actions.len) |i| work.lane(i);
+        }
+        for (b.errors) |failure| if (failure) |err| return err;
+    }
+
     fn dispatch(b: *Batch, indices: []const u32, ticks: ?[]const u32, until_idle: bool) !void {
         if (indices.len != b.matches.len) return error.InvalidBatchSize;
         var active: usize = 0;
@@ -368,19 +389,36 @@ pub const Batch = struct {
 
     const Work = struct {
         batch: *Batch,
-        indices: []const u32,
-        ticks: ?[]const u32,
-        until_idle: bool,
+        indices: ?[]const u32 = null,
+        actions: ?[]const sim.Action = null,
+        ticks: ?[]const u32 = null,
+        until_idle: bool = true,
         // Keep claims off the cache line shared by every reader of Work.
         next: std.atomic.Value(usize) align(64) = .init(0),
 
         fn lane(w: *Work, i: usize) void {
-            const index = w.indices[i];
             const n = if (w.ticks) |ns| ns[i] else 0;
+            if (w.actions) |acts| {
+                const act = acts[i];
+                if (act.op == none and n == 0) return;
+                w.advanceAction(i, act, n) catch |err| {
+                    w.batch.errors[i] = err;
+                };
+                return;
+            }
+            const index = w.indices.?[i];
             if (index == none and n == 0) return;
             w.advance(i, index, n) catch |err| {
                 w.batch.errors[i] = err;
             };
+        }
+
+        fn advanceAction(w: *Work, i: usize, act: sim.Action, n: u32) !void {
+            const b = w.batch;
+            const m = b.matches[i];
+            if (act.op != none) try m.apply(act);
+            if (n != 0) try m.advance(n, w.until_idle);
+            try b.observe(i);
         }
 
         fn advance(w: *Work, i: usize, index: u32, n: u32) !void {
@@ -396,9 +434,10 @@ pub const Batch = struct {
         }
 
         pub fn run(w: *Work) void {
+            const count = w.batch.matches.len;
             while (true) {
                 const i = w.next.fetchAdd(1, .monotonic);
-                if (i >= w.indices.len) return;
+                if (i >= count) return;
                 w.lane(i);
             }
         }

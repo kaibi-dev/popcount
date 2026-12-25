@@ -1,0 +1,351 @@
+"""Budget-Conditioned PPO trainer for Popcount Least-Cash CHIMPS + Optimal Micro."""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+from .env import (
+    ABILITY_DIM,
+    GLOBAL_DIM,
+    GROUP_DIM,
+    MAX_ABILITIES,
+    MAX_GROUPS,
+    MAX_SHOP,
+    MAX_TOWERS,
+    NUM_OPS,
+    PopcountLCCEnv,
+    SHOP_DIM,
+    TOWER_DIM,
+)
+from .model import GRID_IN_CHANNELS, PopcountAgent
+from .popcount_ffi import PC_GRID_CELLS, PC_GRID_H, PC_GRID_W
+
+
+def obs_to_torch(obs: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
+    return {k: torch.from_numpy(v).to(device, non_blocking=True) for k, v in obs.items()}
+
+
+def slice_obs(buf: dict[str, np.ndarray], idx: np.ndarray, device: torch.device) -> dict[str, torch.Tensor]:
+    return {k: torch.from_numpy(v[idx]).to(device, non_blocking=True) for k, v in buf.items()}
+
+
+def select_device(requested: str) -> torch.device:
+    if requested != "auto":
+        return torch.device(requested)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def expand_catalogs(patterns: list[str]) -> list[Path]:
+    paths: list[Path] = []
+    for pat in patterns:
+        matches = sorted(glob.glob(pat))
+        if matches:
+            paths.extend(Path(m) for m in matches)
+        else:
+            p = Path(pat)
+            if p.is_file():
+                paths.append(p)
+    unique = list(dict.fromkeys(p.resolve() for p in paths))
+    if not unique:
+        raise FileNotFoundError(f"No .pcat catalogs matched: {patterns}")
+    return unique
+
+
+def train(args: argparse.Namespace) -> None:
+    device = select_device(args.device)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    catalog_paths = expand_catalogs(args.catalogs)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    trace_dir = out_dir / "best_traces"
+    trace_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[popcount-ml] device={device} catalogs={len(catalog_paths)} lanes/map={args.lanes_per_map} "
+          f"jobs/batch={args.jobs} target_round={args.target_round} budget={args.budget:.0f}")
+    for p in catalog_paths:
+        print(f"  - {p.name}")
+
+    env = PopcountLCCEnv(
+        catalog_paths=catalog_paths,
+        lanes_per_catalog=args.lanes_per_map,
+        jobs_per_batch=args.jobs,
+        target_round=args.target_round,
+        initial_budget=args.budget,
+        spend_penalty=args.spend_penalty,
+        record_traces=True,
+        seed=args.seed,
+    )
+    N = env.num_envs
+    T = args.rollout_steps
+
+    agent = PopcountAgent(d_model=args.d_model, spatial_ch=args.spatial_ch, n_layers=args.n_layers).to(device)
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location=device, weights_only=True)
+        agent.load_state_dict(ckpt["model"])
+        print(f"[popcount-ml] resumed from {args.resume}")
+
+    n_params = sum(p.numel() for p in agent.parameters())
+    print(f"[popcount-ml] PopcountAgent params={n_params:,} total_envs={N} batch={T * N}")
+
+    optimizer = torch.optim.AdamW(agent.parameters(), lr=args.lr, eps=1e-5, weight_decay=1e-4)
+
+    # Pre-allocate rollout buffers on host RAM (pin-friendly contiguous numpy arrays)
+    obs_buf = {
+        "grid": np.empty((T, N, GRID_IN_CHANNELS, PC_GRID_H, PC_GRID_W), dtype=np.float32),
+        "globals": np.empty((T, N, GLOBAL_DIM), dtype=np.float32),
+        "towers": np.empty((T, N, MAX_TOWERS, TOWER_DIM), dtype=np.float32),
+        "tower_mask": np.empty((T, N, MAX_TOWERS), dtype=bool),
+        "shop": np.empty((T, N, MAX_SHOP, SHOP_DIM), dtype=np.float32),
+        "shop_mask": np.empty((T, N, MAX_SHOP), dtype=bool),
+        "abilities": np.empty((T, N, MAX_ABILITIES, ABILITY_DIM), dtype=np.float32),
+        "ability_mask": np.empty((T, N, MAX_ABILITIES), dtype=bool),
+        "groups": np.empty((T, N, MAX_GROUPS, GROUP_DIM), dtype=np.float32),
+        "group_mask": np.empty((T, N, MAX_GROUPS), dtype=bool),
+        "op_mask": np.empty((T, N, NUM_OPS), dtype=bool),
+        "upgrade_mask": np.empty((T, N, MAX_TOWERS * 3), dtype=bool),
+        "target_mask": np.empty((T, N, MAX_TOWERS * 2), dtype=bool),
+        "aim_mask": np.empty((T, N, MAX_TOWERS), dtype=bool),
+        "hero_mask": np.empty((T, N, MAX_TOWERS), dtype=bool),
+        "remove_mask": np.empty((T, N, MAX_TOWERS), dtype=bool),
+    }
+    act_op = np.empty((T, N), dtype=np.int64)
+    act_arg = np.empty((T, N), dtype=np.int64)
+    act_cell = np.empty((T, N), dtype=np.int64)
+    act_off = np.empty((T, N, 2), dtype=np.float32)
+    act_pm = np.ones((T, N, PC_GRID_CELLS), dtype=bool)
+    logprobs = np.empty((T, N), dtype=np.float32)
+    values = np.empty((T, N), dtype=np.float32)
+    rewards = np.empty((T, N), dtype=np.float32)
+    dones = np.empty((T, N), dtype=bool)
+
+    obs = env.observe()
+    best_lcc: dict[str, float] = {}
+    recent_episodes: list[dict[str, Any]] = []
+    global_steps = 0
+    t0 = time.perf_counter()
+
+    try:
+        for update in range(1, args.updates + 1):
+            rollout_t0 = time.perf_counter()
+            agent.eval()
+            for step in range(T):
+                for k in obs_buf:
+                    obs_buf[k][step] = obs[k]
+
+                with torch.no_grad():
+                    obs_t = obs_to_torch(obs, device)
+                    out, pm_t = agent.act_or_evaluate(obs_t, env=env)
+
+                op_np = out.op.cpu().numpy()
+                arg_np = out.sub_arg.cpu().numpy()
+                cell_np = out.cell.cpu().numpy()
+                off_np = out.offset.cpu().numpy()
+
+                act_op[step] = op_np
+                act_arg[step] = arg_np
+                act_cell[step] = cell_np
+                act_off[step] = off_np
+                if pm_t is not None:
+                    act_pm[step] = pm_t.cpu().numpy()
+                else:
+                    act_pm[step].fill(True)
+                logprobs[step] = out.log_prob.cpu().numpy()
+                values[step] = out.value.cpu().numpy()
+
+                obs, rew, done, infos = env.step(op_np, arg_np, cell_np, off_np)
+                rewards[step] = rew
+                dones[step] = done
+                global_steps += N
+
+                for info in infos:
+                    if not info:
+                        continue
+                    recent_episodes.append(info)
+                    if len(recent_episodes) > 128:
+                        recent_episodes.pop(0)
+                    if info["victory"]:
+                        mname = info["map"]
+                        spent = info["total_spent"]
+                        if mname not in best_lcc or spent < best_lcc[mname]:
+                            best_lcc[mname] = spent
+                            if info.get("trace") is not None:
+                                safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in mname)
+                                tr_path = trace_dir / f"{safe}-R{args.target_round}-${int(spent)}.json"
+                                info["trace"].save_json(tr_path)
+
+            with torch.no_grad():
+                next_val = agent.encode(obs_to_torch(obs, device))["value"].cpu().numpy()
+
+            # Compute GAE advantages
+            adv = np.zeros((T, N), dtype=np.float32)
+            last_gae = np.zeros(N, dtype=np.float32)
+            for t in reversed(range(T)):
+                next_nonterm = 1.0 - dones[t].astype(np.float32)
+                nv = next_val if t == T - 1 else values[t + 1]
+                delta = rewards[t] + args.gamma * nv * next_nonterm - values[t]
+                last_gae = delta + args.gamma * args.gae_lambda * next_nonterm * last_gae
+                adv[t] = last_gae
+            returns = adv + values
+
+            rollout_dt = time.perf_counter() - rollout_t0
+
+            # Flatten [T, N, ...] -> [T*N, ...]
+            B = T * N
+            flat_obs = {k: v.reshape(B, *v.shape[2:]) for k, v in obs_buf.items()}
+            flat_op = act_op.reshape(B)
+            flat_arg = act_arg.reshape(B)
+            flat_cell = act_cell.reshape(B)
+            flat_off = act_off.reshape(B, 2)
+            flat_pm = act_pm.reshape(B, PC_GRID_CELLS)
+            flat_lp = logprobs.reshape(B)
+            flat_adv = adv.reshape(B)
+            flat_ret = returns.reshape(B)
+            flat_adv = (flat_adv - flat_adv.mean()) / (flat_adv.std() + 1e-8)
+
+            # PPO update epochs
+            opt_t0 = time.perf_counter()
+            agent.train()
+            pg_losses, v_losses, entropies, approx_kls = [], [], [], []
+            perm = np.arange(B)
+            for _ in range(args.ppo_epochs):
+                np.random.shuffle(perm)
+                for start in range(0, B, args.minibatch_size):
+                    mb = perm[start : start + args.minibatch_size]
+                    mb_obs = slice_obs(flat_obs, mb, device)
+                    mb_op = torch.from_numpy(flat_op[mb]).to(device)
+                    mb_arg = torch.from_numpy(flat_arg[mb]).to(device)
+                    mb_cell = torch.from_numpy(flat_cell[mb]).to(device)
+                    mb_off = torch.from_numpy(flat_off[mb]).to(device)
+                    mb_pm = torch.from_numpy(flat_pm[mb]).to(device)
+                    mb_old_lp = torch.from_numpy(flat_lp[mb]).to(device)
+                    mb_adv = torch.from_numpy(flat_adv[mb]).to(device)
+                    mb_ret = torch.from_numpy(flat_ret[mb]).to(device)
+
+                    out, _ = agent.act_or_evaluate(
+                        mb_obs,
+                        given_op=mb_op,
+                        given_sub_arg=mb_arg,
+                        given_cell=mb_cell,
+                        given_offset=mb_off,
+                        given_place_mask=mb_pm,
+                    )
+                    log_ratio = (out.log_prob - mb_old_lp).clamp(-10.0, 10.0)
+                    ratio = log_ratio.exp()
+                    pg1 = -mb_adv * ratio
+                    pg2 = -mb_adv * ratio.clamp(1.0 - args.clip_coef, 1.0 + args.clip_coef)
+                    pg_loss = torch.max(pg1, pg2).mean()
+                    v_loss = 0.5 * ((out.value - mb_ret) ** 2).mean()
+                    ent = out.entropy.mean()
+                    loss = pg_loss + args.vf_coef * v_loss - args.ent_coef * ent
+
+                    optimizer.zero_grad(set_to_none=True)
+                    loss.backward()
+                    nn.utils.clip_grad_norm_(agent.parameters(), args.max_grad_norm)
+                    optimizer.step()
+
+                    pg_losses.append(float(pg_loss.item()))
+                    v_losses.append(float(v_loss.item()))
+                    entropies.append(float(ent.item()))
+                    approx_kls.append(float(((ratio - 1.0) - log_ratio).mean().item()))
+
+            opt_dt = time.perf_counter() - opt_t0
+            sps = B / max(1e-6, rollout_dt + opt_dt)
+
+            if update % args.log_every == 0 or update == 1:
+                wins = [e for e in recent_episodes if e["victory"]]
+                win_rate = len(wins) / len(recent_episodes) if recent_episodes else 0.0
+                avg_round = float(np.mean([e["final_round"] for e in recent_episodes])) if recent_episodes else 0.0
+                avg_spend = float(np.mean([e["total_spent"] for e in wins])) if wins else 0.0
+                avg_micro = float(np.mean([e["micro_actions"] for e in recent_episodes])) if recent_episodes else 0.0
+                best_str = ", ".join(f"{k}:${v:.0f}" for k, v in sorted(best_lcc.items())) or "none"
+                print(
+                    f"upd={update:4d}/{args.updates} steps={global_steps:7d} sps={sps:6.0f} "
+                    f"(roll={rollout_dt:.2f}s opt={opt_dt:.2f}s) | "
+                    f"win={win_rate*100:5.1f}% rnd={avg_round:5.1f} win$={avg_spend:7.0f} "
+                    f"micro={avg_micro:5.1f} | pg={np.mean(pg_losses):+.3f} vf={np.mean(v_losses):.3f} "
+                    f"ent={np.mean(entropies):.2f} kl={np.mean(approx_kls):.4f} | best=[{best_str}]",
+                    flush=True,
+                )
+
+            if update % args.save_every == 0 or update == args.updates:
+                ckpt_path = out_dir / f"checkpoint_{update:05d}.pt"
+                torch.save(
+                    {
+                        "update": update,
+                        "global_steps": global_steps,
+                        "model": agent.state_dict(),
+                        "optimizer": optimizer.state_dict(),
+                        "budgets": env.map_budgets,
+                        "best_lcc": best_lcc,
+                        "args": vars(args),
+                    },
+                    ckpt_path,
+                )
+                (out_dir / "latest.json").write_text(
+                    json.dumps(
+                        {
+                            "checkpoint": str(ckpt_path),
+                            "update": update,
+                            "global_steps": global_steps,
+                            "elapsed_s": round(time.perf_counter() - t0, 2),
+                            "budgets": env.map_budgets,
+                            "best_lcc": best_lcc,
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+    finally:
+        env.close()
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Train Popcount Least-Cash CHIMPS + Micro RL agent")
+    p.add_argument("--catalogs", nargs="+", required=True, help="One or more .pcat file paths or globs")
+    p.add_argument("--out-dir", default="runs/ml/exp1", help="Output directory for checkpoints and best traces")
+    p.add_argument("--target-round", type=int, default=40, help="Target victory round (e.g. 40, 63, 100)")
+    p.add_argument("--budget", type=float, default=20000.0, help="Initial target cash budget")
+    p.add_argument("--spend-penalty", type=float, default=0.04, help="Continuous spend regularizer weight")
+    p.add_argument("--lanes-per-map", type=int, default=8, help="Parallel simulation lanes per catalog")
+    p.add_argument("--jobs", type=int, default=8, help="Worker threads per C batch")
+    p.add_argument("--rollout-steps", type=int, default=128, help="Steps per env per PPO update")
+    p.add_argument("--updates", type=int, default=500, help="Total PPO updates")
+    p.add_argument("--ppo-epochs", type=int, default=4)
+    p.add_argument("--minibatch-size", type=int, default=256)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--gamma", type=float, default=0.995)
+    p.add_argument("--gae-lambda", type=float, default=0.95)
+    p.add_argument("--clip-coef", type=float, default=0.2)
+    p.add_argument("--vf-coef", type=float, default=0.5)
+    p.add_argument("--ent-coef", type=float, default=0.015)
+    p.add_argument("--max-grad-norm", type=float, default=0.5)
+    p.add_argument("--d-model", type=int, default=128)
+    p.add_argument("--spatial-ch", type=int, default=32)
+    p.add_argument("--n-layers", type=int, default=2)
+    p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "mps"])
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--resume", default="", help="Optional checkpoint path to resume from")
+    p.add_argument("--log-every", type=int, default=1)
+    p.add_argument("--save-every", type=int, default=25)
+    return p.parse_args()
+
+
+if __name__ == "__main__":
+    train(parse_args())

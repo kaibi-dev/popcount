@@ -18,6 +18,7 @@ test {
     _ = @import("towers/temple.zig");
     _ = @import("ingest/impact.zig");
     _ = @import("offline/round_program.zig");
+    _ = @import("offline/raster.zig");
     _ = @import("sim/behavior_test.zig");
     _ = @import("replay/evidence.zig");
     _ = @import("economy/economy.zig");

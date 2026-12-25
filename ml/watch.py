@@ -515,13 +515,15 @@ class WatchState:
         try:
             snap()
             cur_tick = 0
+            max_tick = max((int(d.get("tick", 0)) for d in decisions), default=0)
+            stride = max(24, max_tick // 550)
             for d in decisions:
                 target_tick = int(d.get("tick", cur_tick))
                 while target_tick > cur_tick:
-                    chunk = min(24, target_tick - cur_tick)
+                    chunk = min(stride, target_tick - cur_tick)
                     env.step(chunk, until_idle=False)
                     cur_tick += chunk
-                    if len(frames) < 900:
+                    if len(frames) < 1200:
                         snap()
                 op_id = int(d.get("op_id", Op[d["op"].upper()]))
                 act = PcAction(
@@ -538,15 +540,15 @@ class WatchState:
                     env.apply_action(act)
                 except Exception:
                     pass
-                if len(frames) < 900:
+                if len(frames) < 1200:
                     snap()
             # Finish remaining active round frames
-            for _ in range(80):
+            for _ in range(120):
                 v = env.tactical()
                 if v.core.global_.active < 0.5 or int(round(v.core.global_.phase)) != 0:
                     break
-                env.step(24, until_idle=True)
-                if len(frames) < 900:
+                env.step(stride, until_idle=True)
+                if len(frames) < 1200:
                     snap()
         finally:
             env.close()

@@ -141,9 +141,11 @@ def train(args: argparse.Namespace) -> None:
 
     obs = env.observe()
     best_lcc: dict[str, float] = {}
+    best_round_seen: dict[str, int] = {}
     recent_episodes: list[dict[str, Any]] = []
     global_steps = 0
     t0 = time.perf_counter()
+    metrics_path = out_dir / "metrics.jsonl"
 
     try:
         for update in range(1, args.updates + 1):
@@ -184,15 +186,20 @@ def train(args: argparse.Namespace) -> None:
                     recent_episodes.append(info)
                     if len(recent_episodes) > 128:
                         recent_episodes.pop(0)
+                    mname = info["map"]
+                    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in mname)
                     if info["victory"]:
-                        mname = info["map"]
                         spent = info["total_spent"]
                         if mname not in best_lcc or spent < best_lcc[mname]:
                             best_lcc[mname] = spent
                             if info.get("trace") is not None:
-                                safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in mname)
-                                tr_path = trace_dir / f"{safe}-R{args.target_round}-${int(spent)}.json"
+                                tr_path = trace_dir / f"{safe}-WIN-R{args.target_round}-${int(spent)}.json"
                                 info["trace"].save_json(tr_path)
+                    elif info["final_round"] > best_round_seen.get(mname, 0) and info["final_round"] >= 10:
+                        best_round_seen[mname] = info["final_round"]
+                        if info.get("trace") is not None:
+                            tr_path = trace_dir / f"{safe}-PROG-R{info['final_round']}-${int(info['total_spent'])}.json"
+                            info["trace"].save_json(tr_path)
 
             with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 next_val = agent.encode(obs_to_torch(obs, device))["value"].float().cpu().numpy()
@@ -280,6 +287,29 @@ def train(args: argparse.Namespace) -> None:
                 avg_spend = float(np.mean([e["total_spent"] for e in wins])) if wins else 0.0
                 avg_micro = float(np.mean([e["micro_actions"] for e in recent_episodes])) if recent_episodes else 0.0
                 best_str = ", ".join(f"{k}:${v:.0f}" for k, v in sorted(best_lcc.items())) or "none"
+                metric_row = {
+                    "ts": time.time(),
+                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                    "update": update,
+                    "total_updates": args.updates,
+                    "steps": global_steps,
+                    "sps": round(sps, 1),
+                    "rollout_s": round(rollout_dt, 3),
+                    "opt_s": round(opt_dt, 3),
+                    "win_rate": round(win_rate, 4),
+                    "avg_round": round(avg_round, 2),
+                    "avg_win_spend": round(avg_spend, 1),
+                    "avg_micro": round(avg_micro, 2),
+                    "pg_loss": round(float(np.mean(pg_losses)), 4),
+                    "vf_loss": round(float(np.mean(v_losses)), 4),
+                    "entropy": round(float(np.mean(entropies)), 3),
+                    "kl": round(float(np.mean(approx_kls)), 5),
+                    "best_lcc": {k: round(v, 1) for k, v in best_lcc.items()},
+                    "budgets": {k: round(v, 1) for k, v in env.map_budgets.items()},
+                    "target_round": args.target_round,
+                }
+                with metrics_path.open("a", encoding="utf-8") as mf:
+                    mf.write(json.dumps(metric_row) + "\n")
                 print(
                     f"upd={update:4d}/{args.updates} steps={global_steps:7d} sps={sps:6.0f} "
                     f"(roll={rollout_dt:.2f}s opt={opt_dt:.2f}s) | "

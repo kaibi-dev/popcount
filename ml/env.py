@@ -64,7 +64,16 @@ class EpisodeTrace:
     def save_json(self, path: str | Path) -> None:
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"decisions": self.decisions}, indent=2), encoding="utf-8")
+        payload = {
+            "map": self.map_name,
+            "catalog": Path(self.catalog_path).name,
+            "seed": int(self.seed),
+            "total_spent": round(float(self.total_spent), 2),
+            "final_round": int(self.final_round),
+            "victory": bool(self.victory),
+            "decisions": self.decisions,
+        }
+        out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 @dataclass
@@ -96,20 +105,25 @@ def _action_to_trace_dict(catalog: Catalog, act: PcAction, round_num: int, tick:
     if act.op == PC_HOLD:
         return None
     op = Op(act.op)
-    d: dict[str, Any] = {"op": op.name.lower(), "round": int(round_num), "tick": int(tick)}
+    d: dict[str, Any] = {
+        "op": op.name.lower(),
+        "op_id": int(act.op),
+        "round": int(round_num),
+        "tick": int(tick),
+    }
     if op == Op.PLACE:
         name = catalog.shop_names[act.shop] if act.shop < len(catalog.shop_names) else str(act.shop)
-        d.update({"tower": name, "x": round(float(act.x), 3), "y": round(float(act.y), 3)})
+        d.update({"shop": int(act.shop), "tower": name, "x": round(float(act.x), 3), "y": round(float(act.y), 3), "points": 1})
     elif op == Op.UPGRADE:
         d.update({"id": int(act.id), "path": int(act.path)})
     elif op == Op.TARGET:
-        d.update({"id": int(act.id), "previous": bool(act.previous)})
+        d.update({"id": int(act.id), "previous": int(act.previous)})
     elif op == Op.ABILITY:
-        d.update({"id": int(act.id), "index": int(act.path)})
+        d.update({"id": int(act.id), "path": int(act.path), "points": int(act.points)})
         if act.points > 0:
             d.update({"x": round(float(act.x), 3), "y": round(float(act.y), 3)})
     elif op in (Op.AIM, Op.CURSOR):
-        d.update({"id": int(act.id), "x": round(float(act.x), 3), "y": round(float(act.y), 3)})
+        d.update({"id": int(act.id), "x": round(float(act.x), 3), "y": round(float(act.y), 3), "points": 1})
     elif op == Op.LEVEL:
         d.update({"id": int(act.id)})
     elif op == Op.SELL:

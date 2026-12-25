@@ -327,9 +327,11 @@ async function pollStatus() {
 
       const maps = Object.keys(last.budgets || {}).sort();
       document.getElementById('lcc-box').innerHTML = maps.map(k => {
-        const best = last.best_lcc && last.best_lcc[k] !== undefined ? `$${Math.round(last.best_lcc[k]).toLocaleString()}` : 'no win yet';
+        const best = last.best_lcc && last.best_lcc[k] !== undefined ? `$${Math.round(last.best_lcc[k]).toLocaleString()}` : null;
+        const maxR = last.best_round && last.best_round[k] !== undefined ? `R${last.best_round[k]}` : 'R6';
+        const right = best ? `<span class="lcc-val">${best}</span>` : `<span style="color:var(--accent);font-weight:700;">Best ${maxR}</span>`;
         const bud = `$${Math.round(last.budgets[k]).toLocaleString()}`;
-        return `<div class="lcc-row"><div><div>${k}</div><div class="budget-val">Budget: ${bud}</div></div><div class="lcc-val">${best}</div></div>`;
+        return `<div class="lcc-row"><div><div>${k}</div><div class="budget-val">Budget: ${bud} · Max ${maxR}</div></div><div>${right}</div></div>`;
       }).join('') || '<div style="color:var(--muted);font-size:12px;">No maps yet</div>';
     }
     const traces = data.traces || [];

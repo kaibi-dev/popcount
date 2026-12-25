@@ -160,6 +160,7 @@ class PopcountLCCEnv:
         self.lanes: list[LaneMeta] = []
         self.map_budgets: dict[str, float] = {c.map_name: float(initial_budget) for c in self.catalogs}
         self.map_win_history: dict[str, list[tuple[bool, float]]] = {c.map_name: [] for c in self.catalogs}
+        self._map_ep_since_adjust: dict[str, int] = {c.map_name: 0 for c in self.catalogs}
 
         for b_idx, cat in enumerate(self.catalogs):
             seeds = [int(self._rng.integers(1, 2**30)) for _ in range(lanes_per_catalog)]
@@ -199,15 +200,17 @@ class PopcountLCCEnv:
         hist.append((won, spent))
         if len(hist) > 64:
             hist.pop(0)
-        if len(hist) >= 16:
+        self._map_ep_since_adjust[map_name] += 1
+        if len(hist) >= 16 and self._map_ep_since_adjust[map_name] >= 16:
+            self._map_ep_since_adjust[map_name] = 0
             wins = [s for w, s in hist if w]
             win_rate = len(wins) / len(hist)
             cur = self.map_budgets[map_name]
-            if win_rate >= 0.70 and wins:
+            if win_rate >= 0.50 and wins:
                 p50 = float(np.median(wins))
-                self.map_budgets[map_name] = max(1200.0, min(cur * 0.96, p50 * 0.95))
-            elif win_rate < 0.25:
-                self.map_budgets[map_name] = min(180000.0, cur * 1.04)
+                self.map_budgets[map_name] = max(5000.0, min(cur * 0.95, p50 * 0.96))
+            elif win_rate < 0.20 and wins:
+                self.map_budgets[map_name] = min(178909.0, cur * 1.05)
 
     def _populate_lane_obs(
         self,
@@ -656,22 +659,25 @@ class PopcountLCCEnv:
             meta.last_lives = float(g.lives)
             meta.last_cash = float(g.cash)
 
-            # Dense survival + mild spend penalty
-            r = float(round_delta) * 1.0 - float(spend_deltas[env_i]) / 10000.0 * self.spend_penalty
+            # Dense progressive round-clear reward (late rounds weighted higher to prevent early footgunning)
+            round_weight = 1.0 + 0.025 * max(0, cur_round - 6)
+            r = float(round_delta) * round_weight - float(spend_deltas[env_i]) / 10000.0 * self.spend_penalty
             if lives_lost > 0:
                 r -= min(2.0, lives_lost * 0.1)
 
             victory = (phase == 1) or (cur_round > self.target_round and phase == 0)
-            defeat = (phase == 2) or (meta.steps >= 12000)
+            defeat = (phase == 2) or (meta.steps >= 30000)
             info: dict[str, Any] = {}
 
             if victory or defeat:
                 dones[env_i] = True
                 if victory:
-                    eff = (meta.budget - meta.total_spent) / max(1500.0, meta.budget)
-                    r += 20.0 + 30.0 * float(np.clip(eff, -0.5, 1.0))
+                    # Monotonic Least-Cash efficiency bonus over full CHIMPS economy (~$178,909)
+                    max_econ = 178909.0 if self.target_round >= 90 else max(20000.0, meta.budget)
+                    cash_saved_frac = float(np.clip((max_econ - meta.total_spent) / max_econ, 0.0, 1.0))
+                    r += 80.0 + 120.0 * cash_saved_frac
                     if meta.total_spent <= meta.budget:
-                        r += 10.0
+                        r += 30.0
                 else:
                     r -= 10.0
 

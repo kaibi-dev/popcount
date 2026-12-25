@@ -190,12 +190,13 @@ def train(args: argparse.Namespace) -> None:
                     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in mname)
                     if info["victory"]:
                         spent = info["total_spent"]
+                        best_round_seen[mname] = max(best_round_seen.get(mname, 0), args.target_round)
                         if mname not in best_lcc or spent < best_lcc[mname]:
                             best_lcc[mname] = spent
                             if info.get("trace") is not None:
                                 tr_path = trace_dir / f"{safe}-WIN-R{args.target_round}-${int(spent)}.json"
                                 info["trace"].save_json(tr_path)
-                    elif info["final_round"] > best_round_seen.get(mname, 0) and info["final_round"] >= 10:
+                    elif info["final_round"] > best_round_seen.get(mname, 0) and info["final_round"] >= 15:
                         best_round_seen[mname] = info["final_round"]
                         if info.get("trace") is not None:
                             tr_path = trace_dir / f"{safe}-PROG-R{info['final_round']}-${int(info['total_spent'])}.json"
@@ -305,17 +306,19 @@ def train(args: argparse.Namespace) -> None:
                     "entropy": round(float(np.mean(entropies)), 3),
                     "kl": round(float(np.mean(approx_kls)), 5),
                     "best_lcc": {k: round(v, 1) for k, v in best_lcc.items()},
+                    "best_round": dict(best_round_seen),
                     "budgets": {k: round(v, 1) for k, v in env.map_budgets.items()},
                     "target_round": args.target_round,
                 }
                 with metrics_path.open("a", encoding="utf-8") as mf:
                     mf.write(json.dumps(metric_row) + "\n")
+                best_rnd_str = ", ".join(f"{k}:R{v}" for k, v in sorted(best_round_seen.items())) or "none"
                 print(
                     f"upd={update:4d}/{args.updates} steps={global_steps:7d} sps={sps:6.0f} "
                     f"(roll={rollout_dt:.2f}s opt={opt_dt:.2f}s) | "
                     f"win={win_rate*100:5.1f}% rnd={avg_round:5.1f} win$={avg_spend:7.0f} "
                     f"micro={avg_micro:5.1f} | pg={np.mean(pg_losses):+.3f} vf={np.mean(v_losses):.3f} "
-                    f"ent={np.mean(entropies):.2f} kl={np.mean(approx_kls):.4f} | best=[{best_str}]",
+                    f"ent={np.mean(entropies):.2f} kl={np.mean(approx_kls):.4f} | maxR=[{best_rnd_str}] lcc=[{best_str}]",
                     flush=True,
                 )
 
@@ -355,18 +358,18 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Train Popcount Least-Cash CHIMPS + Micro RL agent")
     p.add_argument("--catalogs", nargs="+", required=True, help="One or more .pcat file paths or globs")
     p.add_argument("--out-dir", default="runs/ml/exp1", help="Output directory for checkpoints and best traces")
-    p.add_argument("--target-round", type=int, default=40, help="Target victory round (e.g. 40, 63, 100)")
-    p.add_argument("--budget", type=float, default=20000.0, help="Initial target cash budget")
-    p.add_argument("--spend-penalty", type=float, default=0.04, help="Continuous spend regularizer weight")
-    p.add_argument("--lanes-per-map", type=int, default=8, help="Parallel simulation lanes per catalog")
-    p.add_argument("--jobs", type=int, default=8, help="Worker threads per C batch")
+    p.add_argument("--target-round", type=int, default=100, help="Target victory round (100 = full CHIMPS)")
+    p.add_argument("--budget", type=float, default=178000.0, help="Initial target cash budget")
+    p.add_argument("--spend-penalty", type=float, default=0.015, help="Continuous spend regularizer weight")
+    p.add_argument("--lanes-per-map", type=int, default=16, help="Parallel simulation lanes per catalog")
+    p.add_argument("--jobs", type=int, default=16, help="Worker threads per C batch")
     p.add_argument("--rollout-steps", type=int, default=128, help="Steps per env per PPO update")
-    p.add_argument("--updates", type=int, default=500, help="Total PPO updates")
-    p.add_argument("--ppo-epochs", type=int, default=4)
-    p.add_argument("--minibatch-size", type=int, default=256)
+    p.add_argument("--updates", type=int, default=2000, help="Total PPO updates")
+    p.add_argument("--ppo-epochs", type=int, default=2)
+    p.add_argument("--minibatch-size", type=int, default=512)
     p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--gamma", type=float, default=0.995)
-    p.add_argument("--gae-lambda", type=float, default=0.95)
+    p.add_argument("--gamma", type=float, default=0.999)
+    p.add_argument("--gae-lambda", type=float, default=0.97)
     p.add_argument("--clip-coef", type=float, default=0.2)
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--ent-coef", type=float, default=0.015)

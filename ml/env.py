@@ -113,17 +113,17 @@ def _action_to_trace_dict(catalog: Catalog, act: PcAction, round_num: int, tick:
     }
     if op == Op.PLACE:
         name = catalog.shop_names[act.shop] if act.shop < len(catalog.shop_names) else str(act.shop)
-        d.update({"shop": int(act.shop), "tower": name, "x": round(float(act.x), 3), "y": round(float(act.y), 3), "points": 1})
+        d.update({"shop": int(act.shop), "tower": name, "x": float(act.x), "y": float(act.y), "points": 1})
     elif op == Op.UPGRADE:
         d.update({"id": int(act.id), "path": int(act.path)})
     elif op == Op.TARGET:
         d.update({"id": int(act.id), "previous": int(act.previous)})
     elif op == Op.ABILITY:
-        d.update({"id": int(act.id), "path": int(act.path), "points": int(act.points)})
+        d.update({"id": int(act.id), "path": int(act.path), "target": int(act.target), "points": int(act.points)})
         if act.points > 0:
-            d.update({"x": round(float(act.x), 3), "y": round(float(act.y), 3)})
+            d.update({"x": float(act.x), "y": float(act.y)})
     elif op in (Op.AIM, Op.CURSOR):
-        d.update({"id": int(act.id), "x": round(float(act.x), 3), "y": round(float(act.y), 3), "points": 1})
+        d.update({"id": int(act.id), "x": float(act.x), "y": float(act.y), "points": 1})
     elif op == Op.LEVEL:
         d.update({"id": int(act.id)})
     elif op == Op.SELL:

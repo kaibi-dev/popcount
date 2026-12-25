@@ -516,18 +516,29 @@ class WatchState:
 
         try:
             snap()
-            cur_tick = 0
             max_tick = max((int(d.get("tick", 0)) for d in decisions), default=0)
             stride = max(24, max_tick // 550)
             for d in decisions:
+                op_id = int(d.get("op_id", Op[d["op"].upper()]))
+                v = env.tactical()
+                if op_id == int(Op.START) and v.core.global_.active > 0.5:
+                    while v.core.global_.active > 0.5 and int(round(v.core.global_.phase)) == 0:
+                        env.step(stride, until_idle=True)
+                        v = env.tactical()
+                        if len(frames) < 1400:
+                            snap()
+                cur_tick = int(round(v.core.global_.tick))
                 target_tick = int(d.get("tick", cur_tick))
                 while target_tick > cur_tick:
                     chunk = min(stride, target_tick - cur_tick)
-                    env.step(chunk, until_idle=False)
-                    cur_tick += chunk
-                    if len(frames) < 1200:
+                    env.step(chunk, until_idle=(op_id == int(Op.START)))
+                    v = env.tactical()
+                    next_tick = int(round(v.core.global_.tick))
+                    if len(frames) < 1400:
                         snap()
-                op_id = int(d.get("op_id", Op[d["op"].upper()]))
+                    if next_tick <= cur_tick:
+                        break
+                    cur_tick = next_tick
                 act = PcAction(
                     op=op_id,
                     shop=int(d.get("shop", PC_HOLD)),
@@ -536,21 +547,24 @@ class WatchState:
                     previous=int(d.get("previous", 0)),
                     x=float(d.get("x", 0.0)),
                     y=float(d.get("y", 0.0)),
+                    target=int(d.get("target", -1)),
+                    x2=float(d.get("x2", 0.0)),
+                    y2=float(d.get("y2", 0.0)),
                     points=int(d.get("points", 0)),
                 )
                 try:
                     env.apply_action(act)
                 except Exception:
                     pass
-                if len(frames) < 1200:
+                if len(frames) < 1400:
                     snap()
-            # Finish remaining active round frames
-            for _ in range(120):
+            # Finish remaining active round frames (e.g. R100 BAD pop)
+            for _ in range(160):
                 v = env.tactical()
                 if v.core.global_.active < 0.5 or int(round(v.core.global_.phase)) != 0:
                     break
                 env.step(stride, until_idle=True)
-                if len(frames) < 1200:
+                if len(frames) < 1400:
                     snap()
         finally:
             env.close()

@@ -2,14 +2,51 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import platform
+import struct
 from enum import IntEnum
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
+
+# Canonical tower & hero vocabulary so identity embeddings transfer cleanly across maps and heroes.
+CANONICAL_TOWERS = [
+    "DartMonkey", "BoomerangMonkey", "BombShooter", "TackShooter", "IceMonkey", "GlueGunner", "Desperado",
+    "SniperMonkey", "MonkeySub", "MonkeyBuccaneer", "MonkeyAce", "HeliPilot", "MortarMonkey", "DartlingGunner",
+    "WizardMonkey", "SuperMonkey", "NinjaMonkey", "Alchemist", "Druid", "Mermonkey",
+    "BananaFarm", "SpikeFactory", "MonkeyVillage", "EngineerMonkey", "BeastHandler",
+    "BloonScrapper", "SkyWarden",
+    "Quincy", "Gwendolin", "StrikerJones", "ObynGreenfoot", "CaptainChurchill", "Benjamin",
+    "Ezili", "PatFusty", "Adora", "AdmiralBrickell", "Etienne", "Sauda", "Psi",
+    "Geraldo", "Corvus", "Rosalia", "Silas",
+]
+TOWER_VOCAB_SIZE = 64
+_TOWER_TO_ID = {name: i + 1 for i, name in enumerate(CANONICAL_TOWERS)}  # 0 reserved for padding/unknown
+
+
+def tower_name_to_id(name: str) -> int:
+    if name in _TOWER_TO_ID:
+        return _TOWER_TO_ID[name]
+    h = int(hashlib.blake2b(name.encode("utf-8"), digest_size=4).hexdigest(), 16)
+    return 1 + len(CANONICAL_TOWERS) + (h % (TOWER_VOCAB_SIZE - 1 - len(CANONICAL_TOWERS)))
+
+
+def _read_pcat_shop_names(raw: bytes) -> list[str]:
+    if len(raw) >= 20 and raw[:4] == b"PCAT":
+        meta_len = struct.unpack_from("<I", raw, 16)[0]
+        if 0 < meta_len <= len(raw) - 20:
+            try:
+                info = json.loads(raw[20 : 20 + meta_len].decode("utf-8"))
+                items = info.get("items", [])
+                if items and isinstance(items, list):
+                    return [str(it.get("tower", f"Shop{i}")) for i, it in enumerate(items)]
+            except Exception:
+                pass
+    return []
 
 PC_ABI = 4
 PC_HOLD = 0xFFFFFFFF
@@ -528,8 +565,14 @@ class Catalog:
             self.map_name: str = self.initial_state.get("map", self.path.stem)
             self.mode: str = self.initial_state.get("mode", "Clicks")
             self.start_round: int = int(self.initial_state.get("round", 6))
-            self.end_round: int = int(self.initial_state.get("end", 100))
-            self.shop_names: list[str] = [s["name"] for s in self.initial_state.get("shop", [])]
+            self.end_round: int = int(self.initial_state.get("endRound", self.initial_state.get("end", 100)))
+            names = _read_pcat_shop_names(raw)
+            if not names:
+                prices = self.initial_state.get("prices", {})
+                if isinstance(prices, dict):
+                    names = list(prices.keys())
+            self.shop_names: list[str] = names
+            self.shop_vocab_ids: list[int] = [tower_name_to_id(n) for n in names]
             self.static_raster: np.ndarray = env.static_raster()
         finally:
             env.close()

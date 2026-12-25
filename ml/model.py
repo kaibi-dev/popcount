@@ -23,7 +23,14 @@ from .env import (
     SHOP_DIM,
     TOWER_DIM,
 )
-from .popcount_ffi import PC_DYNAMIC_CHANNELS, PC_GRID_CELLS, PC_GRID_H, PC_GRID_W, PC_STATIC_CHANNELS
+from .popcount_ffi import (
+    PC_DYNAMIC_CHANNELS,
+    PC_GRID_CELLS,
+    PC_GRID_H,
+    PC_GRID_W,
+    PC_STATIC_CHANNELS,
+    TOWER_VOCAB_SIZE,
+)
 
 GRID_IN_CHANNELS = PC_STATIC_CHANNELS + PC_DYNAMIC_CHANNELS  # 18
 
@@ -120,11 +127,17 @@ class PopcountAgent(nn.Module):
         self.group_enc = nn.Sequential(nn.Linear(GROUP_DIM, d_model), nn.LayerNorm(d_model), nn.SiLU())
 
         self.type_embed = nn.Embedding(5, d_model)  # 0=global, 1=tower, 2=shop, 3=ability, 4=group
+        # Canonical tower/hero identity + per-path tier embeddings so the Transformer learns real BTD6 synergies
+        self.tower_vocab_embed = nn.Embedding(TOWER_VOCAB_SIZE, d_model, padding_idx=0)
+        self.tier_top_embed = nn.Embedding(6, d_model)
+        self.tier_mid_embed = nn.Embedding(6, d_model)
+        self.tier_bot_embed = nn.Embedding(6, d_model)
+
         enc_layer = nn.TransformerEncoderLayer(
             d_model=d_model, nhead=n_heads, dim_feedforward=d_model * 2,
             dropout=0.0, activation="gelu", batch_first=True, norm_first=True,
         )
-        self.transformer = nn.TransformerEncoder(enc_layer, num_layers=n_layers)
+        self.transformer = nn.TransformerEncoder(enc_layer, num_layers=n_layers, enable_nested_tensor=False)
 
         # Policy heads
         self.op_head = nn.Linear(d_model, NUM_OPS)
@@ -154,9 +167,24 @@ class PopcountAgent(nn.Module):
         map_emb, spatial_feat = self.spatial(obs["grid"])
 
         g_tok = (self.global_enc(obs["globals"]) + map_emb).unsqueeze(1) + self.type_embed.weight[0]
-        t_tok = self.tower_enc(obs["towers"]) + self.type_embed.weight[1]
-        s_tok = self.shop_enc(obs["shop"]) + self.type_embed.weight[2]
-        a_tok = self.ability_enc(obs["abilities"]) + self.type_embed.weight[3]
+        t_tok = (
+            self.tower_enc(obs["towers"])
+            + self.tower_vocab_embed(obs["tower_vocab_ids"])
+            + self.tier_top_embed(obs["tower_tiers"][..., 0])
+            + self.tier_mid_embed(obs["tower_tiers"][..., 1])
+            + self.tier_bot_embed(obs["tower_tiers"][..., 2])
+            + self.type_embed.weight[1]
+        )
+        s_tok = (
+            self.shop_enc(obs["shop"])
+            + self.tower_vocab_embed(obs["shop_vocab_ids"])
+            + self.type_embed.weight[2]
+        )
+        a_tok = (
+            self.ability_enc(obs["abilities"])
+            + self.tower_vocab_embed(obs["ability_vocab_ids"])
+            + self.type_embed.weight[3]
+        )
         gr_tok = self.group_enc(obs["groups"]) + self.type_embed.weight[4]
 
         seq = torch.cat([g_tok, t_tok, s_tok, a_tok, gr_tok], dim=1)

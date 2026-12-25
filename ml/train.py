@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .env import (
     ABILITY_DIM,
@@ -30,7 +31,7 @@ from .popcount_ffi import PC_GRID_CELLS, PC_GRID_H, PC_GRID_W
 
 
 def obs_to_torch(obs: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
-    return {k: torch.from_numpy(v).to(device, non_blocking=True) for k, v in obs.items()}
+    return {k: torch.from_numpy(v).to(device, non_blocking=True) for k, v in obs.items() if not k.startswith("_")}
 
 
 def slice_obs(buf: dict[str, np.ndarray], idx: np.ndarray, device: torch.device) -> dict[str, torch.Tensor]:
@@ -116,10 +117,14 @@ def train(args: argparse.Namespace) -> None:
         "globals": np.empty((T, N, GLOBAL_DIM), dtype=np.float32),
         "towers": np.empty((T, N, MAX_TOWERS, TOWER_DIM), dtype=np.float32),
         "tower_mask": np.empty((T, N, MAX_TOWERS), dtype=bool),
+        "tower_vocab_ids": np.empty((T, N, MAX_TOWERS), dtype=np.int64),
+        "tower_tiers": np.empty((T, N, MAX_TOWERS, 3), dtype=np.int64),
         "shop": np.empty((T, N, MAX_SHOP, SHOP_DIM), dtype=np.float32),
         "shop_mask": np.empty((T, N, MAX_SHOP), dtype=bool),
+        "shop_vocab_ids": np.empty((T, N, MAX_SHOP), dtype=np.int64),
         "abilities": np.empty((T, N, MAX_ABILITIES, ABILITY_DIM), dtype=np.float32),
         "ability_mask": np.empty((T, N, MAX_ABILITIES), dtype=bool),
+        "ability_vocab_ids": np.empty((T, N, MAX_ABILITIES), dtype=np.int64),
         "groups": np.empty((T, N, MAX_GROUPS, GROUP_DIM), dtype=np.float32),
         "group_mask": np.empty((T, N, MAX_GROUPS), dtype=bool),
         "op_mask": np.empty((T, N, NUM_OPS), dtype=bool),
@@ -138,6 +143,7 @@ def train(args: argparse.Namespace) -> None:
     values = np.empty((T, N), dtype=np.float32)
     rewards = np.empty((T, N), dtype=np.float32)
     dones = np.empty((T, N), dtype=bool)
+    round_deltas = np.empty((T, N), dtype=np.float32)
 
     obs = env.observe()
     best_lcc: dict[str, float] = {}
@@ -178,6 +184,7 @@ def train(args: argparse.Namespace) -> None:
                 obs, rew, done, infos = env.step(op_np, arg_np, cell_np, off_np)
                 rewards[step] = rew
                 dones[step] = done
+                round_deltas[step] = obs.pop("_round_deltas", np.zeros(N, dtype=np.float32))
                 global_steps += N
 
                 for info in infos:
@@ -205,14 +212,15 @@ def train(args: argparse.Namespace) -> None:
             with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 next_val = agent.encode(obs_to_torch(obs, device))["value"].float().cpu().numpy()
 
-            # Compute GAE advantages
+            # Compute round-based GAE advantages (zero discount penalty for mid-round micro!)
             adv = np.zeros((T, N), dtype=np.float32)
             last_gae = np.zeros(N, dtype=np.float32)
             for t in reversed(range(T)):
                 next_nonterm = 1.0 - dones[t].astype(np.float32)
                 nv = next_val if t == T - 1 else values[t + 1]
-                delta = rewards[t] + args.gamma * nv * next_nonterm - values[t]
-                last_gae = delta + args.gamma * args.gae_lambda * next_nonterm * last_gae
+                step_gamma = np.power(args.gamma, round_deltas[t]).astype(np.float32)
+                delta = rewards[t] + step_gamma * nv * next_nonterm - values[t]
+                last_gae = delta + step_gamma * args.gae_lambda * next_nonterm * last_gae
                 adv[t] = last_gae
             returns = adv + values
 
@@ -264,7 +272,7 @@ def train(args: argparse.Namespace) -> None:
                     pg1 = -mb_adv * ratio
                     pg2 = -mb_adv * ratio.clamp(1.0 - args.clip_coef, 1.0 + args.clip_coef)
                     pg_loss = torch.max(pg1, pg2).mean()
-                    v_loss = 0.5 * ((out.value - mb_ret) ** 2).mean()
+                    v_loss = F.smooth_l1_loss(out.value, mb_ret)
                     ent = out.entropy.mean()
                     loss = pg_loss + args.vf_coef * v_loss - args.ent_coef * ent
 
@@ -360,16 +368,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out-dir", default="runs/ml/exp1", help="Output directory for checkpoints and best traces")
     p.add_argument("--target-round", type=int, default=100, help="Target victory round (100 = full CHIMPS)")
     p.add_argument("--budget", type=float, default=178000.0, help="Initial target cash budget")
-    p.add_argument("--spend-penalty", type=float, default=0.015, help="Continuous spend regularizer weight")
-    p.add_argument("--lanes-per-map", type=int, default=16, help="Parallel simulation lanes per catalog")
-    p.add_argument("--jobs", type=int, default=16, help="Worker threads per C batch")
+    p.add_argument("--spend-penalty", type=float, default=0.05, help="Continuous spend regularizer weight (per $100k)")
+    p.add_argument("--lanes-per-map", type=int, default=20, help="Parallel simulation lanes per catalog")
+    p.add_argument("--jobs", type=int, default=20, help="Worker threads per C batch")
     p.add_argument("--rollout-steps", type=int, default=128, help="Steps per env per PPO update")
-    p.add_argument("--updates", type=int, default=2000, help="Total PPO updates")
+    p.add_argument("--updates", type=int, default=3000, help="Total PPO updates")
     p.add_argument("--ppo-epochs", type=int, default=2)
     p.add_argument("--minibatch-size", type=int, default=512)
     p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--gamma", type=float, default=0.999)
-    p.add_argument("--gae-lambda", type=float, default=0.97)
+    p.add_argument("--gamma", type=float, default=0.985, help="Per-round discount factor (zero discount on mid-round micro)")
+    p.add_argument("--gae-lambda", type=float, default=0.96)
     p.add_argument("--clip-coef", type=float, default=0.2)
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--ent-coef", type=float, default=0.015)

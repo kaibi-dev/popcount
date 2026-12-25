@@ -220,10 +220,14 @@ class PopcountLCCEnv:
         globals_out: np.ndarray,
         towers_out: np.ndarray,
         tower_mask: np.ndarray,
+        tower_vocab_ids: np.ndarray,
+        tower_tiers: np.ndarray,
         shop_out: np.ndarray,
         shop_mask: np.ndarray,
+        shop_vocab_ids: np.ndarray,
         abilities_out: np.ndarray,
         ability_mask: np.ndarray,
+        ability_vocab_ids: np.ndarray,
         groups_out: np.ndarray,
         group_mask: np.ndarray,
         op_mask: np.ndarray,
@@ -295,15 +299,16 @@ class PopcountLCCEnv:
 
         # Shop table
         n_shop = min(int(core.shop_count), MAX_SHOP)
+        vocab = meta.catalog.shop_vocab_ids
         for si in range(n_shop):
             s = core.shop[si]
             avail = s.available > 0.5
             price = float(s.price)
-            # Mark shop legal if engine listed a grid placement OR if available & affordable (allows custom continuous spots)
             can_buy = avail and (price <= cash) and (int(core.tower_count) < MAX_TOWERS)
             if can_buy:
                 meta.legal_shop_mask[si] = True
             shop_mask[env_i, si] = meta.legal_shop_mask[si]
+            shop_vocab_ids[env_i, si] = vocab[si] if si < len(vocab) else 0
             shop_out[env_i, si] = [
                 si / float(MAX_SHOP),
                 price / 10000.0,
@@ -325,6 +330,11 @@ class PopcountLCCEnv:
             t = core.towers[ti]
             c = v.controls[ti]
             tower_mask[env_i, ti] = True
+            s_idx = int(round(t.shop))
+            tower_vocab_ids[env_i, ti] = vocab[s_idx] if 0 <= s_idx < len(vocab) else 0
+            tower_tiers[env_i, ti, 0] = max(0, min(5, int(round(t.top))))
+            tower_tiers[env_i, ti, 1] = max(0, min(5, int(round(t.middle))))
+            tower_tiers[env_i, ti, 2] = max(0, min(5, int(round(t.bottom))))
             towers_out[env_i, ti] = [
                 float(t.shop) / float(MAX_SHOP),
                 float(t.top) / 5.0,
@@ -364,6 +374,7 @@ class PopcountLCCEnv:
             ability_mask[env_i, ai] = usable
             slot = int(round(ab.slot))
             sx = float(core.towers[slot].x) / 150.0 if 0 <= slot < n_towers else 0.0
+            ability_vocab_ids[env_i, ai] = tower_vocab_ids[env_i, slot] if 0 <= slot < n_towers else 0
             abilities_out[env_i, ai] = [
                 slot / float(MAX_TOWERS),
                 float(ab.index) / 4.0,
@@ -448,10 +459,14 @@ class PopcountLCCEnv:
         globals_out = np.zeros((N, GLOBAL_DIM), dtype=np.float32)
         towers_out = np.zeros((N, MAX_TOWERS, TOWER_DIM), dtype=np.float32)
         tower_mask = np.zeros((N, MAX_TOWERS), dtype=bool)
+        tower_vocab_ids = np.zeros((N, MAX_TOWERS), dtype=np.int64)
+        tower_tiers = np.zeros((N, MAX_TOWERS, 3), dtype=np.int64)
         shop_out = np.zeros((N, MAX_SHOP, SHOP_DIM), dtype=np.float32)
         shop_mask = np.zeros((N, MAX_SHOP), dtype=bool)
+        shop_vocab_ids = np.zeros((N, MAX_SHOP), dtype=np.int64)
         abilities_out = np.zeros((N, MAX_ABILITIES, ABILITY_DIM), dtype=np.float32)
         ability_mask = np.zeros((N, MAX_ABILITIES), dtype=bool)
+        ability_vocab_ids = np.zeros((N, MAX_ABILITIES), dtype=np.int64)
         groups_out = np.zeros((N, MAX_GROUPS, GROUP_DIM), dtype=np.float32)
         group_mask = np.zeros((N, MAX_GROUPS), dtype=bool)
         op_mask = np.zeros((N, NUM_OPS), dtype=bool)
@@ -465,8 +480,10 @@ class PopcountLCCEnv:
             v = self.batches[meta.batch_idx].view(meta.local_lane)
             self._populate_lane_obs(
                 env_i, meta, v,
-                globals_out, towers_out, tower_mask, shop_out, shop_mask,
-                abilities_out, ability_mask, groups_out, group_mask,
+                globals_out, towers_out, tower_mask, tower_vocab_ids, tower_tiers,
+                shop_out, shop_mask, shop_vocab_ids,
+                abilities_out, ability_mask, ability_vocab_ids,
+                groups_out, group_mask,
                 op_mask, upgrade_mask, target_mask, aim_mask, hero_mask, remove_mask,
             )
 
@@ -475,10 +492,14 @@ class PopcountLCCEnv:
             "globals": globals_out,
             "towers": towers_out,
             "tower_mask": tower_mask,
+            "tower_vocab_ids": tower_vocab_ids,
+            "tower_tiers": tower_tiers,
             "shop": shop_out,
             "shop_mask": shop_mask,
+            "shop_vocab_ids": shop_vocab_ids,
             "abilities": abilities_out,
             "ability_mask": ability_mask,
+            "ability_vocab_ids": ability_vocab_ids,
             "groups": groups_out,
             "group_mask": group_mask,
             "op_mask": op_mask,
@@ -529,9 +550,10 @@ class PopcountLCCEnv:
             if op == AgentOp.START_OR_WAIT_IDLE:
                 if not active:
                     act = PcAction(op=int(Op.START), shop=PC_HOLD, id=-1, path=PC_HOLD)
-                    ticks = 10
+                    ticks = 18
                 else:
-                    ticks = 60000
+                    # Wake every 180 ticks (3.0s) or at round end so mid-round micro/abilities are always reachable
+                    ticks = 180
                 meta.zero_tick_streak = 0
             elif op == AgentOp.WAIT_MICRO_6:
                 ticks = 6
@@ -642,6 +664,7 @@ class PopcountLCCEnv:
 
         rewards = np.zeros(self.num_envs, dtype=np.float32)
         dones = np.zeros(self.num_envs, dtype=bool)
+        round_deltas = np.zeros(self.num_envs, dtype=np.float32)
         infos: list[dict[str, Any]] = []
 
         for env_i, meta in enumerate(self.lanes):
@@ -654,16 +677,17 @@ class PopcountLCCEnv:
             cur_round = int(g.round)
             phase = int(g.phase)  # 0=playing, 1=victory, 2=defeat
             round_delta = max(0, cur_round - meta.last_round)
+            round_deltas[env_i] = float(round_delta)
             lives_lost = max(0.0, meta.last_lives - float(g.lives))
             meta.last_round = cur_round
             meta.last_lives = float(g.lives)
             meta.last_cash = float(g.cash)
 
-            # Dense progressive round-clear reward (late rounds weighted higher to prevent early footgunning)
-            round_weight = 1.0 + 0.025 * max(0, cur_round - 6)
-            r = float(round_delta) * round_weight - float(spend_deltas[env_i]) / 10000.0 * self.spend_penalty
+            # Well-scaled progressive round reward (total R6->R100 return in [-0.5, +22])
+            round_weight = 0.05 + 0.0015 * max(0, cur_round - 6)
+            r = float(round_delta) * round_weight - float(spend_deltas[env_i]) / 100000.0 * self.spend_penalty
             if lives_lost > 0:
-                r -= min(2.0, lives_lost * 0.1)
+                r -= min(0.2, lives_lost * 0.01)
 
             victory = (phase == 1) or (cur_round > self.target_round and phase == 0)
             defeat = (phase == 2) or (meta.steps >= 30000)
@@ -672,14 +696,13 @@ class PopcountLCCEnv:
             if victory or defeat:
                 dones[env_i] = True
                 if victory:
-                    # Monotonic Least-Cash efficiency bonus over full CHIMPS economy (~$178,909)
                     max_econ = 178909.0 if self.target_round >= 90 else max(20000.0, meta.budget)
                     cash_saved_frac = float(np.clip((max_econ - meta.total_spent) / max_econ, 0.0, 1.0))
-                    r += 80.0 + 120.0 * cash_saved_frac
+                    r += 4.0 + 8.0 * cash_saved_frac
                     if meta.total_spent <= meta.budget:
-                        r += 30.0
+                        r += 2.0
                 else:
-                    r -= 10.0
+                    r -= 0.5
 
                 self.update_budget_curriculum(meta.catalog.map_name, victory, meta.total_spent)
                 finished_trace = meta.trace
@@ -719,6 +742,7 @@ class PopcountLCCEnv:
             infos.append(info)
 
         obs = self.observe()
+        obs["_round_deltas"] = round_deltas
         return obs, rewards, dones, infos
 
     def verify_zero_spend_round(self, env_i: int, max_ticks: int = 60000) -> bool:

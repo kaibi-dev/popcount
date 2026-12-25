@@ -90,6 +90,7 @@ def train(args: argparse.Namespace) -> None:
         target_round=args.target_round,
         initial_budget=args.budget,
         spend_penalty=args.spend_penalty,
+        max_towers=args.max_towers,
         record_traces=True,
         seed=args.seed,
     )
@@ -276,10 +277,6 @@ def train(args: argparse.Namespace) -> None:
                     log_ratio = (out.log_prob - mb_old_lp).clamp(-10.0, 10.0)
                     ratio = log_ratio.exp()
                     mb_kl = float(((ratio - 1.0) - log_ratio).mean().item())
-                    if args.target_kl > 0.0 and len(approx_kls) >= 2 and mb_kl > 1.5 * args.target_kl:
-                        del out, mb_obs, log_ratio, ratio
-                        kl_stop = True
-                        break
                     pg1 = -mb_adv * ratio
                     pg2 = -mb_adv * ratio.clamp(1.0 - args.clip_coef, 1.0 + args.clip_coef)
                     pg_loss = torch.max(pg1, pg2).mean()
@@ -297,6 +294,9 @@ def train(args: argparse.Namespace) -> None:
                     entropies.append(float(ent.item()))
                     approx_kls.append(mb_kl)
                     del out, mb_obs, log_ratio, ratio, loss, pg_loss, v_loss, ent
+                    if args.target_kl > 0.0 and len(approx_kls) >= 16 and float(np.mean(approx_kls[-16:])) > args.target_kl:
+                        kl_stop = True
+                        break
                 if args.target_kl > 0.0 and approx_kls and float(np.mean(approx_kls)) > args.target_kl:
                     kl_stop = True
 
@@ -403,19 +403,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--target-round", type=int, default=100, help="Target victory round (100 = full CHIMPS)")
     p.add_argument("--budget", type=float, default=178000.0, help="Initial target cash budget")
     p.add_argument("--spend-penalty", type=float, default=0.05, help="Continuous spend regularizer weight (per $100k)")
+    p.add_argument("--max-towers", type=int, default=10, help="Max simultaneous placed towers (forces compact Tier-5 builds)")
     p.add_argument("--lanes-per-map", type=int, default=20, help="Parallel simulation lanes per catalog")
     p.add_argument("--jobs", type=int, default=20, help="Worker threads per C batch")
     p.add_argument("--rollout-steps", type=int, default=128, help="Steps per env per PPO update")
     p.add_argument("--updates", type=int, default=3000, help="Total PPO updates")
     p.add_argument("--ppo-epochs", type=int, default=2)
     p.add_argument("--minibatch-size", type=int, default=256)
-    p.add_argument("--lr", type=float, default=1.5e-4)
+    p.add_argument("--lr", type=float, default=2.0e-4)
     p.add_argument("--gamma", type=float, default=0.985, help="Per-round discount factor (zero discount on mid-round micro)")
     p.add_argument("--gae-lambda", type=float, default=0.96)
     p.add_argument("--clip-coef", type=float, default=0.2)
-    p.add_argument("--target-kl", type=float, default=0.025, help="Early-stop PPO update if KL exceeds threshold")
+    p.add_argument("--target-kl", type=float, default=0.03, help="Early-stop PPO update if 16-mb running KL exceeds threshold")
     p.add_argument("--vf-coef", type=float, default=0.5)
-    p.add_argument("--ent-coef", type=float, default=0.012)
+    p.add_argument("--ent-coef", type=float, default=0.006)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--spatial-ch", type=int, default=32)

@@ -144,6 +144,7 @@ class PopcountLCCEnv:
         target_round: int = 40,
         initial_budget: float = 20000.0,
         spend_penalty: float = 0.04,
+        max_towers: int = 10,
         max_zero_tick_streak: int = 10,
         record_traces: bool = False,
         seed: int = 1,
@@ -152,6 +153,7 @@ class PopcountLCCEnv:
         self.lanes_per_catalog = lanes_per_catalog
         self.target_round = int(target_round)
         self.spend_penalty = float(spend_penalty)
+        self.max_towers = max(1, min(MAX_TOWERS, int(max_towers)))
         self.max_zero_tick_streak = int(max_zero_tick_streak)
         self.record_traces = bool(record_traces)
         self._rng = np.random.default_rng(seed)
@@ -304,7 +306,7 @@ class PopcountLCCEnv:
             s = core.shop[si]
             avail = s.available > 0.5
             price = float(s.price)
-            can_buy = avail and (price <= cash) and (int(core.tower_count) < MAX_TOWERS)
+            can_buy = avail and (price <= cash) and (int(core.tower_count) < self.max_towers)
             if can_buy:
                 meta.legal_shop_mask[si] = True
             shop_mask[env_i, si] = meta.legal_shop_mask[si]
@@ -553,8 +555,8 @@ class PopcountLCCEnv:
                     act = PcAction(op=int(Op.START), shop=PC_HOLD, id=-1, path=PC_HOLD)
                     ticks = 18
                 else:
-                    # Wake every 300 ticks (5.0s) or at round end so late-round abilities/micro stay responsive without bloat
-                    ticks = 300
+                    # Finish current round cleanly so multi-round Tier-5 saveups take 1 decision per round
+                    ticks = 60000
                 meta.zero_tick_streak = 0
             elif op == AgentOp.WAIT_MICRO_6:
                 ticks = 6

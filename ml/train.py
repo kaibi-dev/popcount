@@ -212,15 +212,16 @@ def train(args: argparse.Namespace) -> None:
             with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 next_val = agent.encode(obs_to_torch(obs, device))["value"].float().cpu().numpy()
 
-            # Compute round-based GAE advantages (zero discount penalty for mid-round micro!)
+            # Compute round-based GAE advantages (preserve credit across intra-round micro steps!)
             adv = np.zeros((T, N), dtype=np.float32)
             last_gae = np.zeros(N, dtype=np.float32)
             for t in reversed(range(T)):
                 next_nonterm = 1.0 - dones[t].astype(np.float32)
                 nv = next_val if t == T - 1 else values[t + 1]
                 step_gamma = np.power(args.gamma, round_deltas[t]).astype(np.float32)
+                step_lambda = np.where(round_deltas[t] > 0.0, args.gae_lambda, 0.995).astype(np.float32)
                 delta = rewards[t] + step_gamma * nv * next_nonterm - values[t]
-                last_gae = delta + step_gamma * args.gae_lambda * next_nonterm * last_gae
+                last_gae = delta + step_gamma * step_lambda * next_nonterm * last_gae
                 adv[t] = last_gae
             returns = adv + values
 
@@ -295,6 +296,8 @@ def train(args: argparse.Namespace) -> None:
                 avg_round = float(np.mean([e["final_round"] for e in recent_episodes])) if recent_episodes else 0.0
                 avg_spend = float(np.mean([e["total_spent"] for e in wins])) if wins else 0.0
                 avg_micro = float(np.mean([e["micro_actions"] for e in recent_episodes])) if recent_episodes else 0.0
+                avg_twr = float(np.mean([e.get("tower_count", 0) for e in recent_episodes])) if recent_episodes else 0.0
+                avg_max_tier = float(np.mean([e.get("max_tier", 0) for e in recent_episodes])) if recent_episodes else 0.0
                 best_str = ", ".join(f"{k}:${v:.0f}" for k, v in sorted(best_lcc.items())) or "none"
                 metric_row = {
                     "ts": time.time(),
@@ -309,6 +312,8 @@ def train(args: argparse.Namespace) -> None:
                     "avg_round": round(avg_round, 2),
                     "avg_win_spend": round(avg_spend, 1),
                     "avg_micro": round(avg_micro, 2),
+                    "avg_towers": round(avg_twr, 1),
+                    "avg_max_tier": round(avg_max_tier, 2),
                     "pg_loss": round(float(np.mean(pg_losses)), 4),
                     "vf_loss": round(float(np.mean(v_losses)), 4),
                     "entropy": round(float(np.mean(entropies)), 3),
@@ -325,7 +330,8 @@ def train(args: argparse.Namespace) -> None:
                     f"upd={update:4d}/{args.updates} steps={global_steps:7d} sps={sps:6.0f} "
                     f"(roll={rollout_dt:.2f}s opt={opt_dt:.2f}s) | "
                     f"win={win_rate*100:5.1f}% rnd={avg_round:5.1f} win$={avg_spend:7.0f} "
-                    f"micro={avg_micro:5.1f} | pg={np.mean(pg_losses):+.3f} vf={np.mean(v_losses):.3f} "
+                    f"twr={avg_twr:4.1f} T={avg_max_tier:3.1f} micro={avg_micro:5.1f} | "
+                    f"pg={np.mean(pg_losses):+.3f} vf={np.mean(v_losses):.3f} "
                     f"ent={np.mean(entropies):.2f} kl={np.mean(approx_kls):.4f} | maxR=[{best_rnd_str}] lcc=[{best_str}]",
                     flush=True,
                 )
@@ -375,12 +381,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--updates", type=int, default=3000, help="Total PPO updates")
     p.add_argument("--ppo-epochs", type=int, default=2)
     p.add_argument("--minibatch-size", type=int, default=512)
-    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--lr", type=float, default=2.5e-4)
     p.add_argument("--gamma", type=float, default=0.985, help="Per-round discount factor (zero discount on mid-round micro)")
     p.add_argument("--gae-lambda", type=float, default=0.96)
     p.add_argument("--clip-coef", type=float, default=0.2)
     p.add_argument("--vf-coef", type=float, default=0.5)
-    p.add_argument("--ent-coef", type=float, default=0.015)
+    p.add_argument("--ent-coef", type=float, default=0.004)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--spatial-ch", type=int, default=32)

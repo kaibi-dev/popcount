@@ -532,6 +532,7 @@ class PopcountLCCEnv:
         per_batch_actions: list[list[PcAction]] = [[] for _ in self.batches]
         per_batch_ticks: list[list[int]] = [[] for _ in self.batches]
         spend_deltas = np.zeros(self.num_envs, dtype=np.float32)
+        action_costs = np.zeros(self.num_envs, dtype=np.float32)
 
         for env_i, meta in enumerate(self.lanes):
             batch = self.batches[meta.batch_idx]
@@ -552,8 +553,8 @@ class PopcountLCCEnv:
                     act = PcAction(op=int(Op.START), shop=PC_HOLD, id=-1, path=PC_HOLD)
                     ticks = 18
                 else:
-                    # Wake every 180 ticks (3.0s) or at round end so mid-round micro/abilities are always reachable
-                    ticks = 180
+                    # Wake every 300 ticks (5.0s) or at round end so late-round abilities/micro stay responsive without bloat
+                    ticks = 300
                 meta.zero_tick_streak = 0
             elif op == AgentOp.WAIT_MICRO_6:
                 ticks = 6
@@ -571,6 +572,8 @@ class PopcountLCCEnv:
                 if ok and price <= float(g.cash):
                     act = PcAction(op=int(Op.PLACE), shop=arg, id=-1, path=PC_HOLD, x=x, y=y, points=1)
                     spend_deltas[env_i] = price
+                    # Tiny per-placement tie-breaker nudges compact Tier-4/5 carries over 32-tower spam
+                    action_costs[env_i] = 0.004
                     meta.zero_tick_streak += 1
                 else:
                     # Fallback safe advance if no valid cell existed for that shop
@@ -595,6 +598,7 @@ class PopcountLCCEnv:
                 if entry is not None:
                     act = entry
                     meta.micro_actions += 1
+                    action_costs[env_i] = 0.0003
                     meta.zero_tick_streak += 1
                 else:
                     ticks = 6 if active else 0
@@ -622,6 +626,7 @@ class PopcountLCCEnv:
                     x, y = cell_to_world(cell, dx, dy)
                     act = PcAction(op=base_act.op, shop=PC_HOLD, id=base_act.id, path=PC_HOLD, x=x, y=y, points=1)
                     meta.micro_actions += 1
+                    action_costs[env_i] = 0.0003
                     meta.zero_tick_streak += 1
                 else:
                     ticks = 6 if active else 0
@@ -685,7 +690,11 @@ class PopcountLCCEnv:
 
             # Well-scaled progressive round reward (total R6->R100 return in [-0.5, +22])
             round_weight = 0.05 + 0.0015 * max(0, cur_round - 6)
-            r = float(round_delta) * round_weight - float(spend_deltas[env_i]) / 100000.0 * self.spend_penalty
+            r = (
+                float(round_delta) * round_weight
+                - float(spend_deltas[env_i]) / 100000.0 * self.spend_penalty
+                - float(action_costs[env_i])
+            )
             if lives_lost > 0:
                 r -= min(0.2, lives_lost * 0.01)
 
@@ -704,6 +713,13 @@ class PopcountLCCEnv:
                 else:
                     r -= 0.5
 
+                n_twr = int(v.core.tower_count)
+                max_tier = 0
+                for ti in range(n_twr):
+                    tr = v.core.towers[ti]
+                    if tr.hero_level < 0:
+                        max_tier = max(max_tier, int(round(tr.top)), int(round(tr.middle)), int(round(tr.bottom)))
+
                 self.update_budget_curriculum(meta.catalog.map_name, victory, meta.total_spent)
                 finished_trace = meta.trace
                 if finished_trace is not None:
@@ -718,6 +734,8 @@ class PopcountLCCEnv:
                     "total_spent": meta.total_spent,
                     "budget": meta.budget,
                     "micro_actions": meta.micro_actions,
+                    "tower_count": n_twr,
+                    "max_tier": max_tier,
                     "steps": meta.steps,
                     "trace": finished_trace,
                 }

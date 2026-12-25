@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Optional
 
 import numpy as np
@@ -238,14 +239,14 @@ class PopcountAgent(nn.Module):
         B = ctx.shape[0]
         device = ctx.device
 
-        # 1. Sample or evaluate high-level op
+        # 1. Sample or evaluate high-level op (normalized entropy so spatial/sub-heads never bias op selection)
         op_dist = masked_categorical(self.op_head(ctx), obs["op_mask"])
         if given_op is None:
             op = op_dist.probs.argmax(dim=-1) if deterministic else op_dist.sample()
         else:
             op = given_op
         log_prob = op_dist.log_prob(op)
-        entropy = op_dist.entropy()
+        entropy = op_dist.entropy() / math.log(NUM_OPS)
 
         # Precompute sub-arg distributions
         shop_dist = masked_categorical(self._pair_logits(self.shop_head, ctx, enc["shop"]).squeeze(-1), obs["shop_mask"])
@@ -273,8 +274,9 @@ class PopcountAgent(nn.Module):
                 choice = dist.probs.argmax(dim=-1) if deterministic else dist.sample()
                 sub_arg[mask] = choice[mask]
             lp = dist.log_prob(sub_arg.clamp(0, dist.probs.shape[-1] - 1))
+            norm_ent = dist.entropy() / math.log(max(2, dist.probs.shape[-1]))
             log_prob = torch.where(mask, log_prob + lp, log_prob)
-            entropy = torch.where(mask, entropy + dist.entropy(), entropy)
+            entropy = torch.where(mask, entropy + 0.35 * norm_ent, entropy)
 
         apply_branch(AgentOp.PLACE, shop_dist)
         apply_branch(AgentOp.UPGRADE, upg_dist)
@@ -323,23 +325,24 @@ class PopcountAgent(nn.Module):
             if given_cell is None:
                 c_sample = cell_dist.probs.argmax(dim=-1) if deterministic else cell_dist.sample()
                 cell = torch.where(needs_spatial, c_sample, cell)
+            norm_cell_ent = cell_dist.entropy() / math.log(PC_GRID_CELLS)
             log_prob = torch.where(needs_spatial, log_prob + cell_dist.log_prob(cell), log_prob)
-            entropy = torch.where(needs_spatial, entropy + cell_dist.entropy(), entropy)
+            entropy = torch.where(needs_spatial, entropy + 0.20 * norm_cell_ent, entropy)
 
             # Sub-cell continuous offset (dx, dy) in [-2, 2]
             gy = (cell // PC_GRID_W).clamp(0, PC_GRID_H - 1)
             gx = (cell % PC_GRID_W).clamp(0, PC_GRID_W - 1)
             cell_feat = enc["spatial"][batch_idx, :, gy, gx]
             mean = (torch.tanh(self.offset_head(torch.cat([ctx, cell_feat], dim=-1))) * 2.0).float()
-            std = self.offset_log_std.float().clamp(-2.5, 0.5).exp().expand_as(mean)
+            std = self.offset_log_std.float().clamp(-2.5, -0.3).exp().expand_as(mean)
             off_dist = Normal(mean, std)
             if given_offset is None:
                 off_sample = mean if deterministic else off_dist.sample().clamp(-2.0, 2.0)
                 offset = torch.where(needs_spatial.unsqueeze(-1), off_sample, offset)
             off_lp = off_dist.log_prob(offset.float()).sum(dim=-1)
-            off_ent = off_dist.entropy().sum(dim=-1)
+            off_ent = off_dist.entropy().mean(dim=-1)
             log_prob = torch.where(needs_spatial, log_prob + off_lp, log_prob)
-            entropy = torch.where(needs_spatial, entropy + off_ent, entropy)
+            entropy = torch.where(needs_spatial, entropy + 0.03 * off_ent, entropy)
 
         return (
             ActionOutput(

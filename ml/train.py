@@ -151,6 +151,7 @@ def train(args: argparse.Namespace) -> None:
     best_lcc: dict[str, float] = {}
     best_round_seen: dict[str, int] = {}
     best_avg_round = 0.0
+    best_win_rate = 0.0
     recent_episodes: list[dict[str, Any]] = []
     global_steps = 0
     t0 = time.perf_counter()
@@ -250,9 +251,11 @@ def train(args: argparse.Namespace) -> None:
             flat_adv = np.clip(adv.reshape(B), -5.0, 5.0)
             flat_ret = returns.reshape(B)
 
-            # Smooth cosine LR schedule to stop late-stage policy oscillation
+            # Smooth cosine LR and entropy schedules to sharpen winning policies without oscillation
             frac = min(1.0, (update - 1) / max(1, args.updates - 1))
-            cur_lr = args.lr_end + 0.5 * (args.lr - args.lr_end) * (1.0 + math.cos(math.pi * frac))
+            cos_w = 0.5 * (1.0 + math.cos(math.pi * frac))
+            cur_lr = args.lr_end + (args.lr - args.lr_end) * cos_w
+            cur_ent_coef = args.ent_coef_end + (args.ent_coef - args.ent_coef_end) * cos_w
             for pg in optimizer.param_groups:
                 pg["lr"] = cur_lr
 
@@ -306,7 +309,7 @@ def train(args: argparse.Namespace) -> None:
                         else op_ent.new_zeros(())
                     )
                     ent = op_ent + sub_ent
-                    loss = pg_loss + args.vf_coef * v_loss - args.ent_coef * op_ent - (args.ent_coef * 1.25) * sub_ent
+                    loss = pg_loss + args.vf_coef * v_loss - cur_ent_coef * op_ent - (cur_ent_coef * args.sub_ent_scale) * sub_ent
 
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -390,6 +393,22 @@ def train(args: argparse.Namespace) -> None:
                         out_dir / "best_avg_round.pt",
                     )
 
+                if win_rate > best_win_rate and len(recent_episodes) >= 64:
+                    best_win_rate = win_rate
+                    torch.save(
+                        {
+                            "update": update,
+                            "global_steps": global_steps,
+                            "win_rate": win_rate,
+                            "avg_round": avg_round,
+                            "model": agent.state_dict(),
+                            "budgets": env.map_budgets,
+                            "best_lcc": best_lcc,
+                            "args": vars(args),
+                        },
+                        out_dir / "best_win_rate.pt",
+                    )
+
             if update % args.save_every == 0 or update == args.updates:
                 ckpt_path = out_dir / f"checkpoint_{update:05d}.pt"
                 torch.save(
@@ -444,6 +463,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--target-kl", type=float, default=0.02, help="Early-stop PPO update if 16-mb running KL exceeds threshold")
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--ent-coef", type=float, default=0.005)
+    p.add_argument("--ent-coef-end", type=float, default=0.0005, help="Final cosine-annealed entropy coefficient")
+    p.add_argument("--sub-ent-scale", type=float, default=1.0, help="Relative weight on active sub-head entropy")
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--spatial-ch", type=int, default=32)

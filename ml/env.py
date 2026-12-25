@@ -560,9 +560,11 @@ class PopcountLCCEnv:
                 meta.zero_tick_streak = 0
             elif op == AgentOp.WAIT_MICRO_6:
                 ticks = 6
+                action_costs[env_i] = 0.0005
                 meta.zero_tick_streak = 0
             elif op == AgentOp.WAIT_MICRO_24:
                 ticks = 24
+                action_costs[env_i] = 0.0005
                 meta.zero_tick_streak = 0
             elif op == AgentOp.PLACE:
                 x, y = cell_to_world(cell, dx, dy)

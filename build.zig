@@ -15,11 +15,15 @@ pub fn build(b: *std.Build) void {
     // units without enabling the optimizer or changing runtime safety.
     const split = (!dev and optimize == .fast) or (dev and target.result.cpu.arch == .aarch64 and optimize == .debug);
     const cold: std.builtin.Optimize = if (dev) .debug else .small;
+    // A Linux shared library runs under the host TLS setup. Use pthreads
+    // because Zig standalone startup never initializes its thread layout.
+    const host_threads: ?bool = if (target.result.os.tag == .linux) true else null;
     const lib = b.addLibrary(.{
         .name = name,
         .linkage = .dynamic,
         .use_llvm = backend,
         .root_module = b.createModule(.{
+            .link_libc = host_threads,
             .root_source_file = if (split) b.addWriteFiles().add("library.zig", "") else b.path("native/popcount.zig"),
             .strip = strip,
             .target = target,
@@ -33,6 +37,7 @@ pub fn build(b: *std.Build) void {
             .name = "popcount-api",
             .use_llvm = backend,
             .root_module = b.createModule(.{
+                .link_libc = host_threads,
                 .root_source_file = b.path("native/popcount.zig"),
                 .target = target,
                 .optimize = optimize,

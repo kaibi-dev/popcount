@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .env import AgentOp, PopcountLCCEnv
-from .popcount_ffi import PC_GRID_CELLS
+from .popcount_ffi import PC_GRID_CELLS, Op, cell_to_world, world_to_cell
 
 
 def main() -> None:
@@ -42,7 +42,23 @@ def main() -> None:
     mask_ms = (time.perf_counter() - t_mask) * 1000.0
     legal_cells = int(pm[0].sum())
     print(f"[bench] shop 0 exact 75x58 site_mask: {legal_cells}/{PC_GRID_CELLS} legal+affordable cells ({mask_ms:.3f} ms)")
-    assert legal_cells > 0, "Expected at least one legal placement for shop 0"
+    sites = []
+    if not legal_cells:
+        batch = env.batches[0]
+        core = batch.view(0).core
+        for j in range(core.build_count):
+            act = core.actions[j]
+            if act.op != Op.PLACE or act.shop != 0:
+                continue
+            cell = world_to_cell(act.x, act.y)
+            if cell is None:
+                continue
+            ok, price = batch.site(0, 0, act.x, act.y)
+            if ok and price <= core.global_.cash:
+                x, y = cell_to_world(cell)
+                sites.append((cell, (act.x - x, act.y - y)))
+        assert sites, "Expected at least one legal placement for shop 0"
+        print(f"[bench] using {len(sites)} verified off-center placements for shop 0")
 
     # Verify fork counterfactual check
     t_fork = time.perf_counter()
@@ -65,8 +81,11 @@ def main() -> None:
                 ops[i] = AgentOp.PLACE
                 sub[i] = 0
                 valid_idx = np.flatnonzero(env.query_place_masks([i], [0])[0])
-                cells[i] = int(rng.choice(valid_idx))
-                offs[i] = rng.uniform(-1.5, 1.5, size=2)
+                if valid_idx.size:
+                    cells[i] = int(rng.choice(valid_idx))
+                    offs[i] = rng.uniform(-1.5, 1.5, size=2)
+                else:
+                    cells[i], offs[i] = sites[rng.integers(len(sites))]
                 placed += 1
             elif obs["op_mask"][i, AgentOp.TARGET_SWAP] and step % 5 == 1:
                 ops[i] = AgentOp.TARGET_SWAP

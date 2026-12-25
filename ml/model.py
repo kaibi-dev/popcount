@@ -89,7 +89,7 @@ def masked_categorical(logits: torch.Tensor, mask: torch.Tensor) -> Categorical:
     # Guard against an all-false row (e.g. non-selected branch during batch eval)
     empty = ~safe_mask.any(dim=-1, keepdim=True)
     safe_mask = safe_mask | empty
-    masked = logits.masked_fill(~safe_mask, -1e9)
+    masked = logits.float().masked_fill(~safe_mask, -1e9)
     return Categorical(logits=masked)
 
 
@@ -302,13 +302,13 @@ class PopcountAgent(nn.Module):
             gy = (cell // PC_GRID_W).clamp(0, PC_GRID_H - 1)
             gx = (cell % PC_GRID_W).clamp(0, PC_GRID_W - 1)
             cell_feat = enc["spatial"][batch_idx, :, gy, gx]
-            mean = torch.tanh(self.offset_head(torch.cat([ctx, cell_feat], dim=-1))) * 2.0
-            std = self.offset_log_std.clamp(-2.5, 0.5).exp().expand_as(mean)
+            mean = (torch.tanh(self.offset_head(torch.cat([ctx, cell_feat], dim=-1))) * 2.0).float()
+            std = self.offset_log_std.float().clamp(-2.5, 0.5).exp().expand_as(mean)
             off_dist = Normal(mean, std)
             if given_offset is None:
                 off_sample = mean if deterministic else off_dist.sample().clamp(-2.0, 2.0)
                 offset = torch.where(needs_spatial.unsqueeze(-1), off_sample, offset)
-            off_lp = off_dist.log_prob(offset).sum(dim=-1)
+            off_lp = off_dist.log_prob(offset.float()).sum(dim=-1)
             off_ent = off_dist.entropy().sum(dim=-1)
             log_prob = torch.where(needs_spatial, log_prob + off_lp, log_prob)
             entropy = torch.where(needs_spatial, entropy + off_ent, entropy)
@@ -319,9 +319,9 @@ class PopcountAgent(nn.Module):
                 sub_arg=sub_arg,
                 cell=cell,
                 offset=offset,
-                log_prob=log_prob,
-                entropy=entropy,
-                value=enc["value"],
+                log_prob=log_prob.float(),
+                entropy=entropy.float(),
+                value=enc["value"].float(),
             ),
             place_mask_out,
         )

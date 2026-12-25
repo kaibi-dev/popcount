@@ -105,6 +105,10 @@ def train(args: argparse.Namespace) -> None:
     print(f"[popcount-ml] PopcountAgent params={n_params:,} total_envs={N} batch={T * N}")
 
     optimizer = torch.optim.AdamW(agent.parameters(), lr=args.lr, eps=1e-5, weight_decay=1e-4)
+    use_amp = (device.type == "cuda") and (not args.no_amp)
+    amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
+    if use_amp:
+        print(f"[popcount-ml] AMP enabled ({amp_dtype})")
 
     # Pre-allocate rollout buffers on host RAM (pin-friendly contiguous numpy arrays)
     obs_buf = {
@@ -149,7 +153,7 @@ def train(args: argparse.Namespace) -> None:
                 for k in obs_buf:
                     obs_buf[k][step] = obs[k]
 
-                with torch.no_grad():
+                with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                     obs_t = obs_to_torch(obs, device)
                     out, pm_t = agent.act_or_evaluate(obs_t, env=env)
 
@@ -190,8 +194,8 @@ def train(args: argparse.Namespace) -> None:
                                 tr_path = trace_dir / f"{safe}-R{args.target_round}-${int(spent)}.json"
                                 info["trace"].save_json(tr_path)
 
-            with torch.no_grad():
-                next_val = agent.encode(obs_to_torch(obs, device))["value"].cpu().numpy()
+            with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                next_val = agent.encode(obs_to_torch(obs, device))["value"].float().cpu().numpy()
 
             # Compute GAE advantages
             adv = np.zeros((T, N), dtype=np.float32)
@@ -238,14 +242,15 @@ def train(args: argparse.Namespace) -> None:
                     mb_adv = torch.from_numpy(flat_adv[mb]).to(device)
                     mb_ret = torch.from_numpy(flat_ret[mb]).to(device)
 
-                    out, _ = agent.act_or_evaluate(
-                        mb_obs,
-                        given_op=mb_op,
-                        given_sub_arg=mb_arg,
-                        given_cell=mb_cell,
-                        given_offset=mb_off,
-                        given_place_mask=mb_pm,
-                    )
+                    with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                        out, _ = agent.act_or_evaluate(
+                            mb_obs,
+                            given_op=mb_op,
+                            given_sub_arg=mb_arg,
+                            given_cell=mb_cell,
+                            given_offset=mb_off,
+                            given_place_mask=mb_pm,
+                        )
                     log_ratio = (out.log_prob - mb_old_lp).clamp(-10.0, 10.0)
                     ratio = log_ratio.exp()
                     pg1 = -mb_adv * ratio
@@ -340,6 +345,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--spatial-ch", type=int, default=32)
     p.add_argument("--n-layers", type=int, default=2)
     p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "mps"])
+    p.add_argument("--no-amp", action="store_true", help="Disable bfloat16/fp16 autocast on CUDA")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--resume", default="", help="Optional checkpoint path to resume from")
     p.add_argument("--log-every", type=int, default=1)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -229,6 +230,14 @@ def train(args: argparse.Namespace) -> None:
 
             rollout_dt = time.perf_counter() - rollout_t0
 
+            # Per-map advantage normalization (GRPO-style within-map centering: eliminates cross-map difficulty bias)
+            lpm = args.lanes_per_map
+            for m_idx in range(len(catalog_paths)):
+                s0 = m_idx * lpm
+                s1 = s0 + lpm
+                sub = adv[:, s0:s1]
+                adv[:, s0:s1] = (sub - sub.mean()) / (sub.std() + 1e-8)
+
             # Flatten [T, N, ...] -> [T*N, ...]
             B = T * N
             flat_obs = {k: v.reshape(B, *v.shape[2:]) for k, v in obs_buf.items()}
@@ -238,10 +247,14 @@ def train(args: argparse.Namespace) -> None:
             flat_off = act_off.reshape(B, 2)
             flat_pm = act_pm.reshape(B, PC_GRID_CELLS)
             flat_lp = logprobs.reshape(B)
-            flat_adv = adv.reshape(B)
+            flat_adv = np.clip(adv.reshape(B), -5.0, 5.0)
             flat_ret = returns.reshape(B)
-            flat_adv = (flat_adv - flat_adv.mean()) / (flat_adv.std() + 1e-8)
-            flat_adv = np.clip(flat_adv, -5.0, 5.0)
+
+            # Smooth cosine LR schedule to stop late-stage policy oscillation
+            frac = min(1.0, (update - 1) / max(1, args.updates - 1))
+            cur_lr = args.lr_end + 0.5 * (args.lr - args.lr_end) * (1.0 + math.cos(math.pi * frac))
+            for pg in optimizer.param_groups:
+                pg["lr"] = cur_lr
 
             # PPO update epochs with target-KL early stopping to prevent post-win collapse
             opt_t0 = time.perf_counter()
@@ -358,7 +371,7 @@ def train(args: argparse.Namespace) -> None:
                     f"win={win_rate*100:5.1f}% rnd={avg_round:5.1f} win$={avg_spend:7.0f} "
                     f"twr={avg_twr:4.1f} T={avg_max_tier:3.1f} micro={avg_micro:5.1f} | "
                     f"pg={np.mean(pg_losses):+.3f} vf={np.mean(v_losses):.3f} "
-                    f"ent={np.mean(entropies):.2f} kl={np.mean(approx_kls):.4f} | maxR=[{best_rnd_str}] lcc=[{best_str}]",
+                    f"ent={np.mean(entropies):.2f} kl={np.mean(approx_kls):.4f} lr={cur_lr:.1e} | maxR=[{best_rnd_str}] lcc=[{best_str}]",
                     flush=True,
                 )
 
@@ -419,17 +432,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-towers", type=int, default=10, help="Max simultaneous placed towers (forces compact Tier-5 builds)")
     p.add_argument("--lanes-per-map", type=int, default=20, help="Parallel simulation lanes per catalog")
     p.add_argument("--jobs", type=int, default=20, help="Worker threads per C batch")
-    p.add_argument("--rollout-steps", type=int, default=128, help="Steps per env per PPO update")
-    p.add_argument("--updates", type=int, default=3000, help="Total PPO updates")
+    p.add_argument("--rollout-steps", type=int, default=256, help="Steps per env per PPO update (256 covers full R6->R100)")
+    p.add_argument("--updates", type=int, default=1500, help="Total PPO updates")
     p.add_argument("--ppo-epochs", type=int, default=2)
     p.add_argument("--minibatch-size", type=int, default=256)
-    p.add_argument("--lr", type=float, default=1.5e-4)
+    p.add_argument("--lr", type=float, default=1.0e-4)
+    p.add_argument("--lr-end", type=float, default=2.5e-5, help="Final cosine-annealed learning rate")
     p.add_argument("--gamma", type=float, default=0.985, help="Per-round discount factor (zero discount on mid-round micro)")
     p.add_argument("--gae-lambda", type=float, default=0.96)
     p.add_argument("--clip-coef", type=float, default=0.2)
-    p.add_argument("--target-kl", type=float, default=0.025, help="Early-stop PPO update if 16-mb running KL exceeds threshold")
+    p.add_argument("--target-kl", type=float, default=0.02, help="Early-stop PPO update if 16-mb running KL exceeds threshold")
     p.add_argument("--vf-coef", type=float, default=0.5)
-    p.add_argument("--ent-coef", type=float, default=0.008)
+    p.add_argument("--ent-coef", type=float, default=0.005)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--spatial-ch", type=int, default=32)

@@ -339,7 +339,7 @@ class PopcountAgent(nn.Module):
             gx = (cell % PC_GRID_W).clamp(0, PC_GRID_W - 1)
             cell_feat = enc["spatial"][batch_idx, :, gy, gx]
             mean = (torch.tanh(self.offset_head(torch.cat([ctx, cell_feat], dim=-1))) * 2.0).float()
-            std = self.offset_log_std.float().clamp(-2.5, -0.3).exp().expand_as(mean)
+            std = self.offset_log_std.float().clamp(-0.8, -0.3).exp().expand_as(mean)
             off_dist = Normal(mean, std)
             if given_offset is None:
                 off_sample = mean if deterministic else off_dist.sample().clamp(-2.0, 2.0)

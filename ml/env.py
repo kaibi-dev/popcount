@@ -659,13 +659,15 @@ class PopcountLCCEnv:
             per_batch_ticks[meta.batch_idx].append(ticks)
 
         # Step all C batches in parallel across each batch's worker pool
+        errored_envs: set[int] = set()
         for b_idx, batch in enumerate(self.batches):
             try:
                 batch.step_actions(per_batch_actions[b_idx], per_batch_ticks[b_idx], until_idle=True)
             except RuntimeError:
-                # Recover any individual errored lane cleanly without crashing training
+                # Recover any individual errored lane cleanly and force episode termination + meta reset
                 for l_idx in range(batch.count):
                     if batch.lane_error(l_idx) is not None:
+                        errored_envs.add(b_idx * self.lanes_per_catalog + l_idx)
                         new_seed = int(self._rng.integers(1, 2**30))
                         batch.reset(l_idx, new_seed)
 
@@ -676,6 +678,22 @@ class PopcountLCCEnv:
 
         for env_i, meta in enumerate(self.lanes):
             batch = self.batches[meta.batch_idx]
+            if env_i in errored_envs:
+                # Lane was already reset above; mark terminal cleanly without saving a corrupted trace
+                dones[env_i] = True
+                rewards[env_i] = -0.2
+                nv = batch.view(meta.local_lane)
+                meta.last_round = int(nv.core.global_.round)
+                meta.last_lives = float(nv.core.global_.lives)
+                meta.last_cash = float(nv.core.global_.cash)
+                meta.total_spent = 0.0
+                meta.zero_tick_streak = 0
+                meta.micro_actions = 0
+                meta.steps = 0
+                if self.record_traces:
+                    meta.trace = EpisodeTrace(meta.catalog.map_name, str(meta.catalog.path), meta.seed)
+                infos.append({})
+                continue
             v = batch.view(meta.local_lane)
             g = v.core.global_
             meta.steps += 1

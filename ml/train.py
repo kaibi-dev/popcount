@@ -277,6 +277,10 @@ def train(args: argparse.Namespace) -> None:
                     log_ratio = (out.log_prob - mb_old_lp).clamp(-10.0, 10.0)
                     ratio = log_ratio.exp()
                     mb_kl = float(((ratio - 1.0) - log_ratio).mean().item())
+                    # Guard against single outlier minibatch blowing up weights before backward()
+                    if args.target_kl > 0.0 and mb_kl > max(0.08, 3.0 * args.target_kl):
+                        del out, mb_obs, log_ratio, ratio
+                        continue
                     pg1 = -mb_adv * ratio
                     pg2 = -mb_adv * ratio.clamp(1.0 - args.clip_coef, 1.0 + args.clip_coef)
                     pg_loss = torch.max(pg1, pg2).mean()
@@ -289,7 +293,7 @@ def train(args: argparse.Namespace) -> None:
                         else op_ent.new_zeros(())
                     )
                     ent = op_ent + sub_ent
-                    loss = pg_loss + args.vf_coef * v_loss - args.ent_coef * op_ent - (args.ent_coef * 1.5) * sub_ent
+                    loss = pg_loss + args.vf_coef * v_loss - args.ent_coef * op_ent - (args.ent_coef * 1.25) * sub_ent
 
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -419,13 +423,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--updates", type=int, default=3000, help="Total PPO updates")
     p.add_argument("--ppo-epochs", type=int, default=2)
     p.add_argument("--minibatch-size", type=int, default=256)
-    p.add_argument("--lr", type=float, default=2.0e-4)
+    p.add_argument("--lr", type=float, default=1.5e-4)
     p.add_argument("--gamma", type=float, default=0.985, help="Per-round discount factor (zero discount on mid-round micro)")
     p.add_argument("--gae-lambda", type=float, default=0.96)
     p.add_argument("--clip-coef", type=float, default=0.2)
-    p.add_argument("--target-kl", type=float, default=0.03, help="Early-stop PPO update if 16-mb running KL exceeds threshold")
+    p.add_argument("--target-kl", type=float, default=0.025, help="Early-stop PPO update if 16-mb running KL exceeds threshold")
     p.add_argument("--vf-coef", type=float, default=0.5)
-    p.add_argument("--ent-coef", type=float, default=0.015)
+    p.add_argument("--ent-coef", type=float, default=0.008)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--spatial-ch", type=int, default=32)

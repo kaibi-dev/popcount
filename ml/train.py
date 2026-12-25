@@ -148,6 +148,7 @@ def train(args: argparse.Namespace) -> None:
     obs = env.observe()
     best_lcc: dict[str, float] = {}
     best_round_seen: dict[str, int] = {}
+    best_avg_round = 0.0
     recent_episodes: list[dict[str, Any]] = []
     global_steps = 0
     t0 = time.perf_counter()
@@ -239,13 +240,17 @@ def train(args: argparse.Namespace) -> None:
             flat_adv = adv.reshape(B)
             flat_ret = returns.reshape(B)
             flat_adv = (flat_adv - flat_adv.mean()) / (flat_adv.std() + 1e-8)
+            flat_adv = np.clip(flat_adv, -5.0, 5.0)
 
-            # PPO update epochs
+            # PPO update epochs with target-KL early stopping to prevent post-win collapse
             opt_t0 = time.perf_counter()
             agent.train()
             pg_losses, v_losses, entropies, approx_kls = [], [], [], []
             perm = np.arange(B)
+            kl_stop = False
             for _ in range(args.ppo_epochs):
+                if kl_stop:
+                    break
                 np.random.shuffle(perm)
                 for start in range(0, B, args.minibatch_size):
                     mb = perm[start : start + args.minibatch_size]
@@ -270,6 +275,10 @@ def train(args: argparse.Namespace) -> None:
                         )
                     log_ratio = (out.log_prob - mb_old_lp).clamp(-10.0, 10.0)
                     ratio = log_ratio.exp()
+                    mb_kl = float(((ratio - 1.0) - log_ratio).mean().item())
+                    if args.target_kl > 0.0 and len(approx_kls) >= 2 and mb_kl > 1.5 * args.target_kl:
+                        kl_stop = True
+                        break
                     pg1 = -mb_adv * ratio
                     pg2 = -mb_adv * ratio.clamp(1.0 - args.clip_coef, 1.0 + args.clip_coef)
                     pg_loss = torch.max(pg1, pg2).mean()
@@ -285,7 +294,9 @@ def train(args: argparse.Namespace) -> None:
                     pg_losses.append(float(pg_loss.item()))
                     v_losses.append(float(v_loss.item()))
                     entropies.append(float(ent.item()))
-                    approx_kls.append(float(((ratio - 1.0) - log_ratio).mean().item()))
+                    approx_kls.append(mb_kl)
+                if args.target_kl > 0.0 and approx_kls and float(np.mean(approx_kls)) > args.target_kl:
+                    kl_stop = True
 
             opt_dt = time.perf_counter() - opt_t0
             sps = B / max(1e-6, rollout_dt + opt_dt)
@@ -336,6 +347,21 @@ def train(args: argparse.Namespace) -> None:
                     flush=True,
                 )
 
+                if avg_round > best_avg_round and len(recent_episodes) >= 32:
+                    best_avg_round = avg_round
+                    torch.save(
+                        {
+                            "update": update,
+                            "global_steps": global_steps,
+                            "avg_round": avg_round,
+                            "model": agent.state_dict(),
+                            "budgets": env.map_budgets,
+                            "best_lcc": best_lcc,
+                            "args": vars(args),
+                        },
+                        out_dir / "best_avg_round.pt",
+                    )
+
             if update % args.save_every == 0 or update == args.updates:
                 ckpt_path = out_dir / f"checkpoint_{update:05d}.pt"
                 torch.save(
@@ -381,12 +407,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--updates", type=int, default=3000, help="Total PPO updates")
     p.add_argument("--ppo-epochs", type=int, default=2)
     p.add_argument("--minibatch-size", type=int, default=512)
-    p.add_argument("--lr", type=float, default=2.5e-4)
+    p.add_argument("--lr", type=float, default=1.5e-4)
     p.add_argument("--gamma", type=float, default=0.985, help="Per-round discount factor (zero discount on mid-round micro)")
     p.add_argument("--gae-lambda", type=float, default=0.96)
     p.add_argument("--clip-coef", type=float, default=0.2)
+    p.add_argument("--target-kl", type=float, default=0.025, help="Early-stop PPO update if KL exceeds threshold")
     p.add_argument("--vf-coef", type=float, default=0.5)
-    p.add_argument("--ent-coef", type=float, default=0.004)
+    p.add_argument("--ent-coef", type=float, default=0.012)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--spatial-ch", type=int, default=32)

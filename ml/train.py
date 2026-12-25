@@ -277,6 +277,7 @@ def train(args: argparse.Namespace) -> None:
                     ratio = log_ratio.exp()
                     mb_kl = float(((ratio - 1.0) - log_ratio).mean().item())
                     if args.target_kl > 0.0 and len(approx_kls) >= 2 and mb_kl > 1.5 * args.target_kl:
+                        del out, mb_obs, log_ratio, ratio
                         kl_stop = True
                         break
                     pg1 = -mb_adv * ratio
@@ -295,6 +296,7 @@ def train(args: argparse.Namespace) -> None:
                     v_losses.append(float(v_loss.item()))
                     entropies.append(float(ent.item()))
                     approx_kls.append(mb_kl)
+                    del out, mb_obs, log_ratio, ratio, loss, pg_loss, v_loss, ent
                 if args.target_kl > 0.0 and approx_kls and float(np.mean(approx_kls)) > args.target_kl:
                     kl_stop = True
 
@@ -406,7 +408,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--rollout-steps", type=int, default=128, help="Steps per env per PPO update")
     p.add_argument("--updates", type=int, default=3000, help="Total PPO updates")
     p.add_argument("--ppo-epochs", type=int, default=2)
-    p.add_argument("--minibatch-size", type=int, default=512)
+    p.add_argument("--minibatch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=1.5e-4)
     p.add_argument("--gamma", type=float, default=0.985, help="Per-round discount factor (zero discount on mid-round micro)")
     p.add_argument("--gae-lambda", type=float, default=0.96)

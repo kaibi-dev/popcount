@@ -101,7 +101,7 @@ def train(args: argparse.Namespace) -> None:
     agent = PopcountAgent(d_model=args.d_model, spatial_ch=args.spatial_ch, n_layers=args.n_layers).to(device)
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device, weights_only=True)
-        agent.load_state_dict(ckpt["model"])
+        agent.load_compatible_state_dict(ckpt["model"])
         print(f"[popcount-ml] resumed from {args.resume}")
 
     n_params = sum(p.numel() for p in agent.parameters())
@@ -131,6 +131,7 @@ def train(args: argparse.Namespace) -> None:
         "group_mask": np.empty((T, N, MAX_GROUPS), dtype=bool),
         "op_mask": np.empty((T, N, NUM_OPS), dtype=bool),
         "upgrade_mask": np.empty((T, N, MAX_TOWERS * 3), dtype=bool),
+        "save_mask": np.empty((T, N, MAX_TOWERS * 3), dtype=bool),
         "target_mask": np.empty((T, N, MAX_TOWERS * 2), dtype=bool),
         "aim_mask": np.empty((T, N, MAX_TOWERS), dtype=bool),
         "hero_mask": np.empty((T, N, MAX_TOWERS), dtype=bool),
@@ -448,7 +449,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--target-round", type=int, default=100, help="Target victory round (100 = full CHIMPS)")
     p.add_argument("--budget", type=float, default=178000.0, help="Initial target cash budget")
     p.add_argument("--spend-penalty", type=float, default=0.05, help="Continuous spend regularizer weight (per $100k)")
-    p.add_argument("--max-towers", type=int, default=10, help="Max simultaneous placed towers (forces compact Tier-5 builds)")
+    p.add_argument("--max-towers", type=int, default=32, help="Max simultaneous placed towers (32 = full uncapped grid)")
     p.add_argument("--lanes-per-map", type=int, default=20, help="Parallel simulation lanes per catalog")
     p.add_argument("--jobs", type=int, default=20, help="Worker threads per C batch")
     p.add_argument("--rollout-steps", type=int, default=256, help="Steps per env per PPO update (256 covers full R6->R100)")

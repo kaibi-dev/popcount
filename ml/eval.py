@@ -21,7 +21,7 @@ def evaluate(args: argparse.Namespace) -> None:
         spatial_ch=int(saved_args.get("spatial_ch", 32)),
         n_layers=int(saved_args.get("n_layers", 2)),
     ).to(device)
-    agent.load_state_dict(ckpt["model"])
+    agent.load_compatible_state_dict(ckpt["model"])
     agent.eval()
 
     env = PopcountLCCEnv(

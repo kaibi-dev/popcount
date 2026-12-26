@@ -35,7 +35,7 @@ TOWER_DIM = 28
 SHOP_DIM = 12
 ABILITY_DIM = 10
 GROUP_DIM = 11
-NUM_OPS = 10
+NUM_OPS = 11
 
 
 class AgentOp:
@@ -49,6 +49,7 @@ class AgentOp:
     AIM_OR_CURSOR = 7
     LEVEL_HERO = 8
     REMOVE_OR_SELL = 9
+    SAVE_FOR_UPGRADE = 10
 
 
 @dataclass
@@ -97,6 +98,7 @@ class LaneMeta:
     legal_aim_actions: dict[int, PcAction] = field(default_factory=dict)
     legal_remove_actions: list[PcAction] = field(default_factory=list)
     legal_upgrade_actions: dict[tuple[int, int], tuple[PcAction, float]] = field(default_factory=dict)
+    legal_save_targets: dict[tuple[int, int], tuple[int, int, float]] = field(default_factory=dict)
     legal_level_actions: dict[int, tuple[PcAction, float]] = field(default_factory=dict)
     legal_shop_mask: np.ndarray = field(default_factory=lambda: np.zeros(MAX_SHOP, dtype=bool))
 
@@ -208,10 +210,14 @@ class PopcountLCCEnv:
             wins = [s for w, s in hist if w]
             win_rate = len(wins) / len(hist)
             cur = self.map_budgets[map_name]
-            if win_rate >= 0.50 and wins:
+            if win_rate >= 0.45 and wins:
                 p50 = float(np.median(wins))
-                self.map_budgets[map_name] = max(5000.0, min(cur * 0.95, p50 * 0.96))
-            elif win_rate < 0.20 and wins:
+                p25 = float(np.percentile(wins, 25))
+                # Always keep the under-budget target reachable just below current winning spend
+                # so the +2.0 budget bonus continuously pulls LCC downward without collapsing to $17k.
+                target = max(5000.0, min(p50 * 0.96, p25 * 0.99))
+                self.map_budgets[map_name] = (0.5 * cur + 0.5 * target) if cur < p50 else target
+            elif win_rate < 0.15 and cur < 178909.0:
                 self.map_budgets[map_name] = min(178909.0, cur * 1.05)
 
     def _populate_lane_obs(
@@ -234,6 +240,7 @@ class PopcountLCCEnv:
         group_mask: np.ndarray,
         op_mask: np.ndarray,
         upgrade_mask: np.ndarray,
+        save_mask: np.ndarray,
         target_mask: np.ndarray,
         aim_mask: np.ndarray,
         hero_mask: np.ndarray,
@@ -249,6 +256,7 @@ class PopcountLCCEnv:
         meta.legal_aim_actions.clear()
         meta.legal_remove_actions.clear()
         meta.legal_upgrade_actions.clear()
+        meta.legal_save_targets.clear()
         meta.legal_level_actions.clear()
         meta.legal_shop_mask.fill(False)
 
@@ -367,6 +375,12 @@ class PopcountLCCEnv:
                 1.0 if ((ti, 1) in meta.legal_upgrade_actions) else 0.0,
                 1.0 if ((ti, 2) in meta.legal_upgrade_actions) else 0.0,
             ]
+            # Unaffordable future upgrades (up to $85k) are eligible SAVE_FOR_UPGRADE macro targets
+            if t.hero_level < 0:
+                for path_i, upg_price in enumerate((float(t.upgrade_top), float(t.upgrade_middle), float(t.upgrade_bottom))):
+                    if upg_price > cash and 0.0 < upg_price <= 85000.0 and (ti, path_i) not in meta.legal_upgrade_actions:
+                        meta.legal_save_targets[(ti, path_i)] = (ti, path_i, upg_price)
+                        save_mask[env_i, ti * 3 + path_i] = True
 
         # Abilities table
         n_ab = min(int(v.ability_count), MAX_ABILITIES)
@@ -451,6 +465,7 @@ class PopcountLCCEnv:
             op_mask[env_i, AgentOp.AIM_OR_CURSOR] = bool(meta.legal_aim_actions)
             op_mask[env_i, AgentOp.LEVEL_HERO] = bool(meta.legal_level_actions)
             op_mask[env_i, AgentOp.REMOVE_OR_SELL] = bool(meta.legal_remove_actions)
+            op_mask[env_i, AgentOp.SAVE_FOR_UPGRADE] = (not active) and bool(meta.legal_save_targets)
 
     def observe(self) -> dict[str, np.ndarray]:
         N = self.num_envs
@@ -473,6 +488,7 @@ class PopcountLCCEnv:
         group_mask = np.zeros((N, MAX_GROUPS), dtype=bool)
         op_mask = np.zeros((N, NUM_OPS), dtype=bool)
         upgrade_mask = np.zeros((N, MAX_TOWERS * 3), dtype=bool)
+        save_mask = np.zeros((N, MAX_TOWERS * 3), dtype=bool)
         target_mask = np.zeros((N, MAX_TOWERS * 2), dtype=bool)
         aim_mask = np.zeros((N, MAX_TOWERS), dtype=bool)
         hero_mask = np.zeros((N, MAX_TOWERS), dtype=bool)
@@ -486,7 +502,7 @@ class PopcountLCCEnv:
                 shop_out, shop_mask, shop_vocab_ids,
                 abilities_out, ability_mask, ability_vocab_ids,
                 groups_out, group_mask,
-                op_mask, upgrade_mask, target_mask, aim_mask, hero_mask, remove_mask,
+                op_mask, upgrade_mask, save_mask, target_mask, aim_mask, hero_mask, remove_mask,
             )
 
         return {
@@ -506,6 +522,7 @@ class PopcountLCCEnv:
             "group_mask": group_mask,
             "op_mask": op_mask,
             "upgrade_mask": upgrade_mask,
+            "save_mask": save_mask,
             "target_mask": target_mask,
             "aim_mask": aim_mask,
             "hero_mask": hero_mask,
@@ -535,6 +552,7 @@ class PopcountLCCEnv:
         per_batch_ticks: list[list[int]] = [[] for _ in self.batches]
         spend_deltas = np.zeros(self.num_envs, dtype=np.float32)
         action_costs = np.zeros(self.num_envs, dtype=np.float32)
+        save_goals: dict[int, tuple[int, int]] = {}
 
         for env_i, meta in enumerate(self.lanes):
             batch = self.batches[meta.batch_idx]
@@ -651,6 +669,18 @@ class PopcountLCCEnv:
                 else:
                     ticks = 6 if active else 0
                     meta.zero_tick_streak = 0
+            elif op == AgentOp.SAVE_FOR_UPGRADE:
+                # Commit 1 clean full round to saving for (slot, path), then auto-buy if affordable!
+                slot, path = divmod(arg, 3)
+                entry = meta.legal_save_targets.get((slot, path))
+                if not active:
+                    act = PcAction(op=int(Op.START), shop=PC_HOLD, id=-1, path=PC_HOLD)
+                    ticks = 60000
+                else:
+                    ticks = 60000
+                meta.zero_tick_streak = 0
+                if entry is not None:
+                    save_goals[env_i] = (entry[0], entry[1])
 
             if meta.trace is not None and act.op != PC_HOLD:
                 rec = _action_to_trace_dict(meta.catalog, act, int(g.round), int(g.tick))
@@ -672,6 +702,67 @@ class PopcountLCCEnv:
                         errored_envs.add(b_idx * self.lanes_per_catalog + l_idx)
                         new_seed = int(self._rng.integers(1, 2**30))
                         batch.reset(l_idx, new_seed)
+
+        # Fulfill any SAVE_FOR_UPGRADE macro-option whose target upgrade became affordable after the round
+        if save_goals:
+            for b_idx, batch in enumerate(self.batches):
+                auto_acts: list[PcAction] = []
+                auto_ticks: list[int] = []
+                any_auto = False
+                pending_records: list[tuple[int, PcAction, float, int, int]] = []
+                for l_idx in range(batch.count):
+                    env_i = b_idx * self.lanes_per_catalog + l_idx
+                    goal = save_goals.get(env_i)
+                    chosen_act = PcAction.hold()
+                    if goal is not None and env_i not in errored_envs:
+                        v = batch.view(l_idx)
+                        g = v.core.global_
+                        if int(g.phase) == 0:
+                            want_slot, want_path = goal
+                            n_build = int(v.core.build_count)
+                            for ci in range(n_build):
+                                cand = v.core.actions[ci]
+                                op_id = int(cand.op)
+                                if op_id == Op.PLACE or op_id == Op.START:
+                                    break
+                                if (
+                                    op_id == Op.UPGRADE
+                                    and int(round(v.core.choices[ci].slot)) == want_slot
+                                    and int(cand.path) == want_path
+                                ):
+                                    chosen_act = PcAction(
+                                        op=int(cand.op),
+                                        shop=int(cand.shop),
+                                        id=int(cand.id),
+                                        path=int(cand.path),
+                                        previous=int(cand.previous),
+                                        target=int(cand.target),
+                                        x=float(cand.x),
+                                        y=float(cand.y),
+                                        x2=float(cand.x2),
+                                        y2=float(cand.y2),
+                                        points=int(cand.points),
+                                    )
+                                    any_auto = True
+                                    rec = _action_to_trace_dict(self.lanes[env_i].catalog, chosen_act, int(g.round), int(g.tick))
+                                    pending_records.append((env_i, float(v.core.choices[ci].cost), rec))
+                                    break
+                    auto_acts.append(chosen_act)
+                    auto_ticks.append(0)
+                if any_auto:
+                    try:
+                        batch.step_actions(auto_acts, auto_ticks, until_idle=True)
+                        for env_i, cost, rec in pending_records:
+                            spend_deltas[env_i] += cost
+                            meta = self.lanes[env_i]
+                            if meta.trace is not None and rec is not None:
+                                meta.trace.decisions.append(rec)
+                    except RuntimeError:
+                        for l_idx in range(batch.count):
+                            if batch.lane_error(l_idx) is not None:
+                                errored_envs.add(b_idx * self.lanes_per_catalog + l_idx)
+                                new_seed = int(self._rng.integers(1, 2**30))
+                                batch.reset(l_idx, new_seed)
 
         rewards = np.zeros(self.num_envs, dtype=np.float32)
         dones = np.zeros(self.num_envs, dtype=bool)

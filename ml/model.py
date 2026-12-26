@@ -164,6 +164,21 @@ class PopcountAgent(nn.Module):
             nn.Linear(d_model, 1),
         )
 
+    def load_compatible_state_dict(self, state_dict: dict[str, torch.Tensor]) -> None:
+        """Load weights seamlessly even when NUM_OPS expands (e.g. 10-op v9 -> 11-op SAVE_FOR_UPGRADE)."""
+        sd = dict(state_dict)
+        if "op_head.weight" in sd and sd["op_head.weight"].shape != self.op_head.weight.shape:
+            old_w = sd["op_head.weight"]
+            old_b = sd["op_head.bias"]
+            k = min(old_w.shape[0], self.op_head.weight.shape[0])
+            new_w = torch.zeros_like(self.op_head.weight)
+            new_b = torch.full_like(self.op_head.bias, -1.5)
+            new_w[:k] = old_w[:k].to(device=new_w.device, dtype=new_w.dtype)
+            new_b[:k] = old_b[:k].to(device=new_b.device, dtype=new_b.dtype)
+            sd["op_head.weight"] = new_w
+            sd["op_head.bias"] = new_b
+        self.load_state_dict(sd)
+
     def encode(self, obs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         B = obs["grid"].shape[0]
         device = obs["grid"].device
@@ -254,9 +269,9 @@ class PopcountAgent(nn.Module):
 
         # Precompute sub-arg distributions
         shop_dist = masked_categorical(self._pair_logits(self.shop_head, ctx, enc["shop"]).squeeze(-1), obs["shop_mask"])
-        upg_dist = masked_categorical(
-            self._pair_logits(self.upgrade_head, ctx, enc["towers"]).reshape(B, MAX_TOWERS * 3), obs["upgrade_mask"]
-        )
+        upg_logits = self._pair_logits(self.upgrade_head, ctx, enc["towers"]).reshape(B, MAX_TOWERS * 3)
+        upg_dist = masked_categorical(upg_logits, obs["upgrade_mask"])
+        save_dist = masked_categorical(upg_logits, obs["save_mask"])
         tgt_dist = masked_categorical(
             self._pair_logits(self.target_head, ctx, enc["towers"]).reshape(B, MAX_TOWERS * 2), obs["target_mask"]
         )
@@ -290,6 +305,7 @@ class PopcountAgent(nn.Module):
         apply_branch(AgentOp.AIM_OR_CURSOR, aim_dist)
         apply_branch(AgentOp.LEVEL_HERO, hero_dist)
         apply_branch(AgentOp.REMOVE_OR_SELL, rem_dist)
+        apply_branch(AgentOp.SAVE_FOR_UPGRADE, save_dist)
 
         # 2. Spatial coordinate selection for PLACE and AIM_OR_CURSOR
         is_place = op == AgentOp.PLACE

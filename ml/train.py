@@ -92,6 +92,8 @@ def train(args: argparse.Namespace) -> None:
         initial_budget=args.budget,
         spend_penalty=args.spend_penalty,
         max_towers=args.max_towers,
+        require_opening_placement=args.require_opening_placement,
+        opening_loss_penalty=args.opening_loss_penalty,
         record_traces=True,
         seed=args.seed,
     )
@@ -161,6 +163,14 @@ def train(args: argparse.Namespace) -> None:
     try:
         for update in range(1, args.updates + 1):
             rollout_t0 = time.perf_counter()
+            # Count the whole rollout per map. Fast opening losses can
+            # swamp the last 128 completions used for the dashboard.
+            outcomes = {
+                cat.map_name: {
+                    "episodes": 0, "empty_losses": 0, "past_r6": 0, "wins": 0, "max_round": 0,
+                }
+                for cat in env.catalogs
+            }
             agent.eval()
             for step in range(T):
                 for k in obs_buf:
@@ -199,6 +209,12 @@ def train(args: argparse.Namespace) -> None:
                     if len(recent_episodes) > 128:
                         recent_episodes.pop(0)
                     mname = info["map"]
+                    counts = outcomes[mname]
+                    counts["episodes"] += 1
+                    counts["empty_losses"] += int(not info["victory"] and info["tower_count"] == 0)
+                    counts["past_r6"] += int(info["final_round"] > 6)
+                    counts["wins"] += int(info["victory"])
+                    counts["max_round"] = max(counts["max_round"], info["final_round"])
                     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in mname)
                     if info["victory"]:
                         spent = info["total_spent"]
@@ -349,6 +365,7 @@ def train(args: argparse.Namespace) -> None:
                     "total_updates": args.updates,
                     "steps": global_steps,
                     "sps": round(sps, 1),
+                    "rollout_by_map": outcomes,
                     "rollout_s": round(rollout_dt, 3),
                     "opt_s": round(opt_dt, 3),
                     "win_rate": round(win_rate, 4),
@@ -450,6 +467,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--budget", type=float, default=178000.0, help="Initial target cash budget")
     p.add_argument("--spend-penalty", type=float, default=0.05, help="Continuous spend regularizer weight (per $100k)")
     p.add_argument("--max-towers", type=int, default=32, help="Max simultaneous placed towers (32 = full uncapped grid)")
+    p.add_argument("--require-opening-placement", action="store_true",
+                   help="Place a tower first when a legal, affordable opening site exists")
+    p.add_argument("--opening-loss-penalty", type=float, default=0.0,
+                   help="Penalty for the fraction of R6 layers remaining on an opening loss (0 to 0.5)")
     p.add_argument("--lanes-per-map", type=int, default=20, help="Parallel simulation lanes per catalog")
     p.add_argument("--jobs", type=int, default=20, help="Worker threads per C batch")
     p.add_argument("--rollout-steps", type=int, default=256, help="Steps per env per PPO update (256 covers full R6->R100)")

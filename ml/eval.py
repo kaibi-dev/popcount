@@ -30,6 +30,7 @@ def evaluate(args: argparse.Namespace) -> None:
         jobs_per_batch=min(args.episodes, args.jobs),
         target_round=args.target_round,
         initial_budget=args.budget,
+        require_opening_placement=bool(saved_args.get("require_opening_placement", False)),
         record_traces=True,
         seed=args.seed,
     )

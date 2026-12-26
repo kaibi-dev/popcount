@@ -91,6 +91,7 @@ class LaneMeta:
     zero_tick_streak: int = 0
     micro_actions: int = 0
     steps: int = 0
+    opening_rbe: float = 0.0
     trace: Optional[EpisodeTrace] = None
     # Cached legal per-step lookups from the latest tactical view
     legal_target_actions: dict[tuple[int, int], PcAction] = field(default_factory=dict)
@@ -150,6 +151,8 @@ class PopcountLCCEnv:
         max_zero_tick_streak: int = 10,
         record_traces: bool = False,
         seed: int = 1,
+        require_opening_placement: bool = False,
+        opening_loss_penalty: float = 0.0,
     ):
         self.catalogs: list[Catalog] = [Catalog(p) for p in catalog_paths]
         self.lanes_per_catalog = lanes_per_catalog
@@ -158,6 +161,10 @@ class PopcountLCCEnv:
         self.max_towers = max(1, min(MAX_TOWERS, int(max_towers)))
         self.max_zero_tick_streak = int(max_zero_tick_streak)
         self.record_traces = bool(record_traces)
+        self.require_opening_placement = require_opening_placement
+        if not 0 <= opening_loss_penalty <= 0.5:
+            raise ValueError("opening_loss_penalty must be between 0 and 0.5")
+        self.opening_loss_penalty = opening_loss_penalty
         self._rng = np.random.default_rng(seed)
 
         self.batches: list[Batch] = []
@@ -310,11 +317,21 @@ class PopcountLCCEnv:
         # Shop table
         n_shop = min(int(core.shop_count), MAX_SHOP)
         vocab = meta.catalog.shop_vocab_ids
+        # On maps where every attempted defense leaks, the placement cost
+        # makes starting empty the cheapest loss. Constrain only the opener,
+        # before sampling, so PPO uses the same masks during optimization.
+        opening = (
+            self.require_opening_placement and meta.steps == 0
+            and not active and core.tower_count == 0
+        )
         for si in range(n_shop):
             s = core.shop[si]
             avail = s.available > 0.5
             price = float(s.price)
             can_buy = avail and (price <= cash) and (int(core.tower_count) < self.max_towers)
+            if opening and can_buy:
+                # An affordable tower may have no sites (e.g. water towers).
+                can_buy = bool(self.query_place_masks([env_i], [si]).any())
             if can_buy:
                 meta.legal_shop_mask[si] = True
             shop_mask[env_i, si] = meta.legal_shop_mask[si]
@@ -404,6 +421,12 @@ class PopcountLCCEnv:
                 sx,
             ]
 
+        # Capture the initial R6 wave before the preview changes during play.
+        if self.opening_loss_penalty and meta.steps == 0 and g.round == 6:
+            meta.opening_rbe = sum(
+                group.count * group.leak for group in core.groups[:core.group_count]
+            )
+
         # Round bloon groups preview
         n_grp = min(int(core.group_count), MAX_GROUPS)
         any_camo = 0.0
@@ -454,6 +477,9 @@ class PopcountLCCEnv:
 
         # High-level op legality mask
         force_advance = meta.zero_tick_streak >= self.max_zero_tick_streak
+        if opening and not force_advance and meta.legal_shop_mask.any():
+            op_mask[env_i, AgentOp.PLACE] = True
+            return
         op_mask[env_i, AgentOp.START_OR_WAIT_IDLE] = True
         op_mask[env_i, AgentOp.WAIT_MICRO_6] = active
         op_mask[env_i, AgentOp.WAIT_MICRO_24] = active
@@ -553,6 +579,7 @@ class PopcountLCCEnv:
         spend_deltas = np.zeros(self.num_envs, dtype=np.float32)
         action_costs = np.zeros(self.num_envs, dtype=np.float32)
         save_goals: dict[int, tuple[int, int]] = {}
+        removal_cash: dict[int, float] = {}
 
         for env_i, meta in enumerate(self.lanes):
             batch = self.batches[meta.batch_idx]
@@ -665,6 +692,8 @@ class PopcountLCCEnv:
             elif op == AgentOp.REMOVE_OR_SELL:
                 if 0 <= arg < len(meta.legal_remove_actions):
                     act = meta.legal_remove_actions[arg]
+                    if act.op == Op.REMOVE:
+                        removal_cash[env_i] = float(g.cash)
                     meta.zero_tick_streak += 1
                 else:
                     ticks = 6 if active else 0
@@ -790,6 +819,10 @@ class PopcountLCCEnv:
             v = batch.view(meta.local_lane)
             g = v.core.global_
             meta.steps += 1
+            # REMOVE advances zero ticks. Measure the actual debit, including
+            # map-specific prices, without counting any round income.
+            if env_i in removal_cash:
+                spend_deltas[env_i] = max(0.0, removal_cash[env_i] - float(g.cash))
             meta.total_spent += float(spend_deltas[env_i])
 
             cur_round = int(g.round)
@@ -825,6 +858,11 @@ class PopcountLCCEnv:
                         r += 2.0
                 else:
                     r -= 0.5
+                    # On all-loss CHIMPS maps, distinguish partial defenses.
+                    # Only penalize unpopped R6 layers, never pay for losing.
+                    if cur_round == 6 and phase == 2 and meta.opening_rbe > 0:
+                        pops = sum(t.pops for t in v.core.towers[:v.core.tower_count])
+                        r -= self.opening_loss_penalty * max(0.0, 1.0 - pops / meta.opening_rbe)
 
                 n_twr = int(v.core.tower_count)
                 max_tier = 0

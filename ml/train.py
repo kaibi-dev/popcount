@@ -65,6 +65,18 @@ def expand_catalogs(patterns: list[str]) -> list[Path]:
     return unique
 
 
+def configure_openings(env: PopcountLCCEnv, maps: list[str]) -> None:
+    """Keep a baseline lane in each group of four for measuring transfer."""
+    unknown = set(maps) - {cat.map_name for cat in env.catalogs}
+    if unknown:
+        raise ValueError(f"Unknown opening maps: {sorted(unknown)}")
+    if maps and env.lanes_per_catalog < 2:
+        raise ValueError("Mixed openings need at least two lanes per map")
+    for lane in env.lanes:
+        if lane.catalog.map_name in maps:
+            lane.opening_placements = (0, 2, 3, 3)[lane.local_lane % 4]
+
+
 def train(args: argparse.Namespace) -> None:
     device = select_device(args.device)
     torch.manual_seed(args.seed)
@@ -97,6 +109,7 @@ def train(args: argparse.Namespace) -> None:
         record_traces=True,
         seed=args.seed,
     )
+    configure_openings(env, args.mixed_opening_maps)
     N = env.num_envs
     T = args.rollout_steps
 
@@ -171,6 +184,14 @@ def train(args: argparse.Namespace) -> None:
                 }
                 for cat in env.catalogs
             }
+            opening_stats = {
+                name: {
+                    str(n): {"episodes": 0, "past_r6": 0, "max_round": 0,
+                             "r6_loss_pops": 0, "max_r6_loss_pops": 0, "r6_loss_towers": 0}
+                    for n in (0, 2, 3)
+                }
+                for name in args.mixed_opening_maps
+            }
             agent.eval()
             for step in range(T):
                 for k in obs_buf:
@@ -202,7 +223,7 @@ def train(args: argparse.Namespace) -> None:
                 round_deltas[step] = obs.pop("_round_deltas", np.zeros(N, dtype=np.float32))
                 global_steps += N
 
-                for info in infos:
+                for lane, info in zip(env.lanes, infos):
                     if not info:
                         continue
                     recent_episodes.append(info)
@@ -215,6 +236,16 @@ def train(args: argparse.Namespace) -> None:
                     counts["past_r6"] += int(info["final_round"] > 6)
                     counts["wins"] += int(info["victory"])
                     counts["max_round"] = max(counts["max_round"], info["final_round"])
+                    if mname in opening_stats:
+                        group = opening_stats[mname][str(lane.opening_placements)]
+                        group["episodes"] += 1
+                        group["past_r6"] += int(info["final_round"] > 6)
+                        group["max_round"] = max(group["max_round"], info["final_round"])
+                        if info["final_round"] == 6:
+                            pops = info["opening_loss_pops"]
+                            group["r6_loss_pops"] += pops
+                            group["max_r6_loss_pops"] = max(group["max_r6_loss_pops"], pops)
+                            group["r6_loss_towers"] += info["tower_count"]
                     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in mname)
                     if info["victory"]:
                         spent = info["total_spent"]
@@ -224,7 +255,9 @@ def train(args: argparse.Namespace) -> None:
                             if info.get("trace") is not None:
                                 tr_path = trace_dir / f"{safe}-WIN-R{args.target_round}-${int(spent)}.json"
                                 info["trace"].save_json(tr_path)
-                    elif info["final_round"] > best_round_seen.get(mname, 0) and info["final_round"] >= 15:
+                    elif info["final_round"] > best_round_seen.get(mname, 0) and info["final_round"] >= (
+                        7 if mname in opening_stats else 15
+                    ):
                         best_round_seen[mname] = info["final_round"]
                         if info.get("trace") is not None:
                             tr_path = trace_dir / f"{safe}-PROG-R{info['final_round']}-${int(info['total_spent'])}.json"
@@ -366,6 +399,7 @@ def train(args: argparse.Namespace) -> None:
                     "steps": global_steps,
                     "sps": round(sps, 1),
                     "rollout_by_map": outcomes,
+                    "opening_by_map": opening_stats,
                     "rollout_s": round(rollout_dt, 3),
                     "opt_s": round(opt_dt, 3),
                     "win_rate": round(win_rate, 4),
@@ -469,6 +503,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-towers", type=int, default=32, help="Max simultaneous placed towers (32 = full uncapped grid)")
     p.add_argument("--require-opening-placement", action="store_true",
                    help="Place a tower first when a legal, affordable opening site exists")
+    p.add_argument("--mixed-opening-maps", nargs="+", default=[],
+                   help="Training map names for baseline, two- and three-placement R6 openings")
     p.add_argument("--opening-loss-penalty", type=float, default=0.0,
                    help="Penalty for the fraction of R6 layers remaining on an opening loss (0 to 0.5)")
     p.add_argument("--lanes-per-map", type=int, default=20, help="Parallel simulation lanes per catalog")

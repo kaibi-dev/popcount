@@ -92,6 +92,7 @@ class LaneMeta:
     micro_actions: int = 0
     steps: int = 0
     opening_rbe: float = 0.0
+    opening_placements: int = 0  # Optional training curriculum, fixed per lane
     trace: Optional[EpisodeTrace] = None
     # Cached legal per-step lookups from the latest tactical view
     legal_target_actions: dict[tuple[int, int], PcAction] = field(default_factory=dict)
@@ -324,12 +325,19 @@ class PopcountLCCEnv:
             self.require_opening_placement and meta.steps == 0
             and not active and core.tower_count == 0
         )
+        # Keep the budget for the remaining placements on exploration lanes.
+        # Only constrain the initial sequence, never a later round or a wait.
+        remaining = min(meta.opening_placements, self.max_towers) - meta.steps
+        explore = (
+            remaining > 0 and meta.steps == core.tower_count
+            and not active and g.round == 6 and g.tick == 0
+        )
         for si in range(n_shop):
             s = core.shop[si]
             avail = s.available > 0.5
             price = float(s.price)
             can_buy = avail and (price <= cash) and (int(core.tower_count) < self.max_towers)
-            if opening and can_buy:
+            if (opening or explore) and can_buy:
                 # An affordable tower may have no sites (e.g. water towers).
                 can_buy = bool(self.query_place_masks([env_i], [si]).any())
             if can_buy:
@@ -350,6 +358,18 @@ class PopcountLCCEnv:
                 1.0 if meta.legal_shop_mask[si] else 0.0,
                 math.log1p(max(0.0, price)) / 10.0,
             ]
+
+        if explore and meta.legal_shop_mask.any():
+            legal = np.flatnonzero(meta.legal_shop_mask)
+            cheapest = min(core.shop[i].price for i in legal)
+            reserve = cheapest * (remaining - 1)
+            # If the desired count is infeasible, leave normal play available.
+            if cheapest + reserve <= cash:
+                for i in legal:
+                    if core.shop[i].price + reserve > cash:
+                        meta.legal_shop_mask[i] = shop_mask[env_i, i] = False
+                        shop_out[env_i, i, 2] = shop_out[env_i, i, 10] = 0.0
+                opening = True
 
         # Towers table
         n_towers = min(int(core.tower_count), MAX_TOWERS)
@@ -850,6 +870,7 @@ class PopcountLCCEnv:
 
             if victory or defeat:
                 dones[env_i] = True
+                opening_pops = 0
                 if victory:
                     max_econ = 178909.0 if self.target_round >= 90 else max(20000.0, meta.budget)
                     cash_saved_frac = float(np.clip((max_econ - meta.total_spent) / max_econ, 0.0, 1.0))
@@ -860,9 +881,10 @@ class PopcountLCCEnv:
                     r -= 0.5
                     # On all-loss CHIMPS maps, distinguish partial defenses.
                     # Only penalize unpopped R6 layers, never pay for losing.
-                    if cur_round == 6 and phase == 2 and meta.opening_rbe > 0:
-                        pops = sum(t.pops for t in v.core.towers[:v.core.tower_count])
-                        r -= self.opening_loss_penalty * max(0.0, 1.0 - pops / meta.opening_rbe)
+                    if cur_round == 6 and phase == 2:
+                        opening_pops = sum(t.pops for t in v.core.towers[:v.core.tower_count])
+                        if meta.opening_rbe > 0:
+                            r -= self.opening_loss_penalty * max(0.0, 1.0 - opening_pops / meta.opening_rbe)
 
                 n_twr = int(v.core.tower_count)
                 max_tier = 0
@@ -885,6 +907,7 @@ class PopcountLCCEnv:
                     "total_spent": meta.total_spent,
                     "budget": meta.budget,
                     "micro_actions": meta.micro_actions,
+                    "opening_loss_pops": opening_pops,
                     "tower_count": n_twr,
                     "max_tier": max_tier,
                     "steps": meta.steps,
